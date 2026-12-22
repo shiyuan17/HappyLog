@@ -1,0 +1,4 @@
+<Events xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <Event><System><Provider Name="Demo"/><EventID>1001</EventID><TimeCreated SystemTime="2026-01-02T10:21:06Z"/><EventRecordID>921</EventRecordID><Channel>Application</Channel><Computer>demo</Computer></System><EventData><Data Name="Reason"><![CDATA[延迟 > 2s]]></Data></EventData></Event>
+  <Event><System><Provider Name="Demo"/><EventID>1001</EventID><TimeCreated SystemTime="2026-01-02T10:21:07Z"/><EventRecordID>922</EventRecordID><Channel>Application</Channel><Computer>demo</Computer></System></Event>
+</Events>

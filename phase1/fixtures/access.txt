@@ -1,0 +1,2 @@
+192.0.2.1 - - [02/Jan/2026:10:21:07 +0000] "GET /reports/42 HTTP/1.1" 504 0 request_time=5.000 trace=A002
+192.0.2.2 - - [02/Jan/2026:10:21:08 +0000] "POST /reports/42 HTTP/1.1" 404 0 request_time=- trace=A004

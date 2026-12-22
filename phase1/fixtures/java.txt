@@ -1,0 +1,7 @@
+2026-01-02T10:21:02.100Z INFO  [worker-1] report.Mapper trace=A002 span=S1 BEGIN sql=SELECT total FROM reports WHERE id=42
+2026-01-02T10:21:03.000Z INFO  [worker-1] report.Mapper trace=A002 span=S2 BEGIN sql=SELECT name FROM users WHERE id=7
+2026-01-02T10:21:05.400Z INFO  [worker-2] report.Mapper trace=A002 span=S2 END
+2026-01-02T10:21:06.300Z INFO  [worker-2] report.Mapper trace=A002 span=S1 END
+2026-01-02T10:21:07.000Z ERROR [worker-1] report.Api trace=A002 报表超时
+java.util.concurrent.TimeoutException: deadline
+    at demo.Report.run(Report.java:42)

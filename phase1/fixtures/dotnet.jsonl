@@ -1,0 +1,4 @@
+{"Timestamp":"2026-01-02T10:21:04.000Z","Level":"Information","Properties":{"TraceId":"A003","ElapsedMilliseconds":120,"Method":"GET","Route":"/reports/{id}"}}
+{"Timestamp":"2026-01-02T10:21:05.000Z","Level":"Warning","Properties":{"TraceId":"A004","Elapsed":700}}
+{"Timestamp":BROKEN}
+{"Timestamp":"2026-01-02T10:21:07.000Z","Level":"Error","Properties":{"TraceId":"A002","ElapsedMilliseconds":5000,"Method":"GET","Route":"/reports/{id}"}}

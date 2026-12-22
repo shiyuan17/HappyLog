@@ -1,0 +1,4 @@
+2026-01-02 10:21:06.300 UTC [411] LOG:  duration: 4200.000 ms  statement: SELECT total
+    FROM reports WHERE id=42
+2026-01-02 10:21:07.000 UTC [410] LOG:  statement: SELECT 1
+2026-01-02 10:21:08.100 UTC [411] LOG:  duration: 0.800 ms  statement: SELECT 42

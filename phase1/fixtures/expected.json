@@ -1,0 +1,41 @@
+{
+  "scope": "合成的 UTF-8 示例，行号从 1 开始。按文件独立统计，不代表特定软件版本已兼容。",
+  "java.txt": {
+    "source": "Java 风格文本，UTC，时间前缀切分",
+    "lines": 7, "events": 5, "trace": "A002", "stack": [5, 7],
+    "calls": [
+      {"span": "S1", "begin": 1, "end": 4, "ms": 4200},
+      {"span": "S2", "begin": 2, "end": 3, "ms": 2400}
+    ]
+  },
+  "dotnet.jsonl": {
+    "source": ".NET 风格 JSONL，UTC，Properties.ElapsedMilliseconds",
+    "lines": 4, "events": 3, "malformed": [3], "missing_unit": [2],
+    "ms_by_line": {"1": 120, "2": null, "4": 5000}
+  },
+  "database.txt": {
+    "source": "数据库多行语句，UTC，duration 以 ms 计",
+    "lines": 4, "events": 3, "multiline": [1, 2], "unconfirmed": [3],
+    "ms_by_line": {"1": 4200, "4": 0.8}
+  },
+  "access.txt": {
+    "source": "访问日志，UTC，request_time 以秒计",
+    "lines": 2, "events": 2, "methods": ["GET", "POST"], "status": [504,404],
+    "ms_by_line": {"1": 5000, "2": null}
+  },
+  "windows.xml": {
+    "source": "Windows 事件 XML 示例，UTC，按 Event 节点切分",
+    "lines": 4, "events": 2, "record_ids": [921,922], "event_ids": [1001,1001], "missing_event_data": [3]
+  },
+  "syslog.txt": {
+    "source": "Linux Syslog 风格，UTC", "lines": 2, "events": 2, "host": "demo", "pid": 123
+  },
+  "custom.txt": {
+    "source": "自定义管道分隔，同日同一时区，服务 + 请求号 + 调用号",
+    "lines": 5, "events": 5, "unmatched_begin": [5],
+    "calls": [
+      {"service": "A", "begin": 1, "end": 4, "ms": 500},
+      {"service": "B", "begin": 2, "end": 3, "ms": 200}
+    ]
+  }
+}

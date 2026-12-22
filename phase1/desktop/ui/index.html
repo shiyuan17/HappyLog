@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HappyLog · 性能验证</title>
+<style>
+:root{color-scheme:dark;--ink:#dce7eb;--dim:#93a6b6;--accent:#50dfba}
+*{box-sizing:border-box}
+body{margin:0;background:#10151c;color:var(--ink);font:13px system-ui,sans-serif;height:100vh;display:grid;grid-template-rows:auto 1fr auto}
+header,footer{display:flex;align-items:center;gap:18px;padding:14px 20px;background:#171f29;color:var(--dim)}
+header{border-bottom:1px solid #29333f}
+strong{color:var(--ink);font-size:17px;letter-spacing:-.5px}
+strong b,#state{color:var(--accent)}
+button{margin-left:auto;border:1px solid #405464;border-radius:6px;background:#222e3a;padding:6px 14px;color:var(--ink)}
+button:enabled:hover{border-color:var(--accent);cursor:pointer}
+main{overflow:auto;scrollbar-width:thin;min-height:0}
+#rows{font:13px/30px ui-monospace,monospace;width:max-content;min-width:100%}
+#rows div{height:30px;white-space:pre;border-bottom:1px solid #19232e;padding-right:18px}
+#rows div:hover{background:#1f2f3b}
+#rows span{display:inline-block;color:#6c8496;width:82px;padding-right:18px;text-align:right;user-select:none}
+.error{background:#311e27;color:#ffa7a8}
+footer{border-top:1px solid #29333f;font-variant-numeric:tabular-nums}
+#detail{margin-left:auto}
+</style>
+<header><strong>Happy<b>Log</b></strong><span>性能验证</span><span id="source"></span><button id="stop">取消扫描</button></header>
+<main><section id="rows"></section></main>
+<footer><span id="state">正在打开</span><span id="detail"></span></footer>
+<script src="probe.js"></script>
+</html>

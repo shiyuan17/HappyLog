@@ -1,0 +1,13 @@
+[package]
+name = "happylog-window"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+happylog-probe = { path = ".." }
+serde_json = "1"
+tauri = { version = "2", features = ["custom-protocol"] }
+
+[build-dependencies]
+tauri-build = "2"
