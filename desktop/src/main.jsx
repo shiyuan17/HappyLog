@@ -15,6 +15,10 @@ import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
 import './search.css'
 import './workspace.css'
+import VirtualList,{invokeWindow} from './VirtualList'
+import FindSplit from './FindSplit'
+import Highlights,{compileRules,HighlightContext} from './Highlights'
+import ContextMenu from './ContextMenu'
 
 const invoke=window.__TAURI__.core.invoke
 const platform=(()=>{
@@ -54,10 +58,11 @@ function normalizeLayout(value){
   const order=Array.isArray(value?.order)?value.order.filter(key=>typeof key==='string'):[]
   const widths=value?.widths&&typeof value.widths==='object'?value.widths:{}
   const hidden=Array.isArray(value?.hidden)?value.hidden.filter(key=>typeof key==='string'):[]
-  return {order:order.length?order:[...defaults],widths,hidden}
+  const pinned=Array.isArray(value?.pinned)?value.pinned.filter(key=>typeof key==='string'):[]
+  return {order:order.length?order:[...defaults],widths,hidden,pinned}
 }
-function customLayout({order,widths,hidden}){
-  return hidden.length>0||Object.values(widths).some(Boolean)||
+function customLayout({order,widths,hidden,pinned}){
+  return pinned.length>0||hidden.length>0||Object.values(widths).some(Boolean)||
     order.length!==defaults.length||order.some((key,index)=>key!==defaults[index])
 }
 function ruleSignature({fields={},...options}={}){
@@ -73,8 +78,8 @@ function Toast({toast,close,undo}){
     <button className="icon" title="关闭提示" aria-label="关闭提示" onClick={close}><IconX/></button>
   </div>
 }
-function fingerprint(files,{layout,marks,saved,compact,collapsed,mode,sidebarWidth}){
-  return JSON.stringify([files.map(file=>[file.id,file.path,file.rule,!!file.live]),layout,marks,saved,compact,collapsed,mode,sidebarWidth])
+function fingerprint(files,{layout,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}){
+  return JSON.stringify([files.map(file=>[file.id,file.path,file.rule,!!file.live]),layout,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights])
 }
 function ConfirmPanel({request,close}){
   if(!request)return null
@@ -96,6 +101,21 @@ function App(){
   const [tool,setTool]=useState('')
   const [focus,setFocus]=useState(null)
   const [layout,setLayout]=useState(()=>normalizeLayout())
+  const [wrap,setWrap]=useState(()=>localStorage.happylogWrap==='true')
+  const [baselineRow,setBaselineRow]=useState(null)
+  const [context,setContext]=useState(null)
+  const [highlights,setHighlights]=useState(()=>{
+    try{const saved=JSON.parse(localStorage.happylogHighlights);return Array.isArray(saved)?saved:[]}catch{return []}
+  })
+  const compiled=React.useMemo(()=>compileRules(highlights),[highlights])
+  useEffect(()=>{localStorage.happylogHighlights=JSON.stringify(highlights)},[highlights])
+  useEffect(()=>{localStorage.happylogWrap=String(wrap)},[wrap])
+  const [split,toggleSplit]=useState(false)
+  const [tail,setTail]=useState(null)
+  const [loading,setLoading]=useState(false)
+  const scrolling=useRef(false)
+  const resizeColumn=useRef(null)
+  const draggingColumn=useRef(null)
   const [light,setLight]=useState(localStorage.theme?localStorage.theme==='light':!matchMedia('(prefers-color-scheme: dark)').matches)
   const [compact,setCompact]=useState(false)
   const [collapsed,setCollapsed]=useState(false)
@@ -124,7 +144,7 @@ function App(){
   const [choosing,setChoosing]=useState(false)
   const [imports,setImports]=useState(0)
   const size=useDetailSize(collapsed?0:sidebarWidth)
-  const snapshot={layout,marks,saved,compact,collapsed,mode,sidebarWidth}
+  const snapshot={layout,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}
   const signatureView=fingerprint(files,snapshot)
   const initialRules=useRef(new Map())
   const dirty=baseline?baseline!==signatureView:
@@ -176,8 +196,21 @@ function App(){
   },warn,!!range)
   const {result,applied,unavailable}=search
   const columns=result?.columns??{service:true,trace:true,duration:true}
-  const fields=layout.order.filter(key=>!(size.narrow&&['trace','service'].includes(key))&&!layout.hidden.includes(key)&&columns[key]!==false).map(key=>[key,Object.hasOwn(labels,key)?labels[key]:key])
-  const grid=fields.map(([key])=>layout.widths[key]?Math.min(900,Math.max(60,Number(layout.widths[key])))+'px':defaults.includes(key)?'var(--col-'+key+')':'136px').join(' ')
+  const hits=applied.locate?result?.hits??0:0
+  const canSplit=hits>0||Object.keys(marks).length>0
+  const preview=subset.find(item=>!item.done&&!item.live&&!item.cancelled)
+  async function showTail(){
+    setTool('')
+    try{setTail(await invoke('tail_preview',{id:preview.id,limit:64}))}catch(reason){warn(String(reason))}
+  }
+  let pinnedWidth=0
+  const widthOf=key=>Math.max(60,Math.min(900,Number(layout.widths[key])||({time:124,level:84,duration:94,message:240}[key]||136)))
+  const fields=layout.order.filter(key=>!(size.narrow&&['trace','service'].includes(key))&&!layout.hidden.includes(key)&&columns[key]!==false).sort((left,right)=>Number(layout.pinned.includes(right))-Number(layout.pinned.includes(left))).map(key=>{
+    const left=layout.pinned.includes(key)?pinnedWidth:null
+    if(left!=null)pinnedWidth+=widthOf(key)
+    return [key,Object.hasOwn(labels,key)?labels[key]:key,left]
+  })
+  const grid=fields.map(([key])=>layout.pinned.includes(key)||layout.widths[key]?widthOf(key)+'px':key==='message'&&layout.order.length>6?'minmax(150px,1fr)':defaults.includes(key)?'var(--col-'+key+')':'136px').join(' ')
   function addColumn(key){
     setLayout({...layout,order:layout.order.includes(key)?layout.order:[...layout.order,key],hidden:layout.hidden.filter(name=>name!==key)})
     setMode(0)
@@ -198,6 +231,10 @@ function App(){
   const acrossDays=result?.bins?.length?day(result.origin)!==day(result.origin+(result.bins.length-1)*result.width):
     new Set(rows.filter(row=>row.stamp!=null).map(row=>day(row.stamp))).size>1
   const file=files.find(f=>f.id===current?.id)
+  const displayedRows=rows.map((row,index)=>{
+    const base=baselineRow?.stamp??rows[index-1]?.stamp
+    return {...row,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
+  })
   function updateSidebarWidth(value){
     const width=clampSidebar(value)
     setSidebarWidth(width)
@@ -242,8 +279,9 @@ function App(){
     if(Object.hasOwn(marks,key))return
     updateMarks({...marks,[key]:note})
   }
-  function toggleMark(){
-    if(!current)return
+  function toggleMark(row=current){
+    if(!row)return
+    const selected=keyOf(row)
     const updated={...marks}
     if(Object.hasOwn(updated,selected)){
       const note=updated[selected]
@@ -279,12 +317,12 @@ function App(){
       setRows([]);clearPick();setStart(0);setFocus(null);setFiles(status.files)
       setSource(ids.includes(state.source)?state.source:null)
       const loaded={
-        layout:normalizeLayout(state.layout),compact:!!state.compact,collapsed:!!state.collapsed,mode:state.mode??0,
+        wrap:!!state.wrap,highlights:state.highlights??[],layout:normalizeLayout(state.layout),compact:!!state.compact,collapsed:!!state.collapsed,mode:state.mode??0,
         marks:Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))),
         saved:(state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})),
         sidebarWidth:clampSidebar(Number(state.sidebarWidth)||sidebarWidth)
       }
-      setLayout(loaded.layout);setCompact(loaded.compact);setCollapsed(loaded.collapsed);setMode(loaded.mode)
+      setWrap(loaded.wrap);setHighlights(loaded.highlights);setBaselineRow(null);toggleSplit(false);setLayout(loaded.layout);setCompact(loaded.compact);setCollapsed(loaded.collapsed);setMode(loaded.mode)
       setMarks(loaded.marks);setSaved(loaded.saved);updateSidebarWidth(loaded.sidebarWidth)
       setBaseline(fingerprint(status.files,loaded));previous.current={};initialRules.current.clear()
       search.restore({...initial,...state.query})
@@ -363,12 +401,15 @@ function App(){
     let stale=false
     const restore=restored.current
     if(restore&&!result)return
-    if(!count){restored.current=null;setRows([]);return}
+    if(!count){restored.current=null;setRows([]);setLoading(false);return}
     if(restore&&restore.start<count&&restore.start!==start){setStart(restore.start);return}
     const hit=jumping&&applied.locate&&result?.hits?search.hit:null
-    const request=result?invoke('query_page',{token:result.token,start,hit}):invoke('view',{ids:subset.map(f=>f.id),start,chronological})
+    const request=result
+      ?invokeWindow('query_window',{token:result.token,start,limit:PAGE,hit})
+      :invokeWindow('view_window',{ids:subset.map(f=>f.id),start,limit:PAGE,chronological})
     request.then(data=>{
       if(stale)return
+      setLoading(false)
       const next=result?data.rows:data
       setRows(next)
       const matching=next.find(row=>keyOf(row)===selected)
@@ -392,10 +433,11 @@ function App(){
       if(result&&data.focus!=null){
         setStart(data.start);pick(data.rows[data.focus])
       }
-    }).catch(err=>{if(!stale){setRows([]);warn(String(err))}})
+    }).catch(err=>{if(!stale){setLoading(false);setRows([]);warn(String(err))}})
     return ()=>{stale=true}
   },[signature,start,revision,search.hit,jumping,unavailable])
   useLayoutEffect(()=>{
+    if(scrolling.current){if(!loading)scrolling.current=false;return}
     const row=selected&&list.current?.querySelector('[data-key="'+selected+'"]')
     if(row){
       if(pageFocus.current?.key===selected){row.focus();pageFocus.current=null}
@@ -413,6 +455,7 @@ function App(){
   }
   async function change(f,action,rule){
     await invoke('change',{id:f.id,action,rule})
+    if(action!=='cancel'&&baselineRow?.id===f.id)setBaselineRow(null)
     if(action!=='cancel')setNotifications(queue=>queue.filter(item=>!item.bookmark?.key.startsWith(f.id+'-')))
     if(action!=='cancel')setMarks(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!key.startsWith(f.id+'-'))))
     if(action!=='cancel'){
@@ -437,7 +480,7 @@ function App(){
     pageFocus.current=index==null?null:{start:pos,index,openDetails}
     if(index==null&&!detailsOpen)clearPick()
     setJumping(0);setStart(pos)
-    list.current.scrollTop=0
+    scrolling.current=false
   }
   function focusReading(){
     if(focus){setMode(focus.mode);setCollapsed(focus.collapsed);setFocus(null)}
@@ -454,12 +497,12 @@ function App(){
       index=await invoke('locate',{token,target:{position,...target}})
     }
     if(!Number.isInteger(index)||index<0||index>=count)throw Error('不在当前结果范围内')
-    const offset=index%PAGE
-    if(index-offset===start&&rows[offset]){
+    const offset=index-start
+    if(rows[offset]){
       if(follow)hold()
       pick(rows[offset])
       requestAnimationFrame(()=>list.current?.children[offset]?.focus())
-    }else page(index-offset,offset,true)
+    }else page(index-index%PAGE,index%PAGE,true)
   }
   async function findError(kind){
     try{await locate({kind})}
@@ -471,7 +514,7 @@ function App(){
   function jump(delta){setJumping(value=>value+1);search.setHit((search.hit+delta+result.hits)%result.hits)}
   useEffect(()=>{
     function key(e){
-      if(e.isComposing||rules||channels||analysis!==null||range||tool||document.querySelector('dialog[open]'))return
+      if(e.isComposing||context||rules||channels||analysis!==null||range||tool||document.querySelector('dialog[open]'))return
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('.search input')?.focus()}
       if(files.length&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'){e.preventDefault();setTool('jump')}
       const editing=e.target.closest?.('textarea,input,select,[contenteditable]')
@@ -485,7 +528,7 @@ function App(){
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='o'){e.preventDefault();open('choose')}
       if(files.length&&!editing&&!e.target.closest?.('.details,.sources,.filter-menu,.advanced,.quick-options')&&(e.key==='PageUp'||e.key==='PageDown')){
         e.preventDefault()
-        page(start+(e.key==='PageUp'?-PAGE:PAGE),Math.max(0,rows.indexOf(current)))
+        page(Math.max(0,start+(e.key==='PageUp'?-PAGE:PAGE)),Math.max(0,rows.indexOf(current)))
       }
       if(e.key==='?'&&!editing){e.preventDefault();setTool('shortcuts')}
     }
@@ -498,7 +541,7 @@ function App(){
     e.preventDefault()
     if(!rows[index+step]){
       if(step>0&&start+PAGE<count)page(start+PAGE,0)
-      if(step<0&&start>0)page(start-PAGE,-1)
+      if(step<0&&start>0)page(Math.max(0,start-PAGE),Math.min(start,PAGE)-1)
       return
     }
     if(follow)hold()
@@ -521,7 +564,7 @@ function App(){
   const showPaste=()=>{setDrawer(false);setTool('paste')}
   const choose=<button className="btn primary" title="打开文件 (Ctrl/⌘ + O)" onClick={()=>open('choose')}><IconFolderOpen/>打开文件</button>
   const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setDrawer(false);setChannels(true)}}>事件订阅</button>
-  return <div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
+  return <HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
     {platform==='windows'&&appWindow&&<WindowControls/>}
     {!files.length?<div className="welcome">
       <header data-tauri-drag-region=""><Brand/><div className="push">{toggle}</div></header>
@@ -581,7 +624,7 @@ function App(){
         })}
         </div>
       </aside>
-      <main style={{'--detail-size':size.value+'px','--columns':grid}}>
+      <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
         <header data-tauri-drag-region="">
           {collapsed&&<button className="icon wide" title="切换侧栏" onClick={()=>setCollapsed(false)}><IconLayoutSidebar/></button>}
           <button className="icon narrow" title="管理来源" aria-expanded={drawer} onClick={()=>setDrawer(true)}><IconLayoutSidebar/></button>
@@ -609,36 +652,70 @@ function App(){
           <LevelFilter search={search}/>
           <small className="total">{scanning?'已索引':'共'} {fmt(count)} 条记录</small>
           <button className="push order" title="按来源查看" onClick={()=>search.sort('',false)}>{chronological?(applied.desc?'时间倒序':'时间顺序'):result&&applied.sort?'全局排序':'来源顺序'}</button>
+          {canSplit&&<button className="icon split-toggle" title="分屏面板" aria-pressed={split} onClick={()=>toggleSplit(!split)}>分屏</button>}
           <div className="navigation">
             <button className="icon" title="上一个错误 (Shift+F8)" onClick={()=>findError('previous')}><IconArrowUp/></button>
             <button className="icon" title="下一个错误 (F8)" onClick={()=>findError('next')}><IconArrowDown/></button>
             <button className="icon" title="跳转定位 (Ctrl/⌘ + G)" onClick={()=>setTool('jump')}><IconFocus2/></button>
             <button className="icon" title="表格列" onClick={()=>setTool('columns')}><IconColumns/></button>
+          <button className="icon" title="高亮规则" aria-label="高亮规则" onClick={()=>setTool('highlights')}>高亮</button>
+          <button className="icon" aria-pressed={wrap} title="自动换行" aria-label="自动换行" onClick={()=>setWrap(!wrap)}>换行</button>
           </div>
           <button className="icon small-tools" title="定位与列设置" onClick={()=>setTool('navigation')}><IconFocus2/></button>
           <button className="icon" title={focus?'退出专注':'专注阅读'} onClick={focusReading}>{focus?<IconMinimize/>:<IconMaximize/>}</button>
           <button className="icon" aria-pressed={compact} title="紧凑行高" onClick={()=>setCompact(!compact)}><IconLineHeight/></button>
         </nav>
         {mode===0&&<div className="table head">
-          {fields.map(([field,label])=>
-            <button key={field} className={field} title={'全局排序 · '+label+'（Shift 添加次级排序）'} onClick={event=>search.sort(field,event.shiftKey)}>
+          {fields.map(([field,label,left])=>
+            <button key={field} className={field} style={left!=null?{position:'sticky',left}:undefined}
+              draggable onDragStart={event=>{draggingColumn.current=field;event.dataTransfer.setData('text/plain',field)}}
+              onDragOver={event=>event.preventDefault()} onDragEnd={()=>{draggingColumn.current=null}}
+              onDrop={event=>{
+                event.preventDefault()
+                const key=draggingColumn.current
+                if(!key||key===field)return
+                const order=layout.order.filter(item=>item!==key)
+                order.splice(layout.order.indexOf(field),0,key)
+                setLayout({...layout,order})
+              }} title={'全局排序 · '+label+'（Shift 添加次级排序）'} onClick={event=>field!=='delta'&&search.sort(field,event.shiftKey)}>
               {field==='time'?'本地时间':label}{result&&applied.sort===field?(applied.desc?' ↓':' ↑'):result&&applied.second===field?(applied.second_desc?' ②↓':' ②↑'):''}
+              <span className="col-resize" role="separator" aria-label={'调整'+label+'宽度'} onClick={event=>event.stopPropagation()}
+                onPointerDown={event=>{
+                  event.preventDefault();event.stopPropagation()
+                  resizeColumn.current=event.currentTarget.parentElement.offsetWidth-event.clientX
+                  event.currentTarget.setPointerCapture(event.pointerId)
+                }}
+                onPointerMove={event=>{
+                  if(resizeColumn.current==null)return
+                  const width=Math.round(Math.max(60,Math.min(900,event.clientX+resizeColumn.current)))
+                  setLayout(old=>({...old,widths:{...old.widths,[field]:width}}))
+                }}
+                onLostPointerCapture={()=>{resizeColumn.current=null}}/>
             </button>)}
         </div>}
-        <div className="list" role="grid" aria-label="日志记录" ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
-          {!unavailable&&rows.map((r,i)=><Row r={r} fields={fields} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} tabIndex={(current?current===r:i===0)?0:-1}
+        <VirtualList {...{rows,start,count,compact,result,marks,follow,loading}}
+          jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
+          onWindow={next=>{pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
+          className="list virtual-list" role="grid" aria-label="日志记录" ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
+          {!unavailable&&displayedRows.map((r,i)=><Row r={r} fields={fields} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
+            onContextMenu={event=>{event.preventDefault();setContext({x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
             onClick={()=>{if(follow)hold();detailsOpen&&selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r)}else move(e,i)}}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
             !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button></>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
-        </div>
+        </VirtualList>
+        {canSplit&&split&&<FindSplit key={result?.token} {...{rows,marks,result,hits}} close={()=>toggleSplit(false)} onSelect={row=>{
+          const local=rows.findIndex(item=>keyOf(item)===keyOf(row))
+          locate(local<0?{kind:'line',id:row.id,line:row.line}:{kind:'position',position:start+local}).catch(reason=>warn(String(reason)))
+        }}/>}
         {detailsOpen&&current&&file&&<Detail size={size} expand={setAnalysis} key={selected} r={current} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}>
-          <div className="mark-line"><button title="切换书签 (B)" onClick={toggleMark}>{Object.hasOwn(marks,selected)?<><IconBookmarkFilled/>移除书签</>:<><IconBookmark/>添加书签</>}</button>
+          <div className="mark-line"><button title="切换书签 (B)" onClick={()=>toggleMark()}>{Object.hasOwn(marks,selected)?<><IconBookmarkFilled/>移除书签</>:<><IconBookmark/>添加书签</>}</button>
           {Object.hasOwn(marks,selected)&&<input aria-label="书签备注" placeholder="添加备注…" value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/>}</div>
         </Detail>}
         <footer><i className={failed||unavailable?'warn':''}/>{unavailable?'待查询':scanning?'正在索引':failed?'部分读取':'已就绪'}
+          {preview&&<button title="跳至末尾预览" onClick={showTail}>跳至末尾预览</button>}
           <button title="导出与存储" disabled={!!search.progress||unavailable} onClick={prepareExport}>导出与存储</button>
           <button className="push page-range" title="跳转到记录 (Ctrl/⌘ + G) · PageUp / PageDown 翻页" aria-live="polite" onClick={()=>setTool('jump')}>{count?fmt(start+1)+'–'+fmt(Math.min(count,start+PAGE)):'0'} / {fmt(count)}</button>
-          <button className="icon" title="上一页" disabled={!start} onClick={()=>page(start-PAGE)}><IconChevronLeft/></button>
+          <button className="icon" title="上一页" disabled={!start} onClick={()=>page(Math.max(0,start-PAGE))}><IconChevronLeft/></button>
           <button className="icon" title="下一页" disabled={start+PAGE>=count} onClick={()=>page(start+PAGE)}><IconChevronRight/></button>
         </footer>
       </main>
@@ -693,7 +770,9 @@ function App(){
         </div>
       })}</Panel>}
     {tool==='jump'&&<Jump count={count} files={subset} locate={locate} close={()=>setTool('')}/>}
+    {tail&&<Panel title="文件末尾预览" close={()=>setTail(null)}>{tail.length?tail.map(row=><pre key={row.offset}>{row.raw}</pre>):'末尾窗口中没有完整记录'}</Panel>}
     {tool==='navigation'&&<Panel title="定位与列设置" close={()=>setTool('')}>
+      <div className="lineup"><button className="btn" onClick={()=>setTool('highlights')}>高亮规则</button><button className="btn" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>自动换行</button></div>
       <div className="lineup"><button className="btn" onClick={()=>setTool('jump')}>跳转定位</button>
         <button className="btn" onClick={()=>setTool('columns')}>表格列</button></div>
       <div className="lineup">{[['previous','上一个错误'],['next','下一个错误']].map(([kind,label])=>
@@ -703,6 +782,22 @@ function App(){
       <div className="shortcuts"><p><kbd>Ctrl/⌘ K</kbd> 聚焦搜索</p><p><kbd>Ctrl/⌘ F</kbd> 结果内查找</p><p><kbd>Ctrl/⌘ O</kbd> 打开日志</p><p><kbd>Ctrl/⌘ G</kbd> 跳转定位</p><p><kbd>↑ ↓</kbd> 浏览记录 · <kbd>Enter</kbd> 打开详情</p><p><kbd>PageUp / PageDown</kbd> 翻页</p><p><kbd>B</kbd> 添加或移除书签 · <kbd>F8 / Shift+F8</kbd> 定位错误</p></div>
     </Panel>}
     {tool==='columns'&&<ColumnPanel layout={layout} setLayout={setLayout} close={()=>setTool('')}/>}
+    {tool==='highlights'&&<Highlights rules={highlights} rows={rows} close={()=>setTool('')} onChange={setHighlights}/>}
+    {context&&<ContextMenu {...context} close={()=>setContext(null)} notify={notify}
+      filter={(group,field,value)=>{
+        const other=group==='include'?'exclude':'include'
+        const remaining={...applied[other]}
+        delete remaining[field]
+        search.submit({...applied,[other]:remaining,[group]:{...applied[group],[field]:[value]}})
+      }}
+      range={from=>{
+        const stamp=context.row.stamp
+        const [left,right]=applied.range??[result?.firstStamp??-8640000000000000,(result?.lastStamp??8640000000000000)+1]
+        search.submit({...applied,range:from?[stamp,Math.max(stamp+1,right)]:[Math.min(left,stamp),stamp+1]})
+      }}
+      baseline={()=>{setBaselineRow(context.row);addColumn('delta')}}
+      clear={baselineRow&&(()=>setBaselineRow(null))}
+      bookmark={()=>toggleMark(context.row)}/>}
     {tool==='live'&&<Panel title="实时跟随" close={()=>setTool('')}>{subset.filter(canFollow).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
     {tool!=='queries'&&<Toast toast={toast} close={dismiss} undo={undoBookmark}/>}
     {(choosing||imports>0)&&<div className="scanning" role="status">正在扫描日志来源…</div>}
@@ -712,6 +807,6 @@ function App(){
     {range&&<Export range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
-  </div>
+  </div></HighlightContext.Provider>
 }
 createRoot(document.querySelector('#root')).render(<AppBoundary><App/></AppBoundary>)

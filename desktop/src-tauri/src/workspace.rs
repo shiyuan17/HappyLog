@@ -53,6 +53,83 @@ fn validate_query(value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn validate_view(version: u32, view: &Value) -> Result<()> {
+    if !matches!(version, 1 | 2) || !view.is_object() {
+        return Err("无法识别工作区版本或布局".into());
+    }
+    if view
+        .get("mode")
+        .is_some_and(|mode| mode.as_u64().is_none_or(|number| number > 2))
+        || view.get("start").is_some_and(|start| {
+            start
+                .as_u64()
+                .is_none_or(|number| version == 1 && number % crate::PAGE as u64 != 0)
+        })
+        || view.get("selected").is_some_and(|key| {
+            key.as_str()
+                .is_none_or(|key| !key.is_empty() && !valid_position(key))
+        })
+        || view.get("marks").is_some_and(|marks| {
+            marks.as_object().is_none_or(|entries| {
+                entries
+                    .iter()
+                    .any(|(key, note)| !valid_position(key) || !note.is_string())
+            })
+        })
+    {
+        return Err("工作区书签或阅读位置无效".into());
+    }
+    if let Some(highlights) = view.get("highlights") {
+        let entries = highlights.as_array().ok_or("高亮规则无效")?;
+        if entries.iter().any(|entry| {
+            !entry["text"].is_string()
+                || !entry["color"].is_string()
+                || entry["enabled"].as_bool().is_none()
+                || entry["regex"].as_bool().is_none()
+                || entry["sensitive"].as_bool().is_none()
+        }) {
+            return Err("高亮规则无效".into());
+        }
+    }
+    if let Some(layout) = view.get("layout")
+        && (!["order", "hidden"].iter().all(|key| {
+            layout[*key]
+                .as_array()
+                .is_some_and(|entries| entries.iter().all(Value::is_string))
+        }) || layout["widths"].as_object().is_none_or(|widths| {
+            widths
+                .values()
+                .any(|width| !(width.is_number() || width.is_string()))
+        }))
+    {
+        return Err("工作区列设置无效".into());
+    }
+    if let Some(pinned) = view.get("layout").and_then(|layout| layout.get("pinned"))
+        && (!pinned.is_array()
+            || pinned
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| !item.is_string()))
+    {
+        return Err("固定列设置无效".into());
+    }
+    if view.get("wrap").is_some_and(|wrap| !wrap.is_boolean()) {
+        return Err("换行设置无效".into());
+    }
+    if let Some(current) = view.get("query") {
+        validate_query(current)?;
+    }
+    if let Some(saved) = view.get("saved") {
+        for entry in saved.as_array().ok_or("查询列表无效")? {
+            entry["name"].as_str().ok_or("查询名无效")?;
+            validate_query(&entry["query"])?;
+        }
+    }
+
+    Ok(())
+}
+
 impl Library {
     pub fn workspace_path(&self) -> Option<PathBuf> {
         self.workspace.clone()
@@ -88,8 +165,9 @@ impl Library {
         if files.is_empty() {
             return Err("没有可保存的静态文件".into());
         }
+        validate_view(2, &view)?;
         let data = Workspace {
-            version: 1,
+            version: 2,
             files,
             view,
         };
@@ -110,54 +188,7 @@ impl Library {
         let data: Workspace =
             serde_json::from_reader(fs::File::open(path).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
-        if data.version != 1 || !data.view.is_object() {
-            return Err("无法识别工作区版本或布局".into());
-        }
-        let view = &data.view;
-        if view
-            .get("mode")
-            .is_some_and(|mode| mode.as_u64().is_none_or(|number| number > 2))
-            || view.get("start").is_some_and(|start| {
-                start
-                    .as_u64()
-                    .is_none_or(|number| number % crate::PAGE as u64 != 0)
-            })
-            || view.get("selected").is_some_and(|key| {
-                key.as_str()
-                    .is_none_or(|key| !key.is_empty() && !valid_position(key))
-            })
-            || view.get("marks").is_some_and(|marks| {
-                marks.as_object().is_none_or(|entries| {
-                    entries
-                        .iter()
-                        .any(|(key, note)| !valid_position(key) || !note.is_string())
-                })
-            })
-        {
-            return Err("工作区书签或阅读位置无效".into());
-        }
-        if let Some(layout) = view.get("layout")
-            && (!["order", "hidden"].iter().all(|key| {
-                layout[*key]
-                    .as_array()
-                    .is_some_and(|entries| entries.iter().all(Value::is_string))
-            }) || layout["widths"].as_object().is_none_or(|widths| {
-                widths
-                    .values()
-                    .any(|width| !(width.is_number() || width.is_string()))
-            }))
-        {
-            return Err("工作区列设置无效".into());
-        }
-        if let Some(current) = view.get("query") {
-            validate_query(current)?;
-        }
-        if let Some(saved) = view.get("saved") {
-            for entry in saved.as_array().ok_or("查询列表无效")? {
-                entry["name"].as_str().ok_or("查询名无效")?;
-                validate_query(&entry["query"])?;
-            }
-        }
+        validate_view(data.version, &data.view)?;
         let mut next = Self {
             workspace: Some(path.to_owned()),
             ..Self::default()

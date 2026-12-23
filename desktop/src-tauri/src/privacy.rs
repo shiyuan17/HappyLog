@@ -62,6 +62,36 @@ pub fn clean(text: &str) -> String {
     POLICY.read().unwrap().clean(text)
 }
 
+pub(crate) fn clean_slice(before: &str, text: &str, after: &str) -> String {
+    let context = format!("{before}{text}{after}");
+    let policy = POLICY.read().unwrap();
+    let mut left = before.len();
+    let mut right = left + text.len();
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:(?:set-)?cookie:[^\r\n]+|(?:Bearer|Basic)[ \t]+\S+)").unwrap()
+    });
+    for pattern in [&policy.text, &policy.xml, &HEADER]
+        .into_iter()
+        .chain(&policy.patterns)
+    {
+        for part in pattern.find_iter(&context) {
+            if part.start() < left && part.end() > left {
+                left = part.end().min(right)
+            }
+            if part.start() < right && part.end() > right {
+                right = part.start().max(left)
+            }
+        }
+    }
+    let prefix = if left > before.len() { MASK } else { "" };
+    let suffix = if right < before.len() + text.len() {
+        MASK
+    } else {
+        ""
+    };
+    format!("{prefix}{}{suffix}", policy.clean(&context[left..right]))
+}
+
 impl Policy {
     fn compile(config: PrivacyConfig) -> Result<Self, regex::Error> {
         let mut keys = String::from(

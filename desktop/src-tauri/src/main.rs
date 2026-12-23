@@ -166,6 +166,16 @@ async fn query_page(
 ) -> Result<Value, String> {
     state.lock().unwrap().query_page(token, start, hit)
 }
+#[tauri::command]
+async fn query_window(
+    state: State<'_, Store>,
+    token: u64,
+    start: usize,
+    limit: usize,
+    hit: Option<usize>,
+) -> Result<Value, String> {
+    state.lock().unwrap().query_window(token, start, limit, hit)
+}
 
 use happylog::{
     PrivacyConfig,
@@ -306,6 +316,51 @@ async fn view(
         .map(masked)
 }
 #[tauri::command]
+async fn page(
+    state: State<'_, Store>,
+    ids: Vec<u32>,
+    start: usize,
+    chronological: bool,
+) -> Result<Value, String> {
+    state
+        .lock()
+        .unwrap()
+        .page(&ids, start, chronological)
+        .map(masked)
+}
+#[tauri::command]
+async fn view_window(
+    state: State<'_, Store>,
+    ids: Vec<u32>,
+    start: usize,
+    limit: usize,
+    chronological: bool,
+) -> Result<Value, String> {
+    state
+        .lock()
+        .unwrap()
+        .view_window(&ids, start, limit, chronological)
+        .map(masked)
+}
+#[tauri::command]
+async fn tail_preview(state: State<'_, Store>, id: u32, limit: usize) -> Result<Value, String> {
+    state.lock().unwrap().tail_preview(id, limit)
+}
+#[tauri::command]
+async fn read_raw_slice(
+    state: State<'_, Store>,
+    id: u32,
+    offset: u64,
+    byte_start: u64,
+    byte_len: usize,
+    reveal: bool,
+) -> Result<Value, String> {
+    state
+        .lock()
+        .unwrap()
+        .read_raw_slice(id, offset, byte_start, byte_len, reveal)
+}
+#[tauri::command]
 fn cluster_page(
     state: State<Store>,
     token: u64,
@@ -394,6 +449,7 @@ fn main() {
             change,
             preview,
             view,
+            page,
             context,
             locate,
             workspace,
@@ -408,7 +464,11 @@ fn main() {
             search,
             poll_query,
             cancel_query,
-            query_page
+            query_page,
+            query_window,
+            view_window,
+            tail_preview,
+            read_raw_slice
         ])
         .on_page_load(|window, event| {
             if event.event() == tauri::webview::PageLoadEvent::Finished {
@@ -431,6 +491,7 @@ fn main() {
         change,
         preview,
         view,
+        page,
         context,
         locate,
         workspace,
@@ -444,7 +505,11 @@ fn main() {
         search,
         poll_query,
         cancel_query,
-        query_page
+        query_page,
+        query_window,
+        view_window,
+        tail_preview,
+        read_raw_slice
     ]);
     builder
         .run(tauri::generate_context!())

@@ -15,6 +15,7 @@ pub struct Rule {
     pub time_format: String,
     pub zone: String,
     pub unit: String,
+    pub time_shift_ms: i64,
 }
 pub struct Parser {
     pub rule: Rule,
@@ -41,6 +42,8 @@ pub struct Event {
     pub issue: String,
     #[serde(rename = "stamp")]
     pub order: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shift_ms: Option<i64>,
 }
 
 fn compile(s: &str) -> Result<Option<Regex>, String> {
@@ -132,6 +135,20 @@ impl Parser {
         }
         self.continuation(line)
     }
+    pub fn single_line(&self) -> bool {
+        self.start.is_none()
+            && matches!(
+                self.rule.format.as_str(),
+                "lines"
+                    | "jsonl"
+                    | "ndjson"
+                    | "csv"
+                    | "tsv"
+                    | "syslog"
+                    | "k8s_cri"
+                    | "nginx_access"
+            )
+    }
     pub fn continuation(&self, s: &str) -> bool {
         let plain;
         let s = if s.contains('\x1b') {
@@ -143,10 +160,7 @@ impl Parser {
         if let Some(re) = &self.start {
             return !re.is_match(s);
         }
-        if matches!(
-            self.rule.format.as_str(),
-            "lines" | "jsonl" | "csv" | "tsv" | "syslog" | "k8s_cri" | "nginx_access"
-        ) {
+        if self.single_line() {
             return false;
         }
         let t = s.trim_start();
@@ -237,7 +251,7 @@ impl Parser {
             if let Ok(value) = serde_json::from_str::<Value>(raw) {
                 flatten(&value, "", &mut fields)
             }
-        } else if self.rule.format == "jsonl"
+        } else if matches!(self.rule.format.as_str(), "jsonl" | "ndjson")
             || (self.rule.format.is_empty() && raw.trim_start().starts_with('{'))
         {
             match serde_json::from_str::<Value>(raw) {
@@ -306,7 +320,10 @@ impl Parser {
         if !time.is_empty() && dt.is_none() && issue.is_empty() {
             issue = "时间格式不匹配".into()
         }
-        let order = dt.map(|d| d.timestamp_micros());
+        let order = dt.map(|d| {
+            d.timestamp_micros()
+                .saturating_add(self.rule.time_shift_ms.saturating_mul(1000))
+        });
         let (_, level) = get("level", &["level", "severity", "loglevel"]);
         let level = fields
             .get("level")
@@ -396,6 +413,7 @@ impl Parser {
             ms,
             issue,
             order,
+            shift_ms: (self.rule.time_shift_ms != 0).then_some(self.rule.time_shift_ms),
         }
     }
 }

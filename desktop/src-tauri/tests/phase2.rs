@@ -1,0 +1,240 @@
+use happylog::{Library, Rule};
+use serde_json::{Value, json};
+use std::{fs, thread, time::Duration};
+
+fn fixtures(entries: &[(&str, &str)]) -> (tempfile::TempDir, Library) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::default();
+    let paths = entries
+        .iter()
+        .map(|(name, data)| {
+            let path = dir.path().join(name);
+            fs::write(&path, data).unwrap();
+            path
+        })
+        .collect();
+    assert_eq!(library.add(paths).len(), entries.len());
+    (dir, library)
+}
+
+fn run(library: &mut Library, token: u64, mut options: Value) -> Value {
+    if options.get("ids").is_none() {
+        options["ids"] = json!([1, 2]);
+    }
+    library
+        .search(token, serde_json::from_value(options).unwrap())
+        .unwrap();
+    for _ in 0..3000 {
+        let progress = library.poll_query(token).unwrap();
+        if let Some(summary) = progress.get("summary") {
+            assert_eq!(summary["errors"], json!([]));
+            return summary.clone();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("query timed out")
+}
+
+#[test]
+fn parallel_blocks_and_sources_follow_serial_order() {
+    let mut data = String::new();
+    for index in 0..1100 {
+        let row = json!({"level":if index%3==0{"ERROR"}else{"INFO"},"message":if index%5==0{"target"}else{"normal"},"duration":index%11,"pad":"x".repeat(1950)});
+        data.push_str(&format!("{row}\r\n"));
+    }
+    assert!(data.len() > 2 * 1024 * 1024);
+    let (_dir, mut library) = fixtures(&[
+        ("a.jsonl", &data),
+        ("b.ndjson", "{\"level\":\"WARN\",\"message\":\"target\"}\n"),
+    ]);
+    let options = json!({"ids":[1],"text":"target","find":true,"sort":"duration","desc":true});
+    let parallel = run(&mut library, 1, options.clone());
+    assert_eq!(parallel["count"], 1100);
+    assert_eq!(parallel["hits"], 220);
+    let pages = |lib: &Library, token| {
+        (0..1100)
+            .step_by(256)
+            .map(|start| lib.query_window(token, start, 256, None).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let expected = pages(&library, 1);
+    library
+        .update(
+            1,
+            "reload",
+            Some(Rule {
+                start: "^".into(),
+                format: "jsonl".into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(run(&mut library, 2, options), parallel);
+    assert_eq!(pages(&library, 2), expected);
+    let merged = run(&mut library, 3, json!({"text":"target","find":true}));
+    assert_eq!(merged["count"], 1101);
+    assert_eq!(merged["hits"], 221);
+    assert_eq!(merged["levels"], json!({"ERROR":367,"INFO":733,"WARN":1}));
+    let last = library.query_window(3, 1099, 2, None).unwrap();
+    assert_eq!(last["rows"][0]["line"], 1100);
+    assert_eq!(last["rows"][1]["id"], 2);
+}
+
+#[test]
+fn literal_filter_preserves_unicode_and_ansi() {
+    let (_dir, mut library) =
+        fixtures(&[("mixed.log", "AbC\nabc\nA\x1b[31mbC\x1b[0m\n中文\nKelvin\n")]);
+    for (term, sensitive, expected) in [
+        ("AbC", true, 2),
+        ("ABC", false, 3),
+        ("中文", false, 1),
+        ("中文", true, 1),
+        ("kelvin", false, 1),
+    ] {
+        let result = run(&mut library, 1, json!({"text":term,"sensitive":sensitive}));
+        assert_eq!(result["count"], expected);
+        assert_eq!(result["hits"], expected);
+    }
+}
+
+#[test]
+fn cache_candidates_preserve_level_facets() {
+    let data=(0..10).map(|index|format!("{}\n",json!({"time":1700000000+index,"level":if index%2==0{"ERROR"}else{"INFO"},"service":"api","message":"success","status":200}))).collect::<String>();
+    let (_dir, mut library) = fixtures(&[("api.jsonl", &data)]);
+    run(&mut library, 1, json!({}));
+    run(&mut library, 2, json!({"text":"missing"}));
+    let options = json!({"text":"success","within":[{"text":"api"}],"expression":"status = 200","range":[1700000002000000_i64,1700000008000000_i64],"include":{"level":["INFO"],"service":["api"]}});
+    let mut cached = run(&mut library, 3, options.clone());
+    assert_eq!(cached["reused"], true);
+    assert_eq!(cached["levelTotal"], 6);
+    assert_eq!(cached["levels"], json!({"ERROR":3,"INFO":3}));
+    assert_eq!(cached["count"], 3);
+    let pinned = run(&mut library, 4, json!({"pins":[[1,3]],"text":"api"}));
+    assert_eq!(pinned["reused"], true);
+    assert_eq!(pinned["count"], 1);
+    library.cancel_query(0);
+    cached["reused"] = json!(false);
+    assert_eq!(run(&mut library, 5, options), cached);
+}
+
+#[test]
+fn arbitrary_windows_keep_masked_marks() {
+    let data = "{\"message\":\"hello\",\"password\":\"secret123\"}\n".repeat(600);
+    let (_dir, mut library) = fixtures(&[("window.jsonl", &data)]);
+    run(&mut library, 1, json!({"text":"hello","find":true}));
+    while library.status()["files"][0]["done"] != true {
+        thread::sleep(Duration::from_millis(5))
+    }
+    for (limit, expected) in [(0, 1), (17, 17), (600, 512)] {
+        let view = library.view_window(&[1], 7, limit, false).unwrap();
+        assert_eq!(view.as_array().unwrap().len(), expected);
+        assert_eq!(view[0]["line"], 8);
+        let page = library.query_window(1, 7, limit, None).unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), expected);
+        let first = &page["rows"][0];
+        assert_eq!(first["line"], 8);
+        assert_eq!(first["messageMarks"], json!([[0, 5]]));
+        assert_eq!(first["fieldMarks"]["message"], json!([[0, 5]]));
+        assert_eq!(first["marks"].as_array().unwrap().len(), 1);
+        assert!(!page.to_string().contains("secret123"));
+    }
+    assert_eq!(library.query_window(1, 0, 3, Some(7)).unwrap()["focus"], 1)
+}
+
+#[test]
+fn tail_discards_fragments_and_masks() {
+    let prefix = "x".repeat(300000) + "\r\n";
+    let data = prefix.clone() + "password=notpublic\u{7}\r\n中文\n";
+    let (_dir, library) = fixtures(&[
+        ("tail.log", &data),
+        ("array.json", "[{\"password\":\"notpublic\"},{\"x\":2}]"),
+    ]);
+    let rows = library.tail_preview(1, 10).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["offset"], prefix.len());
+    assert_eq!(rows[1]["raw"], "中文");
+    assert!(!rows.to_string().contains("notpublic"));
+    assert!(!rows[0]["raw"].as_str().unwrap().contains('\u{7}'));
+    let tail = library.tail_preview(2, 1).unwrap();
+    assert_eq!(tail[0]["fields"]["x"], "2");
+}
+
+#[test]
+fn bounded_slices_stop_at_record_and_mask_across_boundary() {
+    let prefix = "x".repeat(1_048_580);
+    let data = format!("{prefix} 中 password=notpublic\n    at app.Main\nNEXT\n");
+    let (_dir, library) = fixtures(&[("large.log", &data)]);
+    let start = prefix.len() as u64;
+    let first = library.read_raw_slice(1, 0, start, 2, false).unwrap();
+    assert_eq!(first["text"], " 中");
+    let position = first["next_start"].as_u64().unwrap();
+    let left = library.read_raw_slice(1, 0, position, 13, false).unwrap();
+    let right = library
+        .read_raw_slice(1, 0, left["next_start"].as_u64().unwrap(), 65536, false)
+        .unwrap();
+    assert!(!left["text"].as_str().unwrap().contains("not"));
+    assert!(!right["text"].as_str().unwrap().contains("public"));
+    assert_eq!(right["has_more"], false);
+    let clear = library.read_raw_slice(1, 0, position, 65536, true).unwrap();
+    assert_eq!(clear["text"], " password=notpublic\n    at app.Main\n");
+    assert_eq!(clear["next_start"], data.find("NEXT").unwrap());
+}
+
+#[test]
+fn shift_orders_sources_and_filters_corrected_time() {
+    let (_dir, mut library) = fixtures(&[
+        ("a.jsonl", "{\"time\":1700000000}\n"),
+        ("b.jsonl", "{\"time\":1700000001}\n"),
+    ]);
+    library
+        .update(
+            1,
+            "reload",
+            Some(Rule {
+                time_shift_ms: 1500,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    run(&mut library, 1, json!({"sort":"time"}));
+    let page = library.query_window(1, 0, 2, None).unwrap();
+    assert_eq!(page["rows"][0]["id"], 2);
+    assert!(page["rows"][0].get("shift_ms").is_none());
+    assert_eq!(page["rows"][1]["time"], "1700000000");
+    assert_eq!(page["rows"][1]["shift_ms"], 1500);
+    let result = run(
+        &mut library,
+        2,
+        json!({"range":[1700000001500000_i64,1700000001600000_i64]}),
+    );
+    assert_eq!(result["count"], 1);
+    assert_eq!(library.query_page(2, 0, None).unwrap()["rows"][0]["id"], 1);
+}
+
+#[test]
+fn v2_layout_and_legacy_validation() {
+    let (dir, mut library) = fixtures(&[("a.log", "hello")]);
+    let path = dir.path().join("test.happylog");
+    let view = json!({"start":7,"wrap":true,"layout":{"order":["time"],"pinned":["time"],"hidden":[],"widths":{}},"highlights":[{"text":"hello","color":"#ff6b6b","enabled":true,"regex":false,"sensitive":false}]});
+    library.save_workspace(&path, view.clone()).unwrap();
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["version"], 2);
+    assert_eq!(library.open_workspace(&path).unwrap()["view"], view);
+    for pointer in [
+        "/view/highlights/0/regex",
+        "/view/layout/pinned/0",
+        "/view/wrap",
+    ] {
+        let mut bad = file.clone();
+        *bad.pointer_mut(pointer).unwrap() = json!(4);
+        fs::write(&path, bad.to_string()).unwrap();
+        assert!(library.open_workspace(&path).is_err());
+    }
+    file["version"] = json!(1);
+    file["view"] = json!({"start":7});
+    fs::write(&path, file.to_string()).unwrap();
+    assert!(library.open_workspace(&path).is_err());
+    file["view"] = json!({"start":64});
+    fs::write(&path, file.to_string()).unwrap();
+    assert_eq!(library.open_workspace(&path).unwrap()["view"]["start"], 64);
+}

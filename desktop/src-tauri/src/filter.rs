@@ -35,7 +35,7 @@ pub fn any_value(event: &Event, field: &str, mut matches: impl FnMut(&str) -> bo
     !value.is_empty() && matches(value)
 }
 
-type Predicate = Box<dyn Fn(&Event) -> bool + Send>;
+type Predicate = Box<dyn Fn(&Event) -> bool + Send + Sync>;
 
 fn number(value: &str) -> Option<f64> {
     for (suffix, scale) in [("ms", 1.), ("us", 0.001), ("ns", 0.000001), ("s", 1000.)] {

@@ -1,4 +1,5 @@
 import React from 'react'
+import {Paint} from './Highlights'
 
 const jsonHint=new Set(['json','jsonl','ndjson','array'])
 const sqlWords=/\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b/gi
@@ -72,18 +73,19 @@ function syntaxParts(text,language){
 }
 
 function markedSyntax(text,marks,language){
-  if(!marks?.length)return syntaxParts(text,language)
+  const paint=value=><Paint text={value} render={part=>syntaxParts(part,language)}/>
+  if(!marks?.length)return paint(text)
   const bytes=new TextEncoder().encode(text)
   const decoder=new TextDecoder()
   const parts=[]
   let previous=0
   marks.forEach(([start,end],index)=>{
     if(start<previous||start>=bytes.length)return
-    parts.push(<React.Fragment key={'before-'+index}>{syntaxParts(decoder.decode(bytes.subarray(previous,start)),language)}</React.Fragment>)
-    parts.push(<mark key={'mark-'+index}>{decoder.decode(bytes.subarray(start,Math.min(end,bytes.length)))}</mark>)
+    parts.push(<React.Fragment key={'before-'+index}>{paint(decoder.decode(bytes.subarray(previous,start)))}</React.Fragment>)
+    parts.push(<mark key={'mark-'+index}><Paint text={decoder.decode(bytes.subarray(start,Math.min(end,bytes.length)))}/></mark>)
     previous=Math.min(end,bytes.length)
   })
-  parts.push(<React.Fragment key="after">{syntaxParts(decoder.decode(bytes.subarray(previous)),language)}</React.Fragment>)
+  parts.push(<React.Fragment key="after">{paint(decoder.decode(bytes.subarray(previous)))}</React.Fragment>)
   return parts
 }
 
@@ -112,6 +114,9 @@ function mapMarks(raw,display,marks){
 }
 
 function inlineMarkdown(text){
+  return <Paint text={text} render={inlineParts}/>
+}
+function inlineParts(text){
   const pattern=/(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\[[^\]]+\]\([^)]+\))/g
   const parts=[]
   let previous=0
@@ -170,7 +175,7 @@ export function ansiText(text,marks){
     const ranges=marks?.filter(([start,end])=>start<offset+size&&end>offset)
       .map(([start,end])=>[Math.max(0,start-offset),Math.min(size,end-offset)])
     parts.push(<span key={previous} className={[foreground,background,bold].filter(Boolean).join(' ')}>
-      {ranges?.length?markedSyntax(value,ranges,'text'):value}</span>)
+      {ranges?.length?markedSyntax(value,ranges,'text'):<Paint text={value}/>}</span>)
     offset+=size
   }
   for(const match of text.matchAll(/\x1b\[([0-9;]*)m/g)){
@@ -196,7 +201,7 @@ export function ansiText(text,marks){
 export function FormattedPreview({raw,hint,marks,plain=false}){
   const text=String(raw??'')
   if(text.includes('\x1b['))return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
-  if(plain)return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):text}</pre>
+  if(plain)return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):<Paint text={text}/>}</pre>
   const language=detect(text,hint)
   if(language==='markdown'&&!marks?.length)return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
   const display=language==='json'?prettyJson(text):language==='xml'?prettyXml(text):text

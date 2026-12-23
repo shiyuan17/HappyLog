@@ -1,6 +1,6 @@
 [package]
 name = "happylog"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 publish = false
 
@@ -19,6 +19,8 @@ evtx = { version="0.17", default-features=false }
 tempfile = "3"
 same-file = "1"
 regex = "1"
+rayon = "1"
+memchr = "2"
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 encoding_rs = "0.8"
 chardetng = "0.1"

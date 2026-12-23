@@ -53,7 +53,7 @@ function Templates({rule,setRule}){
 
 import {useDialog} from './Tools'
 
-const emptyRule={format:'',encoding:'',fields:{},start:'',pattern:'',unit:'',time_format:'',zone:''}
+const emptyRule={time_shift_ms:0,format:'',encoding:'',fields:{},start:'',pattern:'',unit:'',time_format:'',zone:''}
 const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时'}
 export default function Rules({files, initial, close, apply, previous}) {
   const dialog=useDialog(close)
@@ -117,6 +117,7 @@ export default function Rules({files, initial, close, apply, previous}) {
       <h3>字段映射</h3><p>填写字段路径或捕获组名，留空沿用自动识别。</p>
       <div className="pair">{Object.entries(mappings).map(([key,label])=>
         <label key={key}>{label}<input value={rule.fields[key]||''} placeholder={key==='trace'?'例 request.id':'自动'} onChange={e=>setRule({...rule,fields:{...rule.fields,[key]:e.target.value}})}/></label>)}</div>
+      <label>时钟偏移 (ms)<input type="number" step="1" value={rule.time_shift_ms??0} onChange={event=>setRule({...rule,time_shift_ms:Math.trunc(Number(event.target.value))})}/></label>
       <label>时间格式<input {...input('time_format')} placeholder="%Y-%m-%d %H:%M:%S"/></label>
       <div className="pair">
         <label>缺省时区<input {...input('zone')} placeholder="+00:00"/></label>

@@ -4,6 +4,9 @@ import {SourceContext,copyToClipboard} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
 import {ansiText,FormattedPreview,formatHint} from './FormattedPreview'
+import JsonTree,{parseTree} from './JsonTree'
+import Decoder,{Stack} from './Decoder'
+import {Paint} from './Highlights'
 
 export const keyOf = r=>r.id+'-'+r.line
 const lines = r=>r.line===r.end?r.line:r.line+'–'+r.end
@@ -14,7 +17,7 @@ function highlight(text){
 }
 function marked(text,marks,syntax=false){
   if(text.includes('\x1b['))return ansiText(text,marks)
-  const render=part=>syntax?highlight(part):part
+  const render=part=><Paint text={part} render={syntax?highlight:undefined}/>
   if(!marks?.length)return render(text)
   const bytes=new TextEncoder().encode(text)
   const decoder=new TextDecoder()
@@ -22,7 +25,7 @@ function marked(text,marks,syntax=false){
   let previous=0
   for(const [start,end] of marks){
     if(start>=bytes.length)break
-    parts.push(render(decoder.decode(bytes.subarray(previous,start))),<mark key={start}>{decoder.decode(bytes.subarray(start,end))}</mark>)
+    parts.push(render(decoder.decode(bytes.subarray(previous,start))),<mark key={start}>{render(decoder.decode(bytes.subarray(start,end)))}</mark>)
     previous=end
   }
   return [...parts,render(decoder.decode(bytes.subarray(previous)))]
@@ -32,11 +35,21 @@ function snippet(text,marks,limit=2000){
   const end=clipped&&/[\uD800-\uDBFF]/.test(text[limit-1])?limit-1:limit
   return <>{marked(text.slice(0,end),marks,limit===2000)}{clipped&&<small className="truncated" title="已截断，打开详情查看全文">…</small>}</>
 }
-export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex}) {
+export function cellValue(row,field){
+  if(field==='duration')return row.ms
+  return ['level','time','trace','message','service','delta'].includes(field)?row[field]:row.fields[field]
+}
+function deltaText(row){
+  if(row.baseline)return '基准 0 ms'
+  const value=row.delta
+  if(value==null)return '—'
+  return (value>0?'+':'')+(Math.abs(value)>=1000?Number((value/1000).toFixed(1))+' s':Number(value.toFixed(3))+' ms')
+}
+export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
   const fields=Object.entries(r.fields)
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
-    data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} onClick={event=>{
+    data-baseline={r.baseline} data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} style={wrap?{whiteSpace:'normal'}:undefined} onContextMenu={onContextMenu} onClick={event=>{
       const selection=window.getSelection()
       if(selection?.toString()&&selection.containsNode(event.currentTarget,true))return
       event.currentTarget.focus({preventScroll:true})
@@ -44,12 +57,14 @@ export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onCl
     }} onKeyDown={onKeyDown}>
     {bookmarked&&<i className="flag" role="img" aria-label="有书签" title={'书签'+(bookmarkNote?`：${bookmarkNote}`:'')}/>}
     {bookmarkNote&&<small className="bookmark-note" title={bookmarkNote}>{bookmarkNote}</small>}
-    {mode===0 ? visible.map(([field])=>{
-      if(field==='time')return <span key={field} title={r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}{clock(r.stamp)}</>}</span>
-      if(field==='level')return <span key={field}><b className={'level '+r.level}>{r.level||'—'}</b></span>
-      if(field==='message')return <span key={field} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
-      if(field==='duration')return <span key={field} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
-      return <span key={field} className={['service','trace'].includes(field)?field:'custom-field'}>{(['service','trace'].includes(field)?r[field]:r.fields[field])??'—'}</span>
+    {mode===0 ? visible.map(([field,label,left])=>{
+      const cell={'data-field':field,style:left!=null?{left,position:'sticky'}:undefined}
+      if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
+      if(field==='level')return <span key={field} {...cell}><b className={'level '+r.level}><Paint text={r.level||'—'}/></b></span>
+      if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
+      if(field==='duration')return <span key={field} {...cell} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
+      if(field==='delta')return <span key={field} {...cell} className="delta">{deltaText(r)}</span>
+      return <span key={field} {...cell} className={['service','trace'].includes(field)?field:'custom-field'}>{marked(String(cellValue(r,field)??'—'),r.fieldMarks?.[field])}</span>
     }) : <>
       <span className="line">{lines(r)}</span>
       <span className="msg">{r.issue && <IconAlertTriangle/>}
@@ -152,16 +167,57 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
       {visible.issue && <strong className="danger">{visible.issue}</strong>}
-      {tab===0 && <><div className="format-toggle" role="group" aria-label="原文格式"><button aria-pressed={formatMode==='auto'} onClick={()=>setFormatMode('auto')}>自动格式化</button><button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button></div><FormattedPreview raw={visible.raw} plain={formatMode==='raw'} hint={formatHint(file)} marks={visible.marks}/></>}
+      {tab===0&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} formatMode={formatMode} setFormatMode={setFormatMode}/>}
       {tab===1 && (Object.keys(visible.fields).length?<dl>{Object.entries(visible.fields).map(([k,v])=>
         <div key={k} className="field-row"><dt><span className="field-name" title={k}>{k}</span><span className="field-actions">
           {fieldAction('复制字段 '+k,feedback('field:'+k)&&copy.success?<IconCheck/>:<IconCopy/>,()=>copyText(v,'field:'+k))}
           {!original&&fieldAction('包含 '+k,<IconCirclePlus/>,()=>filter('include',k,v))}
           {!original&&fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
           {fieldAction('加入表格 '+k,<IconTablePlus/>,()=>addColumn(k))}
-        </span></dt><dd>{marked(v,visible.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
+        </span></dt><dd><Stack text={v} render={lineRender(visible.fieldMarks?.[k])}>{marked(v,visible.fieldMarks?.[k])}</Stack><Decoder value={v}/></dd></div>)}</dl>:'无可提取字段')}
       {tab===3&&r.trace&&<div className="analysis inline"><div className="lineup"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><button className="btn" onClick={()=>expand(r.trace)}><IconMaximize/>放大查看</button></div><Related key={r.trace} files={files} trace={r.trace}/></div>}
       {tab===2&&<SourceContext row={r} files={files}/>}
     </div>
   </section>
+}
+
+function lineRender(marks){
+  return (line,start,end)=>marked(line,marks?.filter(([from,to])=>from<end&&to>start)
+    .map(([from,to])=>[Math.max(0,from-start),Math.min(end,to)-start]))
+}
+const suffix='… [超过 1 MiB，仅显示前缀]'
+function RawDetail({row,visible,original,file,filter,formatMode,setFormatMode}){
+  const [selected,setSelected]=useState('')
+  const [more,setMore]=useState({text:'',next_start:8192,has_more:visible.raw.endsWith(suffix)})
+  const [error,fail]=useState('')
+  const [reading,setReading]=useState(false)
+  const raw=more.text?visible.raw.slice(0,-suffix.length)+more.text:visible.raw
+  const tree=React.useMemo(()=>parseTree(raw),[raw])
+  async function readMore(){
+    setReading(true);fail('')
+    try{
+      const result=await window.__TAURI__.core.invoke('read_raw_slice',{id:row.id,offset:row.offset,byteStart:more.next_start,byteLen:65536,reveal:original})
+      setMore({...result,text:more.text+result.text})
+    }catch(reason){fail(String(reason))}finally{setReading(false)}
+  }
+  function selection(event){
+    const range=window.getSelection()
+    setSelected(range&&event.currentTarget.contains(range.anchorNode)&&event.currentTarget.contains(range.focusNode)?range.toString():'')
+  }
+  return <>
+    <div className="format-toggle" role="group" aria-label="原文格式">
+      <button aria-pressed={formatMode==='auto'} onClick={()=>setFormatMode('auto')}>自动格式化</button>
+      {tree&&<button aria-pressed={formatMode==='tree'} onClick={()=>setFormatMode('tree')}>树形视图</button>}
+      <button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button>
+    </div>
+    <div onMouseUp={selection} onKeyUp={selection}>
+      {formatMode==='tree'&&tree?<JsonTree value={tree} filter={original?null:filter}/>:
+        <Stack text={raw} render={lineRender(visible.marks)}>
+          <FormattedPreview raw={raw} plain={formatMode==='raw'} hint={formatHint(file)} marks={visible.marks}/>
+        </Stack>}
+    </div>
+    <Decoder value={selected}/>
+    {error&&<small role="alert">{error}</small>}
+    {more.has_more&&<button className="btn" disabled={reading} onClick={readMore}>加载后续 64 KiB</button>}
+  </>
 }

@@ -36,7 +36,7 @@ fn restore_validates_files_and_never_copies_logs() {
         assert_eq!(reopened.status()["files"].as_array().unwrap().len(), 2);
     }
     damaged["view"] = view;
-    damaged["version"] = json!(2);
+    damaged["version"] = json!(3);
     fs::write(&bad, damaged.to_string()).unwrap();
     assert!(reopened.open_workspace(&bad).is_err());
     fs::write(&first, "updated").unwrap();

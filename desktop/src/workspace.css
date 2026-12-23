@@ -200,3 +200,51 @@ dialog textarea{width:100%;min-width:0;resize:vertical;border:1px solid var(--bo
 .editor .pair{grid-template-columns:repeat(2,minmax(0,1fr))}
 .tools form{grid-template-columns:minmax(0,1fr)}
 @media(max-width:540px){.details header{gap:5px}.details header small{max-width:100px;overflow:hidden;text-overflow:ellipsis}}
+.virtual-shell{position:relative;display:flex;flex:1;min-height:42px;min-width:0}
+.virtual-list{position:relative;overflow-anchor:none}
+.virtual-list::before,.virtual-list::after{display:block;content:'';height:var(--before)}
+.virtual-list::after{height:var(--after)}
+.loading-window{position:absolute;top:45%;left:44%;background:var(--panel);padding:6px 12px;box-shadow:0 2px 12px #0002}
+.overview-ruler{display:block;width:10px;flex:none;background:var(--side);position:relative;overflow:hidden;padding:0;cursor:crosshair}
+.overview-ruler i,.overview-ruler span{position:absolute;left:0;width:100%;height:3px;min-height:3px;background:var(--red)}
+.overview-ruler .pin{background:var(--blue);z-index:1;width:55%}
+.overview-ruler .hit{background:var(--amber);left:35%;width:65%}
+.overview-ruler span{background:color-mix(in srgb,var(--mint) 24%,transparent);border:1px solid var(--mint);min-height:5px}
+.find-split{max-height:42%;min-height:85px;display:flex;flex-direction:column;flex:none}
+.find-split [role=separator]{height:6px;cursor:row-resize;touch-action:none;background:var(--edge);flex:none}
+.find-split header{height:auto;padding:2px 8px;overflow:auto}
+.find-split header button{width:auto;white-space:nowrap}
+.find-split>div:last-child{overflow:auto}
+.find-split button:hover,.context-menu button:focus,.tree-row:hover{background:var(--hover)}
+.find-split [aria-pressed=true],.tree-row button,.decoder summary{color:var(--mint)}
+.context-menu{max-height:calc(100dvh - 8px);overflow:auto;border-radius:8px}
+.context-menu button:focus{outline:1px solid var(--mint)}
+.head button{position:relative;min-width:0;height:100%;text-align:left;white-space:nowrap;overflow:hidden}
+.col-resize{cursor:col-resize;position:absolute;right:0;top:0;height:100%;width:8px;border-right:1px solid var(--edge);touch-action:none}
+.col-resize:hover,.find-split [role=separator]:hover{background:var(--mint)}
+.event.table>span[style*="sticky"],.head button[style*="sticky"]{z-index:2;background:var(--bg);box-shadow:1px 0 var(--border);align-self:stretch;align-content:center}
+.head button[style*="sticky"]{background:var(--side)}
+.event.selected>span[style*="sticky"]{background:var(--active)}
+.event[data-baseline=true]{background:var(--wash);box-shadow:inset 3px 0 var(--amber)}
+.event .delta{color:var(--mint)}
+.wrap .event.table,.wrap .event.stream{height:auto;padding-block:6px}
+.wrap .event.table>span,.wrap .event.stream .msg,.wrap .event.stream .msg span,.wrap .kv{white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;line-clamp:unset;-webkit-line-clamp:unset}
+.wrap .event:has(.bookmark-note){padding-bottom:20px}
+mark.hl-rule{color:var(--text);background:color-mix(in srgb,var(--hl) 38%,var(--bg));border-bottom:2px solid var(--hl);border-radius:2px;padding:0}
+mark:not(.hl-rule) .hl-rule{outline:1px solid var(--amber)}
+.hl-entry{margin-top:8px;flex-wrap:wrap}
+.hl-entry button:first-child{padding-inline:8px;overflow-wrap:anywhere;max-width:100%}
+.json-tree ul{list-style:none;margin:0;padding-left:14px;border-left:1px solid var(--border)}
+.json-tree button{font-size:12px;padding:4px}
+.tree-row{padding:2px;overflow-wrap:anywhere}
+.node-actions{visibility:hidden}
+.tree-row:hover .node-actions,.tree-row:focus-within .node-actions{visibility:visible}
+.details .stack,.decoder pre,.tools pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.65 var(--mono)}
+.details dl .stack{display:block;padding:0}
+.stack>span{display:block}
+.frame-framework{color:var(--muted);opacity:.78}
+.frame-app{color:var(--text)}
+.decoder summary{cursor:pointer;font-size:12px}
+.decoder pre{margin:4px 0;background:var(--wash);padding:8px}
+.tabs .navigation button.icon,.tabs button.split-toggle{font-size:12px;white-space:nowrap}
+@media(max-width:600px){main>.tabs{gap:6px}.tabs .split-toggle{width:25px}.format-toggle{flex-wrap:wrap}}

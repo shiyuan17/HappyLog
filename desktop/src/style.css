@@ -235,3 +235,4 @@ dialog .toast{position:static;transform:none;max-width:100%;margin:8px auto}
  main{overflow-y:auto}
  main>footer{position:sticky;bottom:0}
 }
+.context-menu{position:fixed;z-index:20;display:grid;min-width:180px;padding:4px;background:var(--panel);border:1px solid var(--border);box-shadow:0 8px 24px #0003}.context-menu button{text-align:left;padding:7px 10px}.find-split{border-top:1px solid var(--border);max-height:180px;overflow:auto;background:var(--panel)}.find-split header{display:flex;gap:10px;padding:6px 10px}.find-split header small{margin-left:auto}.find-split button{display:flex;gap:8px;width:100%;padding:5px 10px;text-align:left}.find-split em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.json-tree{font-family:var(--mono);padding:8px;overflow:auto}.json-tree button{font-family:inherit}.highlight-form{display:grid;gap:8px}.virtual-list{contain:strict}

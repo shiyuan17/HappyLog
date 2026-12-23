@@ -136,21 +136,23 @@ export function Jump({files,count,close,locate}){
   </form></Panel>
 }
 export const defaults=['time','level','service','trace','message','duration']
-export const labels={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时'}
+export const labels={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',delta:'Δt'}
 export function ColumnPanel({layout,setLayout,close}){
-  const {order,widths,hidden}=layout
+  const {order,widths,hidden,pinned=[]}=layout
+  const columns=[...new Set([...order,'delta'])]
   function move(index,delta){
     const next=[...order]
     next.splice(index+delta,0,...next.splice(index,1))
     setLayout({...layout,order:next})
   }
   return <Panel title="表格列" close={close}>
-    {order.map((key,index)=><div key={key} className="lineup">
-      <label><input type="checkbox" checked={!hidden.includes(key)} disabled={key==='message'} onChange={()=>setLayout({...layout,hidden:hidden.includes(key)?hidden.filter(name=>name!==key):[...hidden,key]})}/>{Object.hasOwn(labels,key)?labels[key]:key}</label>
+    {columns.map((key,index)=><div key={key} className="lineup">
+      <label><input type="checkbox" checked={order.includes(key)&&!hidden.includes(key)} disabled={key==='message'} onChange={()=>setLayout({...layout,order:columns.filter(name=>name===key||order.includes(name)),hidden:!order.includes(key)||hidden.includes(key)?hidden.filter(name=>name!==key):[...hidden,key]})}/>{Object.hasOwn(labels,key)?labels[key]:key}</label>
       <input className="push" aria-label={key+' 宽度'} type="number" min="60" max="900" placeholder="自动" value={widths[key]??''} onChange={event=>setLayout({...layout,widths:{...widths,[key]:event.target.value}})}/>
-      <button disabled={!index} title="上移" onClick={()=>move(index,-1)}><IconChevronUp/></button>
-      <button disabled={index===order.length-1} title="下移" onClick={()=>move(index,1)}><IconChevronDown/></button>
+      <button aria-pressed={pinned.includes(key)} title="固定列" onClick={()=>setLayout({...layout,pinned:pinned.includes(key)?pinned.filter(item=>item!==key):[...pinned,key]})}>固定</button>
+      {index<order.length&&<><button disabled={!index} title="上移" onClick={()=>move(index,-1)}><IconChevronUp/></button>
+      <button disabled={index===order.length-1} title="下移" onClick={()=>move(index,1)}><IconChevronDown/></button></>}
     </div>)}
-    <button className="btn" onClick={()=>setLayout({order:defaults,widths:{},hidden:[]})}>恢复默认</button>
+    <button className="btn" onClick={()=>setLayout({order:defaults,widths:{},hidden:[],pinned:[]})}>恢复默认</button>
   </Panel>
 }

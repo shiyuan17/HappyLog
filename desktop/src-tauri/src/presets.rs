@@ -85,7 +85,10 @@ pub(crate) fn extract(
 ) -> bool {
     if format == "text"
         || format.is_empty()
-        || matches!(format, "lines" | "jsonl" | "xml" | "evtx" | "array")
+        || matches!(
+            format,
+            "lines" | "jsonl" | "ndjson" | "xml" | "evtx" | "array"
+        )
     {
         return true;
     }

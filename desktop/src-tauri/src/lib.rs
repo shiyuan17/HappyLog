@@ -1,6 +1,7 @@
 mod analysis;
 mod clusters;
 mod document;
+mod engine;
 mod export;
 pub use export::{ExportPlan, ExportRequest, ExportStatus};
 mod archive;
@@ -42,6 +43,7 @@ struct Progress {
     count: usize,
     marks: Vec<Mark>,
     cache: Option<Vec<Event>>,
+    span: Option<(u64, u64)>,
     done: bool,
     running: bool,
     error: Option<String>,
@@ -216,10 +218,22 @@ impl Source {
                 .map_err(Clone::clone)?;
             return document.walk(self, start, background, accept);
         }
+        self.walk_text(start, background, self.size(), |mark, end, raw, bad, _| {
+            accept(mark, end, raw, bad)
+        })
+    }
+
+    fn walk_text(
+        &self,
+        start: Mark,
+        background: bool,
+        until: u64,
+        mut accept: impl FnMut(Mark, u64, &str, bool, u64) -> bool,
+    ) -> Result<()> {
         let mut f = File::open(&self.path).map_err(|e| e.to_string())?;
         f.seek(SeekFrom::Start(start.offset))
             .map_err(|e| e.to_string())?;
-        let mut reader = BufReader::with_capacity(128 * 1024, f.take(self.size() - start.offset));
+        let mut reader = BufReader::with_capacity(128 * 1024, f.take(until - start.offset));
         let (mut pos, mut mark) = (start, start);
         let mut data = Vec::new();
         let mut raw = String::new();
@@ -227,7 +241,7 @@ impl Source {
         let wide = self.encoding == UTF_16LE || self.encoding == UTF_16BE;
         let mut truncated = false;
         let mut newline = "";
-        while pos.offset < self.size() {
+        while pos.offset < until {
             if background && self.ctl.cancel.load(Relaxed) {
                 return Ok(());
             }
@@ -313,7 +327,7 @@ impl Source {
                         .as_ref()
                         .is_some_and(|re| !re.is_match(raw.lines().next().unwrap_or(""))));
             if !join && pos.line > mark.line {
-                if !accept(mark, pos.line - 1, &raw, bad) {
+                if !accept(mark, pos.line - 1, &raw, bad, pos.offset - mark.offset) {
                     return Ok(());
                 }
                 mark = pos;
@@ -347,7 +361,7 @@ impl Source {
             pos.offset += data.len() as u64 + skipped;
         }
         if pos.line > mark.line {
-            accept(mark, pos.line - 1, &raw, bad);
+            accept(mark, pos.line - 1, &raw, bad, pos.offset - mark.offset);
         }
         self.check()
     }
@@ -450,6 +464,7 @@ impl Source {
 pub struct Library {
     workspace: Option<PathBuf>,
     streams: live::Streams,
+    base: Option<query::Base>,
     queries: [query::Queries; 3],
     sources: Vec<Arc<Source>>,
     serial: u32,
@@ -461,7 +476,10 @@ impl Default for Library {
     fn default() -> Self {
         let (queue, rx) = std::sync::mpsc::channel::<(Arc<Source>, bool)>();
         let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..2 {
+        let workers = std::thread::available_parallelism()
+            .map_or(2, usize::from)
+            .clamp(2, 8);
+        for _ in 0..workers {
             let work = rx.clone();
             std::thread::spawn(move || {
                 loop {
@@ -474,6 +492,7 @@ impl Default for Library {
             });
         }
         Self {
+            base: None,
             queries: Default::default(),
             workspace: None,
             streams: Default::default(),
@@ -673,6 +692,9 @@ impl Library {
             self.stream_action(id, "detach", None)?;
         }
         let old = &self.sources[n];
+        if matches!(action, "remove" | "reload") {
+            self.base = None;
+        }
         match action {
             "remove" => {
                 for query in &mut self.queries {
@@ -704,7 +726,22 @@ impl Library {
         json!({"files":self.live_status(),"warnings":std::mem::take(&mut self.warnings)})
     }
 
+    pub fn page(&self, ids: &[u32], start: usize, chronological: bool) -> Result<Value> {
+        self.view(ids, start, chronological)
+    }
+
     pub fn view(&self, ids: &[u32], start: usize, chronological: bool) -> Result<Value> {
+        self.view_window(ids, start, PAGE, chronological)
+    }
+
+    pub fn view_window(
+        &self,
+        ids: &[u32],
+        start: usize,
+        limit: usize,
+        chronological: bool,
+    ) -> Result<Value> {
+        let limit = limit.clamp(1, 512);
         let mut sources: Vec<_> = self
             .sources
             .iter()
@@ -741,7 +778,7 @@ impl Library {
                     merged
                         .into_iter()
                         .skip(start)
-                        .take(PAGE)
+                        .take(limit)
                         .collect::<Vec<_>>()
                 ));
             }
@@ -750,9 +787,9 @@ impl Library {
         for source in sources {
             let n = source.progress.lock().unwrap().count;
             if skip < n {
-                let take = (n - skip).min(PAGE - rows.len());
+                let take = (n - skip).min(limit - rows.len());
                 rows.extend(source.page(skip, take)?);
-                if rows.len() == PAGE {
+                if rows.len() == limit {
                     break;
                 }
             }
@@ -760,6 +797,147 @@ impl Library {
         }
         Ok(json!(rows))
     }
+
+    pub fn tail_preview(&self, id: u32, limit: usize) -> Result<Value> {
+        let source = &self.sources[self.find(id)?];
+        source.check()?;
+        let limit = limit.clamp(1, 512);
+        let mut start = source.first();
+        if let Some(rows) = &source.snapshot {
+            start.offset = rows.len().saturating_sub(limit) as u64;
+        } else if source.structured() {
+            let progress = source.progress.lock().unwrap();
+            if progress.done && progress.count > 0 {
+                let begin = progress.count.saturating_sub(limit);
+                drop(progress);
+                return Ok(masked(json!(source.page(begin, limit)?)));
+            }
+        } else if source.size() > 256 * 1024 {
+            let mut file = File::open(&source.path).map_err(|e| e.to_string())?;
+            let wide = source.encoding == UTF_16LE || source.encoding == UTF_16BE;
+            let mut offset = source.size() - 256 * 1024;
+            if wide {
+                offset -= offset % 2
+            }
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|e| e.to_string())?;
+            let mut bytes = Vec::new();
+            file.take(256 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            let skip = if wide {
+                let newline = if source.encoding == UTF_16LE {
+                    [10, 0]
+                } else {
+                    [0, 10]
+                };
+                bytes
+                    .chunks_exact(2)
+                    .position(|unit| unit == newline)
+                    .map(|index| 2 * index + 2)
+            } else {
+                memchr::memchr(b'\n', &bytes).map(|index| index + 1)
+            };
+            let Some(skip) = skip else {
+                return Ok(json!([]));
+            };
+            start.offset = offset + skip as u64;
+            start.line = 2;
+        }
+        let mut tail = std::collections::VecDeque::with_capacity(limit);
+        source.walk(start, false, |mark, end, raw, bad| {
+            if tail.len() == limit {
+                tail.pop_front();
+            }
+            tail.push_back(source.parse(mark, end, &strip_ansi(raw), bad));
+            true
+        })?;
+        Ok(masked(json!(tail)))
+    }
+
+    pub fn read_raw_slice(
+        &self,
+        id: u32,
+        offset: u64,
+        byte_start: u64,
+        byte_len: usize,
+        reveal: bool,
+    ) -> Result<Value> {
+        let source = &self.sources[self.find(id)?];
+        source.check()?;
+        if source.snapshot.is_some()
+            || source.structured()
+            || offset < source.bom
+            || offset >= source.size()
+        {
+            return Err("无效的静态文本记录".into());
+        }
+        let cached = source.progress.lock().unwrap().span;
+        let total = if let Some((_, length)) = cached.filter(|(pos, _)| *pos == offset) {
+            length
+        } else {
+            let start = {
+                let progress = source.progress.lock().unwrap();
+                let index = progress.marks.partition_point(|mark| mark.offset <= offset);
+                index
+                    .checked_sub(1)
+                    .map_or_else(|| source.first(), |index| progress.marks[index])
+            };
+            let mut length = None;
+            source.walk_text(start, false, source.size(), |mark, _, _, _, bytes| {
+                if mark.offset == offset {
+                    length = Some(bytes)
+                }
+                mark.offset < offset
+            })?;
+            let length = length.ok_or("记录位置无效")?;
+            source.progress.lock().unwrap().span = Some((offset, length));
+            length
+        };
+        let mut start = byte_start.min(total);
+        let mut end = start
+            .saturating_add(byte_len.clamp(1, 256 * 1024) as u64)
+            .min(total);
+        let wide = source.encoding == UTF_16LE || source.encoding == UTF_16BE;
+        if wide {
+            start -= start % 2;
+            end = end.next_multiple_of(2).min(total)
+        }
+        let base = start.saturating_sub(8192);
+        let mut file = File::open(&source.path).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(offset + base))
+            .map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; ((end + 8192).min(total) - base) as usize];
+        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        let mut left = (start - base) as usize;
+        let mut right = (end - base) as usize;
+        if source.encoding == UTF_8 {
+            let continuation =
+                |index: usize| bytes.get(index).is_some_and(|byte| byte & 0xc0 == 0x80);
+            while left > 0 && continuation(left) {
+                left -= 1
+            }
+            while continuation(right) {
+                right += 1
+            }
+        }
+        let decode = |slice: &[u8]| {
+            source
+                .encoding
+                .decode_without_bom_handling(slice)
+                .0
+                .into_owned()
+        };
+        let text = decode(&bytes[left..right]);
+        let text = if reveal {
+            privacy::sanitize(&text)
+        } else {
+            privacy::clean_slice(&decode(&bytes[..left]), &text, &decode(&bytes[right..]))
+        };
+        let next = base + right as u64;
+        Ok(json!({"text":text,"next_start":next,"total_bytes":total,"has_more":next<total}))
+    }
+
     pub fn context(&self, id: u32, line: u64) -> Result<Value> {
         self.context_radius(id, line, 3)
     }
