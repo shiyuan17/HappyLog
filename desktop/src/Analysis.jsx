@@ -126,7 +126,7 @@ function Ranking({files,scope,query,related}){
   return <>
     <nav className="tabs">{Object.entries(titles).map(([value,title])=><button key={value} aria-pressed={kind===value}
       onClick={()=>change({kind:value,group:'',selected:null,slow:false})}>{title}</button>)}</nav>
-    <p className="analysis-scope">{scope.map(file=>file.name).join('、')} · {[query.find?'':query.text,query.expression,...facets,query.range?.map(value=>new Date(value/1000).toLocaleString()).join(' – ')].filter(Boolean).join(' · ')||'全部记录'} {summary&&' · '+number(summary.events)+' 条事件'}</p>
+    <p className="analysis-scope">{scope.map(file=>file.name).join('、')} · {[...query.within.map(term=>term.text),query.text,query.expression,...facets,query.range?.map(value=>new Date(value/1000).toLocaleString()).join(' – ')].filter(Boolean).join(' · ')||'全部记录'} {summary&&' · '+number(summary.events)+' 条事件'}</p>
     {!errors&&<>
       <div className="lineup">
         <label>分组 <select value={group} onChange={event=>change({group:event.target.value,selected:null})}>
@@ -154,7 +154,8 @@ function Ranking({files,scope,query,related}){
       </details>
     </>}
     {message}
-    {settings.selected&&<button className="btn" onClick={()=>change({selected:null})}>返回全部分组</button>}
+    {settings.selected&&<div className="lineup"><button className="btn" onClick={()=>change({selected:null})}>返回全部分组</button>
+      <p>当前组 · {settings.selected}{summary&&' · '+number(summary.stats.total)+' 次'}</p></div>}
     {summary&&<>
       {!errors&&<Metrics stats={summary.stats} kind={kind}/>}
       {!errors&&summary.groups.length>0&&<details className="groups">

@@ -109,11 +109,11 @@
       await until(()=>$('dialog.export pre')?.textContent.includes('A002'))
       check($('dialog.export h3').textContent.includes('1 条'),'selected preview')
       $('dialog.export input[type=checkbox]').click()
-      await until(()=>$('dialog.export .primary').textContent==='导出原值')
+      await until(()=>$('dialog.export .primary').textContent==='导出原值 1 条')
       const scope=$('dialog.export select')
       scope.value='all'
       scope.dispatchEvent(new Event('change',{bubbles:true}))
-      await until(()=>$('dialog.export .primary:enabled')?.textContent==='脱敏导出')
+      await until(()=>$('dialog.export .primary:enabled')?.textContent==='脱敏导出 1 条')
       check($('dialog.export h3').textContent.includes('1 条'),'filtered preview')
       $('dialog.export .storage button').click()
       await until(async()=>!$('dialog')&&all('.event').length===6&&(await invoke('storage')).queries===0)

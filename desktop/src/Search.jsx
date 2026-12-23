@@ -1,10 +1,31 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {IconSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock} from '@tabler/icons-react'
+import {IconSearch,IconFilter,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock} from '@tabler/icons-react'
 const invoke=window.__TAURI__.core.invoke
-const initial={text:'',field:'',regex:false,sensitive:false,find:false,expression:'',include:{},exclude:{},range:null,sort:'',desc:false,second:'',second_desc:false}
-const names={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',status:'状态码'}
+const keyword={text:'',field:'',regex:false,sensitive:false}
+const initial={...keyword,locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
+function narrow(options){
+  const {text,field,sensitive,regex,within,locate}=options
+  return {...options,...locate,locate:null,within:text?[...within,{text,field,sensitive,regex}]:within}
+}
+const names={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',status:'状态码',kind:'类型 · kind',type:'类型 · type'}
 const fmt=value=>value.toLocaleString('zh-CN')
-const clock=value=>new Date(value/1000).toLocaleTimeString('zh-CN',{hour12:false,fractionalSecondDigits:3,hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const localClock=new Intl.DateTimeFormat('zh-CN',{hourCycle:'h23',fractionalSecondDigits:3,hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const localDate=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit'})
+export const day=value=>localDate.format(value/1000)
+export const clock=value=>localClock.format(value/1000)
+const dateTime=value=>day(value)+' '+clock(value)
+function tagsFor(applied,submit,toggle){
+  const chips=[]
+  for(const group of ['include','exclude'])for(const [field,values] of Object.entries(applied[group])){
+    for(const value of values)chips.push([(group==='exclude'?'排除 ':'')+names[field]+' · '+value,()=>toggle(group,field,value)])
+  }
+  if(applied.range)chips.push([applied.range.map(dateTime).join(' – '),()=>submit({...applied,range:null})])
+  const label=term=>'筛选 '+(term.field?(names[term.field]||term.field)+' · ':'')+term.text
+  applied.within.forEach((term,index)=>chips.push([label(term),()=>submit({...applied,within:applied.within.filter((_,pos)=>pos!==index)})]))
+  if(applied.text)chips.push([label(applied),()=>submit({...applied,text:''})])
+  if(applied.expression)chips.push([applied.expression,()=>submit({...applied,expression:''})])
+  return chips
+}
 export function useSearch(files,revision,reset,warn,frozen){
   const [applied,setApplied]=useState(initial)
   const [previous,setPrevious]=useState(null)
@@ -19,6 +40,8 @@ export function useSearch(files,revision,reset,warn,frozen){
   const generation=files.filter(file=>file.live).map(file=>file.live.revision).join(',')
   const automatic=files.length>1&&small?'time':''
   const active=result?.scope===scope?result:null
+  const filtered=!!(applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
+  const visible=files.reduce((total,file)=>total+(file.live?file.live.received-file.live.unseen:0),0)
   function cancel(clear=false){
     const token=serial.current++
     invoke('cancel_query',{token:clear?0:token}).catch(reason=>warn(String(reason)))
@@ -26,9 +49,10 @@ export function useSearch(files,revision,reset,warn,frozen){
   }
   async function submit(options,remember=true){
     const token=++serial.current
-    setProgress({});setError('')
+    const query=options.locate?{...narrow(options),find:true}:options
+    setProgress({find:query.find});setError('')
     try{
-      await invoke('search',{token,query:{...options,ids:files.map(file=>file.id)}})
+      await invoke('search',{token,query:{...query,ids:files.map(file=>file.id)}})
       while(token===serial.current){
         const response=await invoke('poll_query',{token})
         if(token!==serial.current)return
@@ -36,13 +60,13 @@ export function useSearch(files,revision,reset,warn,frozen){
           if(remember)setPrevious(applied)
           setApplied(options);setProgress(null);setHit(0)
           if(remember)reset()
-          setResult({...response.summary,token,scope,generation})
+            setResult({...response.summary,token,scope,generation,visible})
           setChoices(old=>Object.fromEntries(Object.entries(response.summary.facets).map(([field,entries])=>
             [field,Array.from(new Set([...entries.map(([value])=>value),...(old[field]||[])])).slice(0,25)])))
           if(response.summary.errors.length)warn(response.summary.errors.join('\n'))
-          return
+            return true
         }
-        setProgress({...response.progress,find:options.find})
+        setProgress({...response.progress,find:query.find})
         await new Promise(resolve=>setTimeout(resolve,80))
       }
     }catch(reason){
@@ -51,9 +75,12 @@ export function useSearch(files,revision,reset,warn,frozen){
   }
   useEffect(()=>{
     setResult(null);setError('');setPrevious(null);setChoices({})
-    const options={...applied,sort:applied.sort||automatic}
+    const options=applied.manual?applied:{...applied,sort:automatic}
     if(!files.length)setApplied(initial)
-    else if(small||JSON.stringify(applied)!==JSON.stringify(initial))submit(options,false)
+    else {
+      setApplied(options)
+      if(small||filtered||options.sort)submit(options,false)
+    }
     return ()=>cancel(true)
   },[scope])
   useEffect(()=>{
@@ -61,8 +88,8 @@ export function useSearch(files,revision,reset,warn,frozen){
   },[generation,active?.token,frozen])
   function sort(field,shift){
     if(shift&&applied.sort&&field!==applied.sort){
-      submit({...applied,second:field,second_desc:field===applied.second?!applied.second_desc:false})
-    }else submit({...applied,sort:field,desc:applied.sort===field?!applied.desc:field==='duration',second:'',second_desc:false})
+      submit({...applied,manual:true,second:field,second_desc:field===applied.second?!applied.second_desc:false})
+    }else submit({...applied,manual:true,sort:field,desc:applied.sort===field?!applied.desc:field==='duration',second:'',second_desc:false})
   }
   function toggle(group,field,value){
     const options={...applied}
@@ -75,80 +102,245 @@ export function useSearch(files,revision,reset,warn,frozen){
     }
     submit(options)
   }
-  return {applied,previous,result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,
+  const chips=tagsFor(applied,submit,toggle)
+  return {applied,previous,result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,chips,
+    filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.some(file=>!file.live),
+    behind:active?Math.max(0,visible-active.visible):0,
     release:()=>{cancel(true);reset();setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
     clear:()=>{cancel(true);reset();setPrevious(applied);setApplied({...initial,sort:automatic});setResult(null);setError('');if(small)submit({...initial,sort:automatic},false)}}
 }
 
-export function Facets({search}){
+export function Facets({search,skipLevel=false}){
   const {applied,result,toggle}=search
   if(!result)return null
-  return Object.entries(search.choices).map(([field,entries])=>entries.length>0&&
+  return Object.entries(search.choices).map(([field,entries])=>entries.length>0&&(!skipLevel||field!=='level')&&
     <section className="facet" key={field}>
       <h3>{names[field]}</h3>
       {entries.map(value=><div key={value}>
         <button aria-pressed={!!applied.include[field]?.includes(value)} onClick={()=>toggle('include',field,value)}>
-          <span className={field==='level'?value:''}>{value}</span><small className="push">{fmt(result.facets[field].find(([name])=>name===value)?.[1]??0)}</small>
+          <span className={field==='level'?value:''}>{value}</span><small className="push">{fmt(result.facets[field]?.find(([name])=>name===value)?.[1]??0)}</small>
         </button>
         <button title={'排除 '+value} onClick={()=>toggle('exclude',field,value)}><IconMinus/></button>
       </div>)}
     </section>)
 }
 
-export function SearchBar({search,jump}){
-  const {applied,result,progress,error,previous,hit,submit,cancel,toggle,clear}=search
-  const [draft,setDraft]=useState(applied)
-  const [kind,setKind]=useState('filter')
-  const [chart,setChart]=useState(true)
-  const [timeOpen,setTimeOpen]=useState(false)
-  useEffect(()=>{setDraft(applied);setKind(applied.find?'find':applied.expression?'expression':'filter')},[applied])
-  const update=patch=>setDraft({...draft,...patch})
-  const chips=[]
-  for(const group of ['include','exclude'])for(const [field,values] of Object.entries(applied[group])){
-    for(const value of values)chips.push([ (group==='exclude'?'排除 ':'')+names[field]+' · '+value,()=>toggle(group,field,value)])
+const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
+export function LevelFilter({search}){
+  const {applied,result,toggle,submit,progress}=search
+  const [open,setOpen]=useState(false)
+  const root=useRef(null)
+  useEffect(()=>{
+    if(!open)return
+    function dismiss(event){
+      if(event.type==='keydown'){
+        if(event.key!=='Escape')return
+        event.stopPropagation()
+        root.current.querySelector('.filter-toggle').focus()
+      }else if(root.current.contains(event.target))return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown',dismiss)
+    document.addEventListener('keydown',dismiss,true)
+    return ()=>{
+      document.removeEventListener('pointerdown',dismiss)
+      document.removeEventListener('keydown',dismiss,true)
+    }
+  },[open])
+  const counts=result?.levels??Object.fromEntries(result?.facets.level??[])
+  const chosen=applied.include.level??[]
+  const excluded=applied.exclude.level??[]
+  const levels=new Set([...Object.keys(counts),...chosen,...excluded])
+  const options=result?[...commonLevels.filter(level=>levels.has(level)),...[...levels].filter(level=>!commonLevels.includes(level))]:commonLevels
+  const active=!!(chosen.length||excluded.length)
+  function clearLevels(){
+    const include={...applied.include},exclude={...applied.exclude}
+    delete include.level
+    delete exclude.level
+    submit({...applied,include,exclude})
   }
-  if(applied.range)chips.push([applied.range.map(clock).join(' – '),()=>submit({...applied,range:null})])
-  if(applied.text)chips.push([(applied.find?'查找 ':'筛选 ')+applied.text,()=>submit({...applied,text:'',find:false})])
-  if(applied.expression)chips.push([applied.expression,()=>submit({...applied,expression:''})])
-  const expression=kind==='expression'
-  const submitDraft=event=>{
+  const buttons=<>
+    <button aria-pressed={!active} disabled={!!progress} onClick={clearLevels}>全部 {result&&fmt(result.levelTotal??result.count)}</button>
+    {options.map(level=><button key={level} aria-pressed={chosen.includes(level)} disabled={!!progress}
+      onClick={()=>toggle('include','level',level)}><span className={commonLevels.includes(level)?level:''}>{level}</span>{result&&fmt(counts[level]??0)}</button>)}
+  </>
+  return <div ref={root} className="level-filter">
+    {result&&options.length>0&&options.length<=5&&options.every(level=>commonLevels.includes(level))&&<div className="level-strip">{buttons}</div>}
+    <button className="filter-toggle" aria-label="级别和字段筛选" aria-expanded={open} onClick={()=>setOpen(!open)}>
+      <span>级别</span><IconChevronDown/>
+    </button>
+    {open&&<div className="filter-menu">
+      <div className="level-options">{buttons}</div>
+      <Facets search={search} skipLevel/>
+    </div>}
+  </div>
+}
+
+function MatchOptions({term,update}){
+  return [['sensitive','Aa','区分大小写'],['regex','.*','正则表达式']].map(([field,label,title])=>
+    <button key={field} type="button" title={title} aria-pressed={term[field]} onClick={()=>update({[field]:!term[field]})}>{label}</button>)
+}
+
+function Advanced({draft,choices,apply,close,error}){
+  const [field,setField]=useState(draft.field)
+  const [custom,setCustom]=useState(!!field&&!Object.hasOwn(names,field))
+  const [expression,setExpression]=useState(draft.expression)
+  const [include,setInclude]=useState(draft.include)
+  const [exclude,setExclude]=useState(draft.exclude)
+  function change(key,values){
+    const next={...include}
+    if(values.length)next[key]=values
+    else delete next[key]
+    setInclude(next)
+    if(exclude[key])setExclude({...exclude,[key]:exclude[key].filter(value=>!values.includes(value))})
+  }
+  function reset(){
+    setField('');setCustom(false);setExpression('')
+    const keep=group=>Object.fromEntries(Object.entries(group).filter(([key])=>!['service','trace','level'].includes(key)))
+    setInclude(keep(include));setExclude(keep(exclude))
+  }
+  return <form className="advanced" aria-label="高级筛选条件" onSubmit={event=>{
     event.preventDefault()
-    submit({...applied,text:draft.text,expression:draft.expression,find:expression?applied.find:kind==='find',field:draft.field,regex:draft.regex,sensitive:draft.sensitive})
+    apply({field:field.trim(),expression:expression.trim(),include,exclude:Object.fromEntries(Object.entries(exclude).filter(([,values])=>values.length))})
+  }}>
+    <div><strong>高级筛选</strong><button type="button" className="push" title="关闭高级筛选" onClick={close}><IconX/></button></div>
+    <label>搜索范围<select value={custom?'custom':field} onChange={event=>{
+      const other=event.target.value==='custom'
+      setCustom(other);setField(other?'':event.target.value)
+    }}>
+      <option value="">全部原文</option>
+      {Object.entries(names).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+      <option value="custom">自定义字段路径</option>
+    </select></label>
+    {custom&&<label>字段路径<input required pattern=".*\\S.*" placeholder="例如 request.id" value={field} onChange={event=>setField(event.target.value)}/></label>}
+    <div className="advanced-levels">日志级别<div className="level-options">
+      {[...new Set([...commonLevels,...choices.level||[],...include.level||[]])].map(level=>{
+        const levels=include.level||[]
+        const selected=levels.includes(level)
+        return <button type="button" className={level} key={level} aria-pressed={selected}
+          onClick={()=>change('level',selected?levels.filter(item=>item!==level):[...levels,level])}>{level}</button>
+      })}
+    </div></div>
+    {['service','trace'].map(key=><label key={key}>{names[key]}
+      {include[key]?.length>1?<div className="level-options">{include[key].map(value=>
+        <button type="button" key={value} onClick={()=>change(key,include[key].filter(item=>item!==value))}>{value}<IconX/></button>
+      )}</div>:<input list={key==='service'?'services':undefined} placeholder={key==='service'?'全部服务':'输入完整 Trace ID'} value={include[key]?.[0]||''}
+        onChange={event=>change(key,event.target.value?[event.target.value]:[])}/>}
+    </label>)}
+    <datalist id="services">{choices.service?.map(service=><option key={service} value={service}/>)}</datalist>
+    <details open={!!draft.expression}><summary>自定义条件表达式</summary>
+      <input aria-label="条件表达式" value={expression} onChange={event=>setExpression(event.target.value)} placeholder="service = report AND level IN (WARN, ERROR)"/>
+    </details>
+    {error&&<small>{error}</small>}
+    <div><button type="button" onClick={reset}>重置</button><button type="submit" className="btn primary push">应用筛选</button></div>
+  </form>
+}
+
+export function SearchBar({search,jump}){
+  const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
+  const [edits,setEdits]=useState(null)
+  const draft={...applied,...edits}
+  const [chart,setChart]=useState(true)
+  const [panel,setPanel]=useState('')
+  const [find,setFind]=useState(null)
+  const main=useRef(null)
+  const finder=useRef(null)
+  const root=useRef(null)
+  const term=find??applied.locate
+  const ready=!!applied.locate&&!find&&!progress&&!!result
+  function openFind(){
+    setPanel('')
+    if(finder.current){finder.current.focus();finder.current.select()}
+    else setFind(keyword)
   }
+  function closeFind(){
+    if(progress?.find)cancel()
+    setFind(null)
+    if(applied.locate)submit({...applied,locate:null},false)
+    main.current.focus()
+  }
+  useEffect(()=>{
+    function key(event){
+      if(event.isComposing||document.querySelector('dialog[open]'))return
+      if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='f'){
+        event.preventDefault();openFind()
+      }else if(event.key==='Escape'&&(panel||term)){
+        event.preventDefault();event.stopPropagation()
+        if(panel)setPanel('')
+        else closeFind()
+      }
+    }
+    function outside(event){
+      if(panel==='advanced'&&!root.current.contains(event.target))setPanel('')
+    }
+    document.addEventListener('keydown',key,true)
+    document.addEventListener('pointerdown',outside)
+    return ()=>{
+      document.removeEventListener('keydown',key,true)
+      document.removeEventListener('pointerdown',outside)
+    }
+  })
+  const update=patch=>setEdits({...edits,...patch})
+  useEffect(()=>{if(applied===initial){setPanel('');setEdits(null);setFind(null)}},[applied])
+  async function apply(patch){
+    if(await submit({...draft,...patch})){
+      setEdits(current=>current===edits?null:current)
+      setPanel('')
+    }
+  }
+  async function locate(direction){
+    if(!term.text||progress)return
+    if(ready){if(result.hits)jump(direction);return}
+    if(await submit({...applied,locate:term}))setFind(current=>current===term?null:current)
+  }
+  const advanced=panel==='advanced'
+  const timeOpen=panel==='time'
   return <>
-    <form className="search" onSubmit={submitDraft}>
-      <select aria-label="查询方式" value={kind} onChange={event=>setKind(event.target.value)}>
-        <option value="filter">筛选</option><option value="find">查找</option><option value="expression">条件</option>
-      </select>
-      {!expression&&<input className="target" placeholder="原文" aria-label="查询字段" title="留空查原文，或输入字段路径" value={draft.field} onChange={event=>update({field:event.target.value})}/>}
-      <input type="search" aria-label="查询内容" placeholder={expression?'service = report AND level IN (WARN, ERROR)':'输入关键词，按回车执行'} value={expression?draft.expression:draft.text} onChange={event=>update({[expression?'expression':'text']:event.target.value})}/>
-      {!expression&&[['sensitive','Aa','区分大小写'],['regex','.*','正则表达式']].map(([field,label,title])=>
-        <button key={field} type="button" title={title} aria-pressed={draft[field]} onClick={()=>update({[field]:!draft[field]})}>{label}</button>)}
-      <button type="submit" title="执行查询"><IconSearch/></button>
-      <button title="时间范围" type="button" aria-pressed={timeOpen} onClick={()=>setTimeOpen(!timeOpen)}><IconClock/></button>
-      <button title="时间分布" type="button" aria-pressed={chart} onClick={()=>setChart(!chart)}><IconChartHistogram/></button>
-    </form>
-    {timeOpen&&<TimeRange apply={range=>{setTimeOpen(false);submit({...applied,range})}}/>}
-    {error&&<div className="query-error" role="alert">{error}</div>}
+    <div className="search-wrap" ref={root}>
+      <form className="search" onSubmit={event=>{event.preventDefault();apply({})}}>
+        <button type="submit" title="执行查询"><IconSearch/></button>
+        {draft.field&&<button type="button" className="scope" title="清除字段限制" onClick={()=>update({field:''})}>{names[draft.field]||draft.field}<IconX/></button>}
+        <input ref={main} type="search" aria-label="查询内容" placeholder="搜索日志内容，按回车筛选…" value={draft.text} onChange={event=>update({text:event.target.value})}/>
+        {edits&&<small className="draft">回车应用</small>}
+        <MatchOptions term={draft} update={update}/>
+        <button type="button" title="高级筛选" aria-label="高级筛选" aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>高级筛选</span></button>
+        <button type="button" title="查找 (Ctrl/⌘ + F)" aria-label="查找" aria-expanded={!!term} onClick={term?closeFind:openFind}><IconFileSearch/><span>查找</span></button>
+        <button title="时间范围" type="button" aria-pressed={timeOpen} onClick={()=>setPanel(timeOpen?'':'time')}><IconClock/></button>
+        <button title="时间分布" type="button" aria-pressed={chart} onClick={()=>setChart(!chart)}><IconChartHistogram/></button>
+      </form>
+      {advanced&&<Advanced draft={draft} choices={search.choices} apply={apply} close={()=>setPanel('')} error={error}/>}
+      {term&&<form className="finder" aria-label="在结果中查找" onSubmit={event=>{event.preventDefault();locate(1)}}>
+        <input autoFocus ref={finder} aria-label="查找内容" placeholder="在当前结果中查找" value={term.text}
+          onChange={event=>setFind({...term,text:event.target.value})}
+          onKeyDown={event=>{
+            if(event.key==='Enter'&&!event.nativeEvent.isComposing){
+              event.preventDefault();locate(event.shiftKey?-1:1)
+            }
+          }}/>
+        <MatchOptions term={term} update={patch=>setFind({...term,...patch})}/>
+        {ready&&<small aria-live="polite">{result.hits?(hit+1)+' / '+fmt(result.hits):'0 个命中'}</small>}
+        <button type="button" title="上个命中" disabled={!ready||!result.hits} onClick={()=>jump(-1)}><IconChevronUp/></button>
+        <button type="submit" title="下个命中" disabled={!term.text||!!progress||(ready&&!result.hits)}><IconChevronDown/></button>
+        <button type="button" title="仅显示命中项" disabled={!ready||!result.hits} onClick={()=>apply(narrow(applied))}><IconFilter/></button>
+        <button type="button" title="关闭查找" onClick={closeFind}><IconX/></button>
+      </form>}
+    </div>
+    {timeOpen&&<TimeRange apply={range=>{setPanel('');submit({...applied,range})}}/>}
+    {error&&<details className="query-error" role="alert"><summary>{error.includes('regex')?'正则表达式无效，请检查括号及转义':/[\u4e00-\u9fff]/.test(error)?error:'查询失败，请检查条件和可用空间'} · 查看详情</summary><pre>{error}</pre></details>}
     {progress&&<div className="query-state">
       {progress.sorting?'正在排序和汇总':progress.total?'扫描 '+Math.floor(progress.read/progress.total*100)+'%':'准备查询'}
-      <span>{(progress.find?progress.hits:progress.count)?'已发现 '+fmt(progress.find?progress.hits:progress.count):'暂未命中'} · 当前列表保留上次结果</span>
+      <span>{(progress.find?progress.hits:progress.count)?'已发现 '+fmt(progress.find?progress.hits:progress.count):'暂未命中'}{result&&' · 当前列表保留上次结果'}</span>
       {progress.leaders?.length>0&&<span title="文件编号 / 起始行">暂定最慢 {progress.leaders.map(([ms,id,line])=>ms+' ms (#'+id+'/'+line+')').join(' · ')}</span>}
       <button className="push" onClick={()=>cancel()}>取消查询</button>
     </div>}
     {(chips.length>0||previous||result?.errors.length>0)&&<div className="query-tags">
-      {applied.find&&result?.hits===0&&<small>0 个命中</small>}
       {result?.errors.length>0&&<strong>部分来源未完成</strong>}
-      {applied.find&&result?.hits>0&&<>
-        <small>{hit+1}/{fmt(result.hits)}</small>
-        <button title="上个命中" onClick={()=>jump(-1)}><IconChevronUp/></button>
-        <button title="下个命中" onClick={()=>jump(1)}><IconChevronDown/></button>
-      </>}
-      {chips.map(([label,remove])=><button className="tag" key={label} onClick={remove}>{label}<IconX/></button>)}
+      {chips.map(([label,remove],index)=><button className="tag" title={label} key={index} onClick={remove}>{label}<IconX/></button>)}
       {previous&&<button className="push" title="撤销" onClick={()=>submit(previous)}><IconArrowBackUp/></button>}
-      <button onClick={clear}>清空</button>
+      <button onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}>清空</button>
     </div>}
-    {chart&&result&&<Timeline result={result} apply={range=>submit({...applied,range})}/>}
+    {chart&&result&&<Timeline key={result.token} result={result} apply={range=>submit({...applied,range})}/>}
+    {chart&&search.canGenerate&&!progress&&<div className="time-note"><button onClick={()=>submit(applied)}>生成时间图和字段统计</button> · 将扫描当前来源，可取消</div>}
   </>
 }
 
@@ -176,6 +368,7 @@ function TimeRange({apply}){
 function Timeline({result,apply}){
   const {origin,width,bins,missing}=result
   const [drag,setDrag]=useState(null)
+  const [hover,setHover]=useState(null)
   if(!bins.length)return <small className="time-note">{missing?'无可用时间':'没有匹配记录'}</small>
   const peak=Math.max(...bins.map(bin=>Object.values(bin).reduce((sum,count)=>sum+count,0)))
   function index(event){
@@ -185,18 +378,24 @@ function Timeline({result,apply}){
   return <section className="timeline">
     <div className="bars" onPointerDown={event=>{
       event.currentTarget.setPointerCapture(event.pointerId)
+      setHover(null)
       setDrag([index(event),index(event)])
-    }} onPointerMove={event=>drag&&setDrag([drag[0],index(event)])}
+    }} onPointerMove={event=>drag?setDrag([drag[0],index(event)]):setHover(index(event))}
+      onPointerLeave={()=>setHover(null)}
       onPointerCancel={()=>setDrag(null)} onPointerUp={event=>{
         if(!drag)return
         const end=index(event)
         apply([origin+Math.min(drag[0],end)*width,origin+(Math.max(drag[0],end)+1)*width]);setDrag(null)
       }}>
-      {bins.map((bin,position)=><div key={position} className={drag&&position>=Math.min(...drag)&&position<=Math.max(...drag)?'brushed':''}
-        title={clock(origin+width*position)+'  '+Object.entries(bin).map(([level,count])=>(level||'未知')+' '+count).join(' · ')}>
+      {bins.map((bin,position)=><div key={position} className={drag&&position>=Math.min(...drag)&&position<=Math.max(...drag)?'brushed':''}>
         {Object.entries(bin).map(([level,count])=><i key={level} className={level} style={{height:count/peak*100+'%'}}/>)}
       </div>)}
+      {hover!=null&&<section role="tooltip" className={hover>=bins.length/2?'before':''} style={{'--anchor':(hover+.5)/bins.length*100+'%'}}>
+        {dateTime(origin+width*hover)}
+        {Object.entries(bins[hover]).map(([level,count])=><p key={level}><span className={level}>{level||'未知'}</span>{fmt(count)}</p>)}
+        <p>合计 <b>{fmt(Object.values(bins[hover]).reduce((sum,count)=>sum+count,0))}</b></p>
+      </section>}
     </div>
-    <small>{clock(origin)}<span>拖选时段{missing>0?' · 排除无时间 '+fmt(missing)+' 条':''}</span>{clock(origin+bins.length*width)}</small>
+    <small>{dateTime(origin)}<span>本地时间 · 拖选时段{missing>0?' · 排除无时间 '+fmt(missing)+' 条':''}</span>{dateTime(origin+bins.length*width)}</small>
   </section>
 }

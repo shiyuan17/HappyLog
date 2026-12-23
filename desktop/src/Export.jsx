@@ -15,6 +15,8 @@ export default function Export({range,close,clear}){
   const [message,setMessage]=useState('')
   const [saving,setSaving]=useState(false)
   const [written,setWritten]=useState(0)
+  const [attempt,retry]=useState(0)
+  const [failed,setFailed]=useState(false)
   const blocked=range.incomplete&&!one&&!partial
   useEffect(()=>{
     dialog.current.showModal()
@@ -23,20 +25,20 @@ export default function Export({range,close,clear}){
   },[])
   useEffect(()=>{
     let stale=false
-    setPreview(null);setOriginal(false);setMessage('')
+    setPreview(null);setOriginal(false);setMessage('');setFailed(false)
     if(blocked)return
-    invoke('prepare_export',{request:{ids:range.ids,token:range.token,selected:one?range.selected:null,partial}})
+    invoke('prepare_export',{request:{ids:range.ids,token:range.token,filtered:range.filtered,selected:one?range.selected:null,partial}})
       .then(data=>{if(!stale)setPreview(data)})
-      .catch(reason=>{if(!stale)setMessage(String(reason))})
+      .catch(reason=>{if(!stale){setMessage(String(reason));setFailed(true)}})
     return ()=>{stale=true}
-  },[one,partial])
+  },[one,partial,attempt])
   async function save(){
     setSaving(true);setWritten(0);setMessage('')
     const timer=setInterval(()=>invoke('export_progress',{cancel:false}).then(setWritten),180)
     try{
       const count=await invoke('write_export',{version:preview.version,jsonl,original})
       if(count!=null){setMessage('导出完成 · '+count.toLocaleString()+' 条');setPreview(null)}
-    }catch(reason){setMessage(String(reason));setPreview(null)}
+    }catch(reason){setMessage(String(reason));setPreview(null);setFailed(true);setOriginal(false)}
     finally{clearInterval(timer);setSaving(false)}
   }
   function cancel(){
@@ -48,8 +50,10 @@ export default function Export({range,close,clear}){
     <section className="editor">
       <fieldset disabled={saving}>
         <label>导出范围<select value={one?'one':'all'} onChange={event=>setOne(event.target.value==='one')}>
-          <option value="all">全部匹配记录</option><option value="one" disabled={!range.selected}>当前选中记录</option>
+          <option value="all">当前列表全部 {range.count.toLocaleString()} 条</option><option value="one" disabled={!range.selected}>当前选中记录 · 1 条</option>
         </select></label>
+        {range.conditions.length>0&&<p>当前条件　{range.conditions.join(' · ')}</p>}
+        {range.hits!=null&&<p>查找命中 {range.hits.toLocaleString()} 条。「当前列表全部」也包含未命中项。仅导出命中项请返回列表切换为筛选。</p>}
         {range.incomplete&&!one&&<label className="check"><input type="checkbox" checked={partial} onChange={event=>setPartial(event.target.checked)}/>仅导出已处理部分，或关闭后等待来源就绪</label>}
         <label>格式<select value={jsonl?'jsonl':'txt'} onChange={event=>setJsonl(event.target.value==='jsonl')}>
           <option value="jsonl">JSONL · 原文、字段、来源及位置</option>
@@ -60,9 +64,10 @@ export default function Export({range,close,clear}){
           <pre>{preview.first.raw.slice(0,800)}{preview.first.raw.length>800?'…':''}</pre>
           <p>默认遮盖常见凭据和参数。未识别的自由文本和文件路径仍可能含敏感信息。</p>
           <label className="check"><input type="checkbox" checked={original} onChange={event=>setOriginal(event.target.checked)}/>本次导出包含未脱敏原值</label>
+          {original&&<strong>文件将包含原始内容，可能暴露凭据和参数。上方预览仍已脱敏。</strong>}
         </>}
       </fieldset>
-      {message&&<p role="status">{message}</p>}
+      {message&&<p role={failed?'alert':'status'}>{message}</p>}
       {saving&&preview&&<progress max={preview.total} value={written}/>}
       {storage&&<section className="storage">
         <h3>本地存储</h3>
@@ -72,6 +77,7 @@ export default function Export({range,close,clear}){
       </section>}
     </section>
     <footer><button onClick={cancel}>{saving?'取消导出':'关闭'}</button>
-      <button className="btn primary push" onClick={save} disabled={!preview||saving||blocked}>{original?'导出原值':'脱敏导出'}</button></footer>
+      {failed?<button className="btn primary push" onClick={()=>retry(value=>value+1)}>重新预览并另存为</button>:
+        <button className="btn primary push" onClick={save} disabled={!preview||saving||blocked}>{original?'导出原值':'脱敏导出'}{preview&&' '+preview.total.toLocaleString()+' 条'}</button>}</footer>
   </dialog>
 }

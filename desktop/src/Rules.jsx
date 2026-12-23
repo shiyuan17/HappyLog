@@ -6,6 +6,7 @@ export default function Rules({files, initial, close, apply, previous}) {
   const dialog = useRef()
   const [file, setFile] = useState(initial)
   const [rule, setRule] = useState(file.rule)
+  const drafts = useRef({})
   const [preview, setPreview] = useState(null)
   const [error, setError] = useState('')
   const [saving,setSaving] = useState(false)
@@ -34,7 +35,8 @@ export default function Rules({files, initial, close, apply, previous}) {
     <section className="editor">
       <label>日志来源<select value={file.id} onChange={e=>{
         const next=files.find(f=>f.id===Number(e.target.value))
-        setFile(next);setRule(next.rule)
+        drafts.current[file.id]=rule
+        setFile(next);setRule(drafts.current[next.id]||next.rule)
       }}>{files.map(f=><option key={f.id} value={f.id}>{f.path}</option>)}</select></label>
       <div className="pair">
         <label>格式<select {...input('format')}>
