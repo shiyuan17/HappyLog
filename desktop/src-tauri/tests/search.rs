@@ -26,6 +26,39 @@ fn run(library: &mut Library, token: u64, mut options: Value) -> Result<Value, S
     }
 }
 #[test]
+fn request_methods_and_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("api.jsonl");
+    let second = dir.path().join("access.log");
+    fs::write(
+        &first,
+        r#"{"level":"INFO","method":"GET"}
+{"level":"INFO","http":{"method":"post"}}
+{"level":"WARN","Properties":{"Method":"GET"}}
+{"level":"INFO","method":"DELETE"}
+{"level":"INFO","message":"GET"}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        "127.0.0.1 - - [22/Dec/2026:19:10:00 +0000] \"GET / HTTP/1.1\" 200 42\n",
+    )
+    .unwrap();
+    let mut library = Library::default();
+    library.add(vec![first, second]);
+    let methods = json!(["GET", "POST"]);
+    let all = run(&mut library, 1, json!({"include":{"method":methods}})).unwrap();
+    assert_eq!(all["count"], 4);
+    let info = run(
+        &mut library,
+        2,
+        json!({"include":{"method":methods,"level":["INFO"]}}),
+    )
+    .unwrap();
+    assert_eq!(info["count"], 2);
+}
+#[test]
 fn level_counts_columns_and_highlights() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.jsonl");

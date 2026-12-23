@@ -83,7 +83,13 @@ impl Query {
     ) -> bool {
         let selected = |field: &String, values: &Vec<String>| {
             filter::any_value(event, field, |value| {
-                values.iter().any(|item| item == value)
+                values.iter().any(|item| {
+                    if field == "method" {
+                        item.eq_ignore_ascii_case(value)
+                    } else {
+                        item == value
+                    }
+                })
             })
         };
         (self.find || self.text.is_empty() || hit)

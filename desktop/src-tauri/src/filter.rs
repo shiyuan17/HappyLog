@@ -15,6 +15,15 @@ pub fn any_value(event: &Event, field: &str, mut matches: impl FnMut(&str) -> bo
             if let Some(value) = event.fields.get(field) {
                 return matches(value);
             }
+            if field == "method" {
+                let method = crate::analysis::request_method(event);
+                if !method.is_empty() {
+                    return matches(method);
+                }
+                if let Some(access) = crate::analysis::ACCESS.captures(&event.raw) {
+                    return matches(&access[1]);
+                }
+            }
             let prefix = format!("{field}[");
             return event
                 .fields

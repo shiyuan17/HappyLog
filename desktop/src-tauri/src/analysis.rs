@@ -69,7 +69,21 @@ fn interval(source: &Source, event: &Event) -> Option<f64> {
     };
     Some((anchor - begin).num_microseconds()? as f64 / 1000.)
 }
-static ACCESS: LazyLock<Regex> =
+pub(crate) fn request_method(event: &Event) -> &str {
+    field(
+        event,
+        &[
+            "method",
+            "http.method",
+            "http.request.method",
+            "request.method",
+            "request_method",
+            "requestMethod",
+            "Properties.Method",
+        ],
+    )
+}
+pub(crate) static ACCESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""([A-Z]+) (\S+) HTTP/\S+" (\d{3})"#).unwrap());
 pub(crate) static STACK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(?:[\w.$]+(?:Exception|Error):|\s+at \S+\()").unwrap());
@@ -163,7 +177,7 @@ impl<'settings> Collector<'settings> {
             return Ok(());
         }
         let sql = field(event, &["sql", "statement", "db.statement"]);
-        let method = field(event, &["method", "http.method", "Properties.Method"]);
+        let method = request_method(event);
         let route = field(event, &["route", "Properties.Route", "http.route"]);
         let path = field(event, &["path", "url", "http.target"]);
         let access = if kind == "http" && method.is_empty() {
