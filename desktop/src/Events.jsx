@@ -1,11 +1,13 @@
+import {jsonCell} from './jsonColumns'
 import React, {useEffect,useRef,useState} from 'react'
-import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinus,IconTablePlus,IconMaximize} from '@tabler/icons-react'
+import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinus,IconTablePlus,IconMaximize,IconMinimize,IconBookmark,IconBookmarkFilled} from '@tabler/icons-react'
 import {SourceContext,copyToClipboard} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
 import {ansiText,FormattedPreview,formatHint} from './FormattedPreview'
 import JsonTree,{parseTree} from './JsonTree'
 import Decoder,{Stack} from './Decoder'
+import {useT} from './i18n'
 import {Paint} from './Highlights'
 
 export const keyOf = r=>r.id+'-'+r.line
@@ -45,7 +47,7 @@ function deltaText(row){
   if(value==null)return '—'
   return (value>0?'+':'')+(Math.abs(value)>=1000?Number((value/1000).toFixed(1))+' s':Number(value.toFixed(3))+' ms')
 }
-export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
+export function Row({r,json,mode,fields:visible,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
   const fields=Object.entries(r.fields)
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
@@ -55,14 +57,26 @@ export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onCl
       event.currentTarget.focus({preventScroll:true})
       onClick(event)
     }} onKeyDown={onKeyDown}>
-    {bookmarked&&<i className="flag" role="img" aria-label="有书签" title={'书签'+(bookmarkNote?`：${bookmarkNote}`:'')}/>}
+    {bookmarked&&mode!==0&&<i className="flag" role="img" aria-label="有书签" title={'书签'+(bookmarkNote?`：${bookmarkNote}`:'')}/>}
     {bookmarkNote&&<small className="bookmark-note" title={bookmarkNote}>{bookmarkNote}</small>}
+    {mode===0&&<button className={bookmarked?'line-number has-mark':'line-number'} title={bookmarkNote?`书签：${bookmarkNote}`:'切换书签'} aria-label={bookmarked?'有书签':'切换书签'} aria-pressed={bookmarked}
+      onClick={event=>{event.stopPropagation();toggleBookmark()}} onKeyDown={event=>event.stopPropagation()}>
+      <span>{r.line}</span>{bookmarked?<IconBookmarkFilled/>:<IconBookmark/>}
+    </button>}
     {mode===0 ? visible.map(([field,label,left])=>{
       const cell={'data-field':field,style:left!=null?{left,position:'sticky'}:undefined}
+      if(json){
+        const value=jsonCell(r,field)
+        return <span key={field} {...cell} className={value==null||value==='null'?'json-empty':'custom-field'}>{snippet(String(value??'—'),r.fieldMarks?.[field])}</span>
+      }
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
       if(field==='level')return <span key={field} {...cell}><b className={'level '+r.level}><Paint text={r.level||'—'}/></b></span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
-      if(field==='duration')return <span key={field} {...cell} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
+      if(field==='request')return <span key={field} data-column="request" data-field={r.fields.path?'path':'message'} className="request-cell" style={cell.style}>
+        {r.fields.path?<><b data-field="method">{marked(r.fields.method||'—',r.fieldMarks?.method)}</b>{snippet(r.fields.path,r.fieldMarks?.path)}</>:snippet(r.message,r.messageMarks)}
+      </span>
+      if(field==='status')return <span key={field} {...cell}><b className={'code '+(r.fields.status>=500?'ERROR':r.fields.status>=400?'WARN':'')}>{marked(r.fields.status||'—',r.fieldMarks?.status)}</b></span>
+      if(field==='duration')return <span key={field} {...cell} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms!=null&&<i style={{width:Math.min(100,r.ms/15)+'%'}}/>}{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
       if(field==='delta')return <span key={field} {...cell} className="delta">{deltaText(r)}</span>
       return <span key={field} {...cell} className={['service','trace'].includes(field)?field:'custom-field'}>{marked(String(cellValue(r,field)??'—'),r.fieldMarks?.[field])}</span>
     }) : <>
@@ -74,26 +88,35 @@ export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onCl
     </>}
   </div>
 }
-export function useDetailSize(sidebar){
+export function useDetailSize(sidebar,reading,patchReading,active,compact){
   const [viewport,setViewport]=useState({width:innerWidth,height:innerHeight})
-  const [sizes,setSizes]=useState(()=>({width:Number(localStorage.detailsWidth),height:Number(localStorage.detailsHeight)}))
+  const [available,setAvailable]=useState(innerHeight)
+  React.useLayoutEffect(()=>{
+    const body=document.querySelector('.reading-body')
+    if(!body)return
+    const observer=new ResizeObserver(()=>setAvailable(body.clientHeight))
+    observer.observe(body)
+    return ()=>observer.disconnect()
+  },[active])
   useEffect(()=>{
     function resize(){setViewport({width:innerWidth,height:innerHeight})}
     window.addEventListener('resize',resize)
     return ()=>window.removeEventListener('resize',resize)
   },[])
-  const vertical=viewport.width>=1090
-  const axis=vertical?'width':'height'
+  const width=viewport.width-(viewport.width>920?sidebar:0)
+  const vertical=width>1020
+  const axis=vertical?'detailWidth':'detailHeight'
   const min=vertical?320:160
-  const max=Math.max(min,vertical?Math.min(800,viewport.width-sidebar-430):viewport.height-320)
-  const standard=vertical?Math.min(480,Math.max(365,viewport.width*.31)):viewport.height*.39
+  const max=Math.max(min,vertical?Math.min(800,width-430):Math.min(1600,available-36-5*(compact?32:42)))
+  const standard=vertical?Math.min(430,Math.max(360,width*.31)):viewport.height*.39
   const clamp=value=>Math.round(Math.max(min,Math.min(max,value)))
   function update(value){
     const next=clamp(value)
-    localStorage[vertical?'detailsWidth':'detailsHeight']=String(next)
-    setSizes(old=>({...old,[axis]:next}))
+    localStorage[vertical?"detailsWidth":"detailsHeight"]=String(next)
+    patchReading({[axis]:next})
   }
-  return {vertical,min,max,value:clamp(sizes[axis]||standard),update,narrow:viewport.width<=710}
+  return {vertical,min,max,value:clamp(reading[axis]||Number(localStorage[vertical?"detailsWidth":"detailsHeight"])||standard),update,narrow:width<=760,viewportWidth:viewport.width,
+    overlay:width<=520||(!vertical&&(viewport.height<=640||available<196+5*(compact?32:42)))}
 }
 
 function Separator({size}){
@@ -118,7 +141,31 @@ function Separator({size}){
     }}/>
 }
 
-export function Detail({r,file,files,close,filter,addColumn,children,size,expand}) {
+function FieldTree({fields,render}){
+  const root=new Map()
+  for(const [path,value] of Object.entries(fields)){
+    let branch=root
+    const parts=path.match(/[^.[\]]+|\[\d+\]/g)||[path]
+    for(const part of parts.slice(0,32)){
+      if(!branch.has(part))branch.set(part,new Map())
+      branch=branch.get(part)
+    }
+    branch.leaves??=[]
+    branch.leaves.push([path,value])
+  }
+  function children(branch){
+    return Array.from(branch,([name,node])=><React.Fragment key={name}>
+      {node.leaves?.map(([path,value])=>render(path,value,name))}
+      {node.size>0&&<details open={!node.keys().next().value.startsWith('[')}><summary>{name} · {node.size}</summary>{children(node)}</details>}
+    </React.Fragment>)
+  }
+  return <dl>{children(root)}</dl>
+}
+export function Detail({r,file,files,close,filter,addColumn,children,size,expanded,setExpanded,actions,tab:preferred,setTab,query}) {
+  const translate=useT()
+  const structured=Object.keys(r.fields).length>0
+  const tabs=['fields','raw','context',...(r.trace?['trace']:[])]
+  const tab=tabs.includes(preferred)&&(preferred!=='fields'||structured)?preferred:structured?'fields':'raw'
   const [original,reveal]=useState(null)
   const [revealError,fail]=useState('')
   const visible=original||r
@@ -129,7 +176,6 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
       reveal(await window.__TAURI__.core.invoke('reveal_event',{id:r.id,line:r.line}))
     }catch(reason){fail(String(reason))}
   }
-  const [tab,setTab]=useState(0)
   const [copy,setCopy]=useState('')
   const [formatMode,setFormatMode]=useState('auto')
   useEffect(()=>{
@@ -141,42 +187,31 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
     const success=await copyToClipboard(String(text??''))
     setCopy({target,success})
   }
-  useEffect(()=>{
-    if(tab!==3)return
-    function back(event){
-      if(event.key==='Escape'&&!document.querySelector('dialog[open]')){
-        event.stopPropagation();setTab(0)
-        document.querySelector('.details button[title="同请求"]')?.focus({preventScroll:true})
-      }
-    }
-    document.addEventListener('keydown',back,true)
-    return ()=>document.removeEventListener('keydown',back,true)
-  },[tab])
   const feedback=target=>copy.target===target&&(copy.success?'已复制':'请手动复制')
   const fieldAction=(label,icon,action)=><button className="field-action icon" title={label} aria-label={label} onClick={action}>{icon}</button>
   return <section className="details" aria-label="事件详情">
-    <Separator size={size}/>
-    <header><h3 title={file.path}>{file.name}</h3><small>第 {lines(r)} 行 · {file.encoding}</small>
-      <button onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('raw')||'复制原文'}</button>
-      <button className="icon" title="关闭详情 (Esc)" onClick={close}><IconX/></button></header>
-    <nav className="tabs">{r.trace&&<button title="同请求" aria-pressed={tab===3} onClick={()=>setTab(3)}>同请求</button>}{['完整原文','字段','上下文'].map((label,i)=>
-      <button key={label} aria-pressed={tab===i} onClick={()=>setTab(i)}>{label}</button>)}</nav>
+    {!expanded&&!size.overlay&&<Separator size={size}/>}
+    <header><h3 title={file.path}>{file.name}</h3><small title={file.encoding}>第 {lines(r)} 行</small>
+      {actions}<button title={translate('复制原文')} aria-label={feedback('raw')||translate('复制原文')} onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}</button>
+      <button title={translate(expanded?'还原':'放大查看')} onClick={()=>setExpanded(!expanded)}>{expanded?<IconMinimize/>:<IconMaximize/>}</button>
+      <button className="icon" title={translate('关闭详情 (Esc)')} onClick={close}><IconX/></button></header>
+    <nav className="tabs">{tabs.map((key,index)=><button key={key} title={key==='trace'?translate('同请求'):undefined} aria-pressed={tab===key} onClick={()=>setTab(key)}>{translate(['字段','原文','上下文','同请求'][index])}</button>)}</nav>
     {children}
     <div className="content" tabIndex={0} key={keyOf(r)+tab}>
-      <button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>
+      {(tab==='raw'||tab==='fields')&&<button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>}
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
       {visible.issue && <strong className="danger">{visible.issue}</strong>}
-      {tab===0&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} formatMode={formatMode} setFormatMode={setFormatMode}/>}
-      {tab===1 && (Object.keys(visible.fields).length?<dl>{Object.entries(visible.fields).map(([k,v])=>
-        <div key={k} className="field-row"><dt><span className="field-name" title={k}>{k}</span><span className="field-actions">
+      {tab==='raw'&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} formatMode={formatMode} setFormatMode={setFormatMode}/>}
+      {tab==='fields' && (Object.keys(visible.fields).length?<><h4>{visible.message}</h4><FieldTree fields={visible.fields} render={(k,v,name)=>
+        <div key={k} className="field-row"><dt><span className="field-name" title={k}>{name}</span><span className="field-actions">
           {fieldAction('复制字段 '+k,feedback('field:'+k)&&copy.success?<IconCheck/>:<IconCopy/>,()=>copyText(v,'field:'+k))}
           {!original&&fieldAction('包含 '+k,<IconCirclePlus/>,()=>filter('include',k,v))}
           {!original&&fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
           {fieldAction('加入表格 '+k,<IconTablePlus/>,()=>addColumn(k))}
-        </span></dt><dd><Stack text={v} render={lineRender(visible.fieldMarks?.[k])}>{marked(v,visible.fieldMarks?.[k])}</Stack><Decoder value={v}/></dd></div>)}</dl>:'无可提取字段')}
-      {tab===3&&r.trace&&<div className="analysis inline"><div className="lineup"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><button className="btn" onClick={()=>expand(r.trace)}><IconMaximize/>放大查看</button></div><Related key={r.trace} files={files} trace={r.trace}/></div>}
-      {tab===2&&<SourceContext row={r} files={files}/>}
+        </span></dt><dd><Stack text={v} render={lineRender(visible.fieldMarks?.[k])}>{marked(v,visible.fieldMarks?.[k])}</Stack><Decoder value={v}/></dd></div>}/></>:'无可提取字段')}
+      {tab==='trace'&&r.trace&&<div className="analysis inline"><h4>{r.fields.method} {r.fields.path||r.message}</h4><Related key={r.trace} files={files} trace={r.trace} compact={!expanded}/></div>}
+      {tab==='context'&&<SourceContext query={query} row={r} files={files}/>}
     </div>
   </section>
 }

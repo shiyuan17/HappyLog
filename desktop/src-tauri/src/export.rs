@@ -260,7 +260,11 @@ impl ExportPlan {
                 .delimiter(if format == "csv" { b',' } else { b'\t' })
                 .from_writer(&mut writer);
             if delimited {
-                table.write_record(columns.iter().map(|key| privacy::display("", key)))?;
+                table.write_record(
+                    columns
+                        .iter()
+                        .map(|key| privacy::display("", key.strip_prefix("json:").unwrap_or(key))),
+                )?;
             }
             let emit = |row| -> Fallible<Value> {
                 if status.cancel.load(Relaxed) {
@@ -271,8 +275,22 @@ impl ExportPlan {
             if delimited {
                 self.visit(|row| {
                     let data = emit(row)?;
+                    let document = if columns.iter().any(|key| key.starts_with("json:")) {
+                        data["raw"]
+                            .as_str()
+                            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    } else {
+                        None
+                    };
 
                     table.write_record(columns.iter().map(|key| {
+                        if let Some(field) = key.strip_prefix("json:") {
+                            let value = document
+                                .as_ref()
+                                .and_then(|doc| doc.get(field))
+                                .unwrap_or(&data["fields"][field]);
+                            return crate::strip_ansi(&cell(value));
+                        }
                         let name = if key == "duration" { "ms" } else { key };
                         let value = data.get(name).unwrap_or(&data["fields"][name]);
                         crate::strip_ansi(&cell(value))

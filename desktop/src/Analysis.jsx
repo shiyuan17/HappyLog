@@ -77,7 +77,7 @@ function Proof({event,files,related}){
   </div>
 }
 
-export function Related({trace,files}){
+export function Related({trace,files,compact=false}){
   const {summary,rows,message,pager}=useReport({related:trace})
   const [selected,setSelected]=useState('')
   const points=rows.map(event=>{
@@ -93,7 +93,7 @@ export function Related({trace,files}){
     {message}
     {summary&&<h3>{trace} · {number(summary.count)} 条关联记录</h3>}
     {summary?.repeated?.length>0&&<details><summary>重复 SQL · 按累计耗时排序</summary>{summary.repeated.map((item,index)=><pre key={index}>{item.count} 次 · {duration(item.ms)}{'\n'}{item.sql}</pre>)}</details>}
-    {summary?.tree?.length?<Waterfall key={trace} {...{summary,files,rows,Proof}}/>:points.map(({event,end,begin})=>{
+    {summary?.tree?.length?<Waterfall key={trace} {...{summary,files,rows,Proof,compact}}/>:points.map(({event,end,begin})=>{
       const key=event.id+'-'+event.line
       const root=event.parents===1
       return <div key={key}>

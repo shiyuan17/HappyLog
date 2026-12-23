@@ -968,6 +968,16 @@ impl Library {
         self.context_radius(id, line, 3)
     }
     pub fn context_radius(&self, id: u32, line: u64, radius: usize) -> Result<Value> {
+        self.filtered_context(id, line, radius, None)
+    }
+
+    pub fn filtered_context(
+        &self,
+        id: u32,
+        line: u64,
+        radius: usize,
+        query: Option<&Query>,
+    ) -> Result<Value> {
         let radius = radius.min(100);
         let s = &self.sources[self.find(id)?];
         let p = s.progress.lock().unwrap();
@@ -983,8 +993,14 @@ impl Library {
             .iter()
             .position(|e| e.line == line)
             .ok_or("记录已变化")?;
-        Ok(json!(
-            &rows[n.saturating_sub(radius)..(n + radius + 1).min(rows.len())]
-        ))
+        let entries = &rows[n.saturating_sub(radius)..(n + radius + 1).min(rows.len())];
+        let mut records = json!(entries);
+        if let Some(query) = query {
+            let accepts = query.context_filter()?;
+            for (event, record) in entries.iter().zip(records.as_array_mut().unwrap()) {
+                record["excluded"] = json!(!accepts(event));
+            }
+        }
+        Ok(records)
     }
 }

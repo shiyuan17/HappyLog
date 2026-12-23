@@ -2,8 +2,13 @@
 .search-wrap{margin:0 var(--pad) 6px;position:relative;flex:none;container-type:inline-size;font-size:13px}
 .search{padding:0 6px;height:40px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
 .search:focus-within{border-color:var(--mint)}
-.range{display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:6px var(--pad);font-size:12px}
-.range input{border-bottom:1px solid var(--border);color:var(--text)}
+.range{display:grid;gap:12px;font-size:13px}
+.range small,.quick-options>small{color:var(--secondary);font-size:12px}
+.range .presets{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.range label{display:grid;align-items:center;grid-template-columns:94px 1fr}
+.range input,.range .presets button{background:var(--bg);border:1px solid var(--border);border-radius:6px;height:34px;padding:0 8px;min-width:0}
+.range .inline{gap:10px}
+.range .inline button{padding-inline:10px;height:32px;border-radius:6px}
 .query-state{position:absolute;inset:38px 6px auto;z-index:7;display:block;animation:show-query 200ms step-end}
 @keyframes show-query{from{visibility:hidden}to{visibility:visible}}
 .query-state progress{display:block;width:100%;height:2px;accent-color:var(--mint)}
@@ -102,7 +107,11 @@ main>.tabs{container-type:inline-size;gap:14px}
 .quick-filter{position:relative;flex:none}
 .quick-options{right:0;width:272px;display:grid;gap:2px;max-height:calc(100dvh - 140px);overflow:auto}
 .search .quick-options button{height:32px;padding:0 8px}
-.quick-row{display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:4px}
+.quick-row{display:grid;grid-template-columns:minmax(0,1fr) 32px 32px;gap:4px;align-items:center}
+.quick-row button{border-radius:5px;min-width:0;height:32px}
+.quick-row .pin-filter{grid-column:3}
+.quick-row:hover{background:var(--hover);border-radius:5px}
+.conditions>div:last-child{position:sticky;bottom:-16px;background:var(--raised);padding-block:8px;z-index:1}
 .quick-row small{overflow:hidden;text-overflow:ellipsis}
 .quick-row svg.tabler-icon{width:16px;height:16px}
 .search .quick-row button:last-child:is(:hover,:focus-visible){color:var(--mint)}
@@ -139,11 +148,8 @@ main>.tabs{container-type:inline-size;gap:14px}
 @media(max-height:660px){
  .bars{height:32px}
  .timeline{padding-top:0}
- .app:has(.details) .timeline{display:none}
  main{position:relative}
- .range{position:absolute;top:110px;left:var(--pad);right:var(--pad);z-index:1;background:var(--panel);padding:12px;border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 24px #0004}
 }
-@media(max-height:600px){.range{top:94px}}
 @media(max-width:600px){.timeline small{flex-wrap:wrap}.timeline small span{order:1;width:100%;text-align:center}}
 @media(max-width:710px){.tabs button.order{font-size:11px}}
 .query-editor{min-width:0;font:12px var(--mono);overflow-wrap:anywhere}

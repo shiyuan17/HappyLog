@@ -1,5 +1,6 @@
 import React,{useRef,useState} from 'react'
 import {useDialog} from './Tools'
+import {day,clock,parseTime} from './i18n'
 const modes={sources:'来源对比',ranges:'时段对比',traces:'Trace 对比'}
 const labels={new:'新增 NEW',surge:'激增 SURGE',drop:'减少 DROP',same:'稳定'}
 const fmt=value=>value?.toLocaleString('zh-CN',{maximumFractionDigits:2})??'—'
@@ -28,8 +29,38 @@ function DifferenceChart({data}){
 }
 function local(stamp){
   if(stamp==null)return ''
-  const time=new Date(stamp/1000)
-  return new Date(time.getTime()-time.getTimezoneOffset()*60000).toISOString().slice(0,23)
+  return day(stamp)+'T'+clock(stamp)
+}
+function SourcePicker({files,params,busy,update}){
+  const [term,setTerm]=useState('')
+  const matched=React.useMemo(()=>files.filter(file=>file.name.toLowerCase().includes(term.toLowerCase()))
+    .sort((first,last)=>first.name.localeCompare(last.name,undefined,{numeric:true})),[files,term])
+  const groups=[['left_ids','基准 A'],['right_ids','对比 B']]
+  function toggle(key,ids,checked){
+    const next=new Set(params[key])
+    for(const id of ids)checked?next.add(id):next.delete(id)
+    update({[key]:[...next]})
+  }
+  return <fieldset className="source-picker-grid" disabled={busy}>
+    <input type="search" placeholder="搜索日志来源…" aria-label="搜索日志来源" value={term} onChange={event=>setTerm(event.target.value)}/>
+    <div className="source-matrix">
+      <div className="matrix-head"><span>来源名称 · {matched.length}</span>
+        {groups.map(([key,label])=><label key={key}><input type="checkbox" aria-label={'全选 '+label} disabled={!matched.length}
+          checked={!!matched.length&&matched.every(file=>params[key].includes(file.id))}
+          onChange={event=>toggle(key,matched.map(file=>file.id),event.target.checked)}/>{label}</label>)}</div>
+      {matched.map(file=><div key={file.id}>
+        <span title={file.path||file.name}>{file.name}</span>
+        {groups.map(([key,label])=><label key={key}><input type="checkbox" aria-label={label+' '+file.name}
+          checked={params[key].includes(file.id)} onChange={event=>toggle(key,[file.id],event.target.checked)}/></label>)}
+      </div>)}
+      {!matched.length&&<p>没有匹配的来源</p>}
+    </div>
+    <div className="inline">基准 A · {params.left_ids.length}
+      <button onClick={()=>update({left_ids:params.right_ids,right_ids:params.left_ids})}>⇄ 交换</button>
+      对比 B · {params.right_ids.length}
+      <button className="push" onClick={()=>update({left_ids:[],right_ids:[]})}>清空选择</button>
+    </div>
+  </fieldset>
 }
 export default function Compare({files,ids,result,close,locate}){
   const dialog=useDialog(close)
@@ -39,6 +70,7 @@ export default function Compare({files,ids,result,close,locate}){
   const [params,update]=useState({left_ids:[files[0].id],right_ids:[files.at(-1).id],left_trace:'',right_trace:'',
     left_range:[local(first),local(middle)],right_range:[local(middle),local(last==null?null:last+1000)]})
   const [data,set]=useState(null)
+  const [editing,setEditing]=useState(true)
   const [busy,wait]=useState(false)
   const [error,warn]=useState('')
   const [only,changes]=useState(false)
@@ -47,11 +79,11 @@ export default function Compare({files,ids,result,close,locate}){
   function change(key,value){set(null);update({...params,[key]:value})}
   async function compare(){
     wait(true);warn('')
-    const range=values=>values.map(value=>Date.parse(value)*1000||0)
+    const range=values=>values.map(value=>parseTime(value)||0)
     try{
       const response=await window.__TAURI__.core.invoke('compare_logs',{request:{...params,mode,ids,left_range:range(params.left_range),right_range:range(params.right_range)}})
       if(!response?.left)throw Error('当前版本不支持对比')
-      set(response)
+      set(response);setEditing(false)
     }catch(reason){warn(String(reason))}finally{wait(false)}
   }
   function scroll(index){
@@ -61,18 +93,27 @@ export default function Compare({files,ids,result,close,locate}){
     if(Math.abs(other.scrollTop-next)>1)other.scrollTop=next
   }
   const sides=['left','right']
+  const same=params.left_ids.length===params.right_ids.length&&params.left_ids.every(id=>params.right_ids.includes(id))
+  const invalid=mode==='sources'?!params.left_ids.length||!params.right_ids.length:mode==='ranges'?sides.some(side=>{
+    const [from,to]=params[side+'_range']
+    return !(parseTime(from)<parseTime(to))
+  }):!params.left_trace.trim()||!params.right_trace.trim()
   const stages=data?.stages??[]
   const maximum=stages.reduce((max,stage)=>Math.max(max,stage.left_ms,stage.right_ms),1)
   return <dialog {...dialog} className="compare" aria-label="日志对比">
     <header><h2>⇄　日志对比</h2><button className="push" aria-label="关闭对比" onClick={close}>×</button></header>
     <section>
-      <nav>{Object.entries(modes).map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{select(key);set(null);warn('')}}>{label}</button>)}</nav>
+      <nav>{Object.entries(modes).map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{select(key);set(null);setEditing(true);warn('')}}>{label}</button>)}</nav>
+      {mode==='sources'&&(editing?<>
+        <SourcePicker {...{files,params,busy}} update={patch=>{update({...params,...patch});set(null);warn('')}}/>
+        {invalid?<p>请为 A、B 各选择至少一个来源</p>:same&&<p className="WARN">{files.length===1?'只有一个来源，建议使用时段对比':'两组来源相同，请确认选择'}</p>}
+      </>:<button className="btn" onClick={()=>setEditing(true)}>调整来源 · A {params.left_ids.length} / B {params.right_ids.length}</button>)}
       {mode!=='sources'&&<p>当前来源 · {files.filter(file=>ids.includes(file.id)).map(file=>file.name).join('、')}</p>}
-      <div className="compare-grid">{sides.map((side,index)=>{
+      {(mode!=='sources'||data)&&<div className="compare-grid">{sides.map((side,index)=>{
         const name=index?'对比 B':'基准 A',stats=data?.[side]
         return <article key={side}>
           <small>{name}</small>
-          {mode==='sources'?<select multiple disabled={busy} aria-label={name+' 来源'} value={params[side+'_ids']} onChange={event=>change(side+'_ids',Array.from(event.target.selectedOptions,option=>+option.value))}>{files.map(file=><option key={file.id} value={file.id}>{file.name}</option>)}</select>:
+          {mode==='sources'?<p>{files.filter(file=>params[side+'_ids'].includes(file.id)).map(file=>file.name).join('、')}</p>:
             mode==='traces'?<input disabled={busy} placeholder="Trace ID" aria-label={name+' Trace'} value={params[side+'_trace']} onChange={event=>change(side+'_trace',event.target.value)}/>:
             params[side+'_range'].map((stamp,pos)=><input key={pos} disabled={busy} aria-label={name+(pos?' 结束':' 开始')} type="datetime-local" step=".001" value={stamp} onChange={event=>change(side+'_range',params[side+'_range'].map((value,item)=>item===pos?event.target.value:value))}/>)}
           {stats&&<><h3>{fmt(stats.total_ms)} ms <small>{stats.status}</small></h3>
@@ -80,8 +121,8 @@ export default function Compare({files,ids,result,close,locate}){
             <p>均值 {fmt(stats.avg_ms)} · P95 {fmt(stats.p95_ms)} ms</p>
             <small>P50 {fmt(stats.p50_ms)} · P99 {fmt(stats.p99_ms)} · Max {fmt(stats.max_ms)}</small></>}
         </article>
-      })}</div>
-      <button className="btn primary" disabled={busy} onClick={compare}>{busy?'计算中…':'开始对比'}</button>
+      })}</div>}
+      {(mode!=='sources'||editing)&&<button className="btn primary" disabled={busy||invalid} onClick={compare}>{busy?'计算中…':'开始对比'}</button>}
       {error&&<p role="alert">{error}</p>}
       {data&&<>
         <div className="delta">耗时 <b>{delta(data.deltas.total_ms)} ms</b>　P95 {delta(data.deltas.p95_ms)} ms　错误率 {delta(data.deltas.error_rate*100)} 个百分点</div>

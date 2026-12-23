@@ -12,7 +12,9 @@ fn restore_validates_files_and_never_copies_logs() {
     fs::write(&second, "ERROR failure").unwrap();
     let mut library = Library::default();
     library.add(vec![first.clone(), second.clone()]);
-    let view = json!({"marks":{"1-1":"check"},"start":64});
+    let view = json!({"marks":{"1-1":"check"},"start":64,"reading":{"preset":"json","layouts":{
+        "json":{"order":["z","request","user.id"],"hidden":[],"widths":{"request":200},"pinned":["z"]}
+    }}});
     library.save_workspace(&path, view.clone()).unwrap();
     assert!(
         !fs::read_to_string(&path)
@@ -29,13 +31,21 @@ fn restore_validates_files_and_never_copies_logs() {
         json!({"start":-1}),
         json!({"query":{"locate":{"text":[]}}}),
         json!({"layout":{}}),
+        json!({"reading":{"preset":"unknown"}}),
+        json!({"reading":{"layouts":{"http":{"order":[false]}}}}),
+        json!({"reading":{"chartOpen":"yes"}}),
+        json!({"reading":{"detailWidth":8000}}),
+        json!({"reading":{"detailTab":"missing"}}),
     ] {
         damaged["view"] = invalid;
         fs::write(&bad, damaged.to_string()).unwrap();
         assert!(reopened.open_workspace(&bad).is_err());
         assert_eq!(reopened.status()["files"].as_array().unwrap().len(), 2);
     }
-    damaged["view"] = view;
+    damaged["view"] = view.clone();
+    damaged["version"] = json!(1);
+    fs::write(&bad, damaged.to_string()).unwrap();
+    assert_eq!(reopened.open_workspace(&bad).unwrap()["view"], view);
     damaged["version"] = json!(3);
     fs::write(&bad, damaged.to_string()).unwrap();
     assert!(reopened.open_workspace(&bad).is_err());

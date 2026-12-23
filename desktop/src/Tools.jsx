@@ -50,7 +50,7 @@ export async function copyToClipboard(text){
   }
 }
 
-export function SourceContext({row,files,close}){
+export function SourceContext({row,files,close,query}){
   const inline=!close
   const [radius,setRadius]=useState(inline?3:10)
   const [zoom,setZoom]=useState(100)
@@ -69,11 +69,11 @@ export function SourceContext({row,files,close}){
   useEffect(()=>{
     let active=true
     setRows(null);setError('');setCopy('')
-    window.__TAURI__.core.invoke('context',{id:row.id,line:row.line,radius})
+    window.__TAURI__.core.invoke('context',{id:row.id,line:row.line,radius,query})
       .then(entries=>{if(active)setRows(entries)})
       .catch(reason=>{if(active)setError(String(reason))})
     return ()=>{active=false}
-  },[row.id,row.line,radius])
+  },[row.id,row.line,radius,query])
   useEffect(()=>{anchor.current?.scrollIntoView({block:'center'})},[rows,maximized])
   useEffect(()=>{
     if(!copy)return
@@ -102,8 +102,8 @@ export function SourceContext({row,files,close}){
     </div>
     <div className="evidence context-evidence" style={{'--preview-scale':zoom/100}}>
       {error?<p role="alert">{error}</p>:!rows?<p role="status">加载中…</p>:!rows.length?'暂无上下文':rows.map(entry=>
-        <div key={entry.line} className={'near '+(entry.line===row.line?'selected':'')} ref={entry.line===row.line?anchor:null}>
-          <small>{entry.line}{entry.end>entry.line&&'–'+entry.end}</small><FormattedPreview raw={entry.raw} hint={formatHint(file)}/>
+        <div key={entry.line} className={'near '+(entry.line===row.line?'selected':entry.excluded?'excluded':'')} ref={entry.line===row.line?anchor:null}>
+          <small title={entry.excluded?'列表已排除':undefined}>{entry.excluded?'○ ':''}{entry.line}{entry.end>entry.line&&'–'+entry.end}</small><FormattedPreview raw={entry.raw} hint={formatHint(file)}/>
         </div>)}
     </div>
   </>
@@ -138,23 +138,30 @@ export function Jump({files,count,close,locate}){
   </form></Panel>
 }
 export const defaults=['time','level','service','trace','message','duration']
-export const labels={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',delta:'Δt'}
-export function ColumnPanel({layout,setLayout,close}){
+export const labels={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',delta:'Δt',request:'请求',method:'请求方法',path:'请求路径',ip:'客户端 IP',status:'状态码',bytes:'大小',thread:'线程'}
+export function ColumnPanel({candidates,layout,setLayout,close,resetOrder=defaults}){
   const {order,widths,hidden,pinned=[]}=layout
-  const columns=[...new Set([...order,'delta'])]
+  const [term,setTerm]=useState('')
+  const columns=[...new Set([...order,...(candidates??Object.keys(labels))])]
+  const visibleCount=order.filter(key=>!hidden.includes(key)).length
   function move(index,delta){
     const next=[...order]
     next.splice(index+delta,0,...next.splice(index,1))
     setLayout({...layout,order:next})
   }
-  return <Panel title="表格列" close={close}>
-    {columns.map((key,index)=><div key={key} className="lineup">
-      <label><input type="checkbox" checked={order.includes(key)&&!hidden.includes(key)} disabled={key==='message'} onChange={()=>setLayout({...layout,order:columns.filter(name=>name===key||order.includes(name)),hidden:!order.includes(key)||hidden.includes(key)?hidden.filter(name=>name!==key):[...hidden,key]})}/>{Object.hasOwn(labels,key)?labels[key]:key}</label>
+  return <Panel title={candidates?"JSON 字段设置":"表格列"} close={close}>
+    {candidates&&<>
+      <input type="search" placeholder="搜索字段名称" aria-label="搜索字段名称" value={term} onChange={event=>setTerm(event.target.value)}/>
+      <small>{columns.length?'已显示 '+visibleCount+' 列 · 可在表头拖动排序':'未发现 JSON 字段，请切换至通用或原文'}</small>
+    </>}
+    {columns.map((key,index)=>key.toLowerCase().includes(term.toLowerCase())&&<div key={key} className="lineup">
+      <label><input type="checkbox" checked={order.includes(key)&&!hidden.includes(key)} disabled={order.includes(key)&&!hidden.includes(key)&&visibleCount===1} onChange={()=>setLayout({...layout,order:columns.filter(name=>name===key||order.includes(name)),hidden:!order.includes(key)||hidden.includes(key)?hidden.filter(name=>name!==key):[...hidden,key]})}/>{Object.hasOwn(labels,key)?labels[key]:key}</label>
       <input className="push" aria-label={key+' 宽度'} type="number" min="60" max="900" placeholder="自动" value={widths[key]??''} onChange={event=>setLayout({...layout,widths:{...widths,[key]:event.target.value}})}/>
       <button aria-pressed={pinned.includes(key)} title="固定列" onClick={()=>setLayout({...layout,pinned:pinned.includes(key)?pinned.filter(item=>item!==key):[...pinned,key]})}>固定</button>
       {index<order.length&&<><button disabled={!index} title="上移" onClick={()=>move(index,-1)}><IconChevronUp/></button>
       <button disabled={index===order.length-1} title="下移" onClick={()=>move(index,1)}><IconChevronDown/></button></>}
     </div>)}
-    <button className="btn" onClick={()=>setLayout({order:defaults,widths:{},hidden:[],pinned:[]})}>恢复默认</button>
+    <button className="btn" onClick={()=>setLayout({order:resetOrder,widths:{},hidden:[],pinned:[]})}>恢复默认</button>
+    {candidates&&<button className="btn primary" onClick={close}>完成</button>}
   </Panel>
 }

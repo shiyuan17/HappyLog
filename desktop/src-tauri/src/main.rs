@@ -1,4 +1,7 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    not(any(debug_assertions, feature = "verify")),
+    windows_subsystem = "windows"
+)]
 
 use happylog::{
     ExportPlan, ExportRequest, ExportStatus, Query, Rule, SessionManager, ai, masked, providers,
@@ -622,11 +625,12 @@ async fn context(
     id: u32,
     line: u64,
     radius: Option<usize>,
+    query: Option<Query>,
 ) -> Result<Value, String> {
     state
         .lock()
         .unwrap()
-        .context_radius(id, line, radius.unwrap_or(3))
+        .filtered_context(id, line, radius.unwrap_or(3), query.as_ref())
         .map(masked)
 }
 #[cfg(feature = "verify")]

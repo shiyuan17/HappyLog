@@ -1,3 +1,4 @@
+import {} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 
@@ -18,7 +19,7 @@ test('快捷筛选编辑只保存参数，重新打开后按需查询',async({pa
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
-  const open=page.getByLabel('快捷筛选',{exact:true})
+  const open=page.getByLabel('筛选',{exact:true})
   const menu=page.locator('.quick-options')
   const save=menu.getByText('保存',{exact:true})
   const threshold=menu.getByLabel('耗时阈值',{exact:true})
@@ -77,14 +78,17 @@ test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{
   await page.goto(server.resolvedUrls.local[0])
   await page.locator('.event').click()
   await expect(page.locator('.details')).toBeVisible()
+  await page.locator('.details .tabs').getByText('原文').click()
   await expect(page.locator('.content pre[data-format="json"]')).toContainText('"level": "INFO"')
   await page.getByText('字段',{exact:true}).click()
   const actions=page.locator('.field-actions').first().getByRole('button')
   await expect(actions).toHaveCount(4)
   expect(await actions.evaluateAll(buttons=>buttons.every(button=>button.querySelector('svg')&&!button.textContent&&button.offsetTop===buttons[0].offsetTop))).toBe(true)
+  await page.locator('.field-row').filter({hasText:'service'}).first().hover()
   await page.getByTitle('包含 service').click()
   await expect(page.locator('.details')).toBeVisible()
   await expect(page.locator('.query-tags')).toContainText('服务 · api')
+  await page.locator('.field-row').filter({hasText:'message'}).first().hover()
   await page.getByTitle('包含 message').click()
   await expect(page.locator('.details')).toBeVisible()
   await expect(page.locator('.query-tags')).toContainText('消息 · hello')

@@ -1,7 +1,8 @@
 import QueryInput,{StatsTable,useValues} from './QueryInput'
 import MetricsChart from './MetricsChart'
 import React,{useEffect,useRef,useState} from 'react'
-import {IconSearch,IconFilter,IconBolt,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock,IconPencil,IconArrowLeft} from '@tabler/icons-react'
+import {IconSearch,IconFilter,IconPin,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock,IconPencil,IconArrowLeft} from '@tabler/icons-react'
+import * as Popover from '@radix-ui/react-popover'
 const invoke=window.__TAURI__.core.invoke
 const keyword={text:'',field:'',regex:false,sensitive:false}
 export const initial={...keyword,facet_fields:[],locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
@@ -25,6 +26,19 @@ function normalizeProgress(value,previous,find){
   const progress=value&&typeof value==='object'?value:{}
   return {...progress,disk:progress.disk??previous?.disk,find}
 }
+function combined(options,manual=options.manualExpression??options.expression,quick=options.quick??''){
+  let quote='',split=manual.length
+  for(let index=0;index<manual.length;index++){
+    const character=manual[index]
+    if(character==='\\'){index++;continue}
+    if(quote){if(character===quote)quote='';continue}
+    if(character==='"'||character==="'"){quote=character;continue}
+    if(character==='|'){split=index;break}
+  }
+  const filter=manual.slice(0,split).trim()
+  const expression=quick?((filter?'('+filter+') AND ('+quick+')':quick)+' '+manual.slice(split)).trim():manual
+  return {...options,expression,manualExpression:manual,quick}
+}
 function tagsFor(applied,submit,toggle){
   const chips=[]
   if(applied.pins)chips.push(['书签 · '+applied.pins.length,()=>submit({...applied,pins:null})])
@@ -35,7 +49,9 @@ function tagsFor(applied,submit,toggle){
   const label=term=>'筛选 '+(term.field?(names[term.field]||term.field)+' · ':'')+term.text
   applied.within.forEach((term,index)=>chips.push([label(term),()=>submit({...applied,within:applied.within.filter((_,pos)=>pos!==index)})]))
   if(applied.text)chips.push([label(applied),()=>submit({...applied,text:''})])
-  if(applied.expression)chips.push([applied.expression,()=>submit({...applied,expression:''})])
+  const manual=applied.manualExpression??applied.expression
+  if(manual)chips.push([manual,()=>submit(combined(applied,''))])
+  if(applied.quick)chips.push([applied.quick,()=>submit(combined(applied,manual,''))])
   return chips
 }
 export function useSearch(files,revision,reset,warn,frozen){
@@ -127,6 +143,8 @@ export function useSearch(files,revision,reset,warn,frozen){
   function sort(field,shift){
     if(shift&&applied.sort&&field!==applied.sort){
       submit({...applied,manual:true,second:field,second_desc:field===applied.second?!applied.second_desc:false})
+    }else if(field&&field===applied.sort&&applied.manual&&applied.desc!==(field==='duration')){
+      submit({...applied,manual:false,sort:automatic,desc:false,second:'',second_desc:false})
     }else submit({...applied,manual:true,sort:field,desc:applied.sort===field?!applied.desc:field==='duration',second:'',second_desc:false})
   }
   function toggle(group,field,value){
@@ -149,7 +167,7 @@ export function useSearch(files,revision,reset,warn,frozen){
   }
   const chips=tagsFor(applied,submit,toggle)
   return {applied,draft,restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
-    filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.some(file=>!file.live),
+    filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.length>0,
     behind:active?Math.max(0,visible-active.visible):0,
     release:()=>{cancel(true);reset();setEdits(null);setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
     clear:()=>{
@@ -221,22 +239,26 @@ function MatchOptions({term,update}){
     <button key={field} type="button" title={title} aria-pressed={term[field]} onClick={()=>update({[field]:!term[field]})}>{label}</button>)
 }
 
-function Advanced({search,apply,close}){
+function preserveNewFocus(event){
+  if(document.activeElement.closest('.search,.advanced,.time-panel')&&!event.target.contains(document.activeElement))event.preventDefault()
+}
+function Advanced({search,apply,close,pin,toggleQuick}){
   const {result,draft,choices,error}=search
   const [facets,setFacets]=useState(false)
   const t=useT()
-  return <section className="advanced">
+  return <Popover.Content onCloseAutoFocus={preserveNewFocus} className="advanced" aria-label={t('筛选')} align="end" sideOffset={6} collisionPadding={10}>
     <div>
       <strong>{t('筛选')}</strong>
       <button aria-pressed={!facets} onClick={()=>setFacets(false)}>{t('条件编辑')}</button>
       <button className="facets-toggle" aria-pressed={facets} onClick={()=>setFacets(true)}>{t('字段分面')}</button>
       <button className="push" title={t('关闭筛选')} onClick={close}><IconX/></button>
     </div>
+    {!facets&&<QuickFilters active={search.applied.quick} apply={toggleQuick} pin={pin}/>}
     {facets&&<FieldFacets search={search}/>}
     <div hidden={facets}>
-      <ConditionEditor key={JSON.stringify([draft.include,draft.exclude,draft.expression])} {...{result,draft,choices,apply,error}}/>
+      <ConditionEditor key={JSON.stringify([draft.include,draft.exclude,draft.expression])} {...{result,choices,apply,error}} draft={{...draft,expression:draft.manualExpression??draft.expression}}/>
     </div>
-  </section>
+  </Popover.Content>
 }
 function ConditionEditor({result,draft,choices,apply,error}){
   const t=useT()
@@ -310,21 +332,28 @@ function readQuickFilters(){
     return {...quickDefaults,...saved}
   }catch{return quickDefaults}
 }
-function QuickFilters({active,apply}){
+function quickExpression(key,filters=readQuickFilters()){
+  if(key==='server')return 'status >= 500 AND status < 600'
+  const {levels,operator,value,unit}=filters[key]
+  return levels?'level IN ('+levels.join(', ')+')':'kind = '+key+' AND duration '+operator+' '+value+unit
+}
+function QuickFilters({active,apply,pin}){
   const t=useT()
   const [filters,setFilters]=useState(readQuickFilters)
   const [editing,setEditing]=useState('')
   const [draft,setDraft]=useState(null)
   if(!editing)return <div className="quick-options">
-    {Object.entries(quickTitles).map(([key,title])=>{
-      const {levels,operator,value,unit}=filters[key]
-      const expression=levels?'level IN ('+levels.join(', ')+')':'kind = '+key+' AND duration '+operator+' '+value+unit
-      const hint=levels?levels.join(' / '):(operator==='>='?'≥':'>')+' '+value+' '+unit
+    <small>{t('快捷条件 · 点击立即生效')}</small>
+    {Object.entries({...quickTitles,server:"HTTP 5xx"}).map(([key,title])=>{
+      const {levels,operator,value,unit}=filters[key]||{}
+      const expression=quickExpression(key,filters)
+      const hint=key==='server'?'500–599':levels?levels.join(' / '):(operator==='>='?'≥':'>')+' '+value+' '+unit
       return <div key={key} className="quick-row">
         <button type="button" aria-pressed={active===expression} onClick={()=>apply(expression)}>
-          <span>{title}</span><small className="push" title={hint}>{hint}</small>
+          <span>{t(title)}</span><small className="push" title={hint}>{hint}</small>
         </button>
-        <button type="button" title={'编辑'+title} aria-label={'编辑'+title} onClick={()=>{setEditing(key);setDraft(filters[key])}}><IconPencil/></button>
+        {key!=='server'&&<button type="button" title={'编辑'+title} aria-label={'编辑'+title} onClick={()=>{setEditing(key);setDraft(filters[key])}}><IconPencil/></button>}
+        <button type="button" className="pin-filter" title={t('固定快捷条件')} aria-pressed={pin.key===key} onClick={()=>pin.change(key)}><IconPin/></button>
       </div>
     })}
   </div>
@@ -334,7 +363,7 @@ function QuickFilters({active,apply}){
     if(!valid)return
     const next={...filters,[editing]:levels?draft:{...draft,value:+value}}
     localStorage.setItem('quickFilters',JSON.stringify(next))
-    setFilters(next);setEditing('')
+    pin.refresh();setFilters(next);setEditing('')
   }
   function convert(nextUnit){
     const converted=value===''?'':Number((nextUnit==='s'?value/1000:value*1000).toPrecision(15))
@@ -369,14 +398,19 @@ function QuickFilters({active,apply}){
     </div>
   </div>
 }
-export function SearchBar({search,jump}){
+export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart,view,zone,openRules}){
   const t=useT()
   const [metrics,setMetrics]=useState(false)
+  const [expanded,setExpanded]=useState(false)
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
   const {edits,setEdits,draft}=search
-  const [chart,setChart]=useState(true)
+  const [pinned,setPinned]=useState(()=>localStorage.quickPin||'')
+  const [,refresh]=React.useReducer(value=>value+1,0)
+  const pin={key:pinned,refresh,change:key=>{localStorage.quickPin=key===pinned?'':key;setPinned(localStorage.quickPin)}}
+  React.useImperativeHandle(findRef,()=>openFind)
   const [panel,setPanel]=useState('')
   const [find,setFind]=useState(null)
+  const wrap=useRef(null)
   const main=useRef(null)
   const finder=useRef(null)
   const term=find??applied.locate
@@ -394,7 +428,7 @@ export function SearchBar({search,jump}){
   }
   useEffect(()=>{
     function key(event){
-      if(event.isComposing||document.querySelector('dialog[open]')||event.target.closest('.query-editor')?.querySelector('[role=listbox]'))return
+      if(event.isComposing||document.querySelector('dialog[open],.view-menu [role=menu]')||event.target.closest?.('.query-editor')?.querySelector('[role=listbox]'))return
       if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='f'){
         event.preventDefault();openFind()
       }else if(event.key==='Escape'&&(panel||term)){
@@ -404,8 +438,7 @@ export function SearchBar({search,jump}){
       }
     }
     function outside(event){
-      if(panel==='quick'&&!event.target.closest('.quick-filter'))setPanel('')
-      if(panel==='advanced'&&!event.target.closest('.advanced,.filter-toggle'))setPanel('')
+      if(panel==='options'&&!event.target.closest('.search-box'))setPanel('')
       if(panel==='tags'&&!event.target.closest('.query-tags'))setPanel('')
     }
     document.addEventListener('keydown',key,true)
@@ -418,7 +451,8 @@ export function SearchBar({search,jump}){
   const update=patch=>setEdits({...edits,...patch})
   useEffect(()=>{if(applied===initial){setPanel('');setEdits(null);setFind(null)}},[applied])
   async function apply(patch){
-    if(await submit({...draft,...patch}))setPanel('')
+    const next={...draft,...patch}
+    if(await submit('expression' in patch?combined(next,patch.expression):next))setPanel('')
   }
   async function locate(direction){
     if(!term.text||progress)return
@@ -426,16 +460,48 @@ export function SearchBar({search,jump}){
     if(await submit({...applied,locate:term}))setFind(current=>current===term?null:current)
   }
   const advanced=panel==='advanced'
-  const quick=panel==='quick'
+  const toggleQuick=expression=>{
+    setPanel('')
+    submit(combined(draft,undefined,applied.quick===expression?'':expression))
+  }
+  const pinnedExpression=(Object.hasOwn(quickTitles,pinned)||pinned==='server')&&quickExpression(pinned)
+  const hasBins=!!result?.bins?.length
+  const showChart=chart??(hasBins||!!(search.filtered&&result?.count===0))
+  const trends=metrics&&hasBins
   const timeOpen=panel==='time'
+  const changePanel=name=>open=>setPanel(current=>open?name:current===name?'':current)
+  const rangeLabel=applied.range?.map(day)
+  const period=!rangeLabel?t('全时段'):rangeLabel[0]===rangeLabel[1]?applied.range.map(value=>clock(value).slice(0,8)).join(' – '):rangeLabel.map(value=>value.slice(5)).join(' – ')
   return <>
-    <div className="search-wrap">
-      <form className="search" onSubmit={event=>{event.preventDefault();apply({})}}>
+    <div className="search-wrap" ref={wrap}>
+      <div className="search">
+        <form className="search-box" onSubmit={event=>{event.preventDefault();if(!event.nativeEvent.isComposing){setPanel('');apply({})}}}>
         <button type="submit" title={t('执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)')}><IconSearch/></button>
         {draft.field&&<button type="button" className="scope" title={t('清除字段限制')} onClick={()=>update({field:''})}>{names[draft.field]||draft.field}<IconX/></button>}
-        <input ref={main} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容，按回车筛选…')} value={draft.text} onChange={event=>update({text:event.target.value})}/>
+        <input ref={main} onFocus={()=>setPanel('options')} onClick={()=>setPanel('options')} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容，按回车筛选…')} value={draft.text} onChange={event=>update({text:event.target.value})}/>
         {edits&&<small className="draft">{t('回车应用')}</small>}
-        {(chips.length>0||previous||result?.errors.length>0)&&<div className="query-tags">
+        {!edits&&<kbd>{navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd>}
+        <button type="button" title={t('搜索选项')} aria-expanded={panel==='options'} onClick={()=>setPanel(panel==='options'?'':'options')}><IconChevronDown/></button>
+        {panel==='options'&&<div className="reading-menu options">
+          <div><MatchOptions term={draft} update={update}/><button type="button" onClick={()=>{setPanel('');historyPanel()}}>{t('已存查询与历史')}</button>
+          {previous&&!chips.length&&<button type="button" title={t('撤销')} onClick={()=>{setPanel('');submit(previous)}}><IconArrowBackUp/></button>}</div>
+          {[...saved.slice(0,4),...search.history.slice(0,4).map(query=>({query,name:query.text||query.expression||Object.values(query.include).flat().join(', ')||t('全部日志')}))].map(({name,query},index)=>
+            <button key={index} type="button" onClick={()=>{setPanel('');submit(query)}}>{name}</button>)}
+        </div>}
+        </form>
+        {pinnedExpression&&<button className="quick-pin" type="button" aria-pressed={applied.quick===pinnedExpression} onClick={()=>toggleQuick(pinnedExpression)}>{t(quickTitles[pinned]||'HTTP 5xx')}</button>}
+        <Popover.Root open={advanced} onOpenChange={changePanel('advanced')}>
+          <Popover.Trigger className="filter-toggle" title={t('筛选')} aria-label={t('筛选')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</Popover.Trigger>
+          <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick}} search={search} apply={apply} close={()=>setPanel('')}/></Popover.Portal>
+        </Popover.Root>
+        <Popover.Root open={timeOpen} onOpenChange={changePanel('time')}>
+          <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
+          <Popover.Portal container={wrap.current}><TimeRange zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
+        </Popover.Root>
+        <button type="button" className="distribution-toggle" title={t('日志分布')} aria-label={t('日志分布')} aria-expanded={showChart} onClick={()=>setChart(!showChart)}><IconChartHistogram/><span>{t('分布')}</span></button>
+        {view}
+      </div>
+        {(chips.length>0||result?.errors.length>0)&&<div className="query-tags">
           {result?.errors.length>0&&<strong className="danger" title={t('部分来源未完成')}>!</strong>}
           {chips.length>0&&<div className="tag-list" data-open={panel==='tags'}>
             {chips.map(([label,remove],index)=><button type="button" className="tag" title={label} key={index} onClick={()=>{setPanel('');remove()}}><span>{label}</span><IconX/></button>)}
@@ -446,16 +512,7 @@ export function SearchBar({search,jump}){
           {previous&&<button type="button" title={t('撤销')} onClick={()=>{setPanel('');submit(previous)}}><IconArrowBackUp/></button>}
           {chips.length>0&&<button type="button" className="clear-query" aria-label={t('清空')} title={t('清空')} onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}><span>{t('清空')}</span><IconX/></button>}
         </div>}
-        <MatchOptions term={draft} update={update}/>
-        <div className="quick-filter">
-          <button type="button" title={t('快捷筛选')} aria-label={t('快捷筛选')} aria-expanded={quick} onClick={()=>setPanel(quick?'':'quick')}><IconBolt/><span>{t('快捷筛选')}</span></button>
-          {quick&&<QuickFilters active={applied.expression} apply={expression=>apply({expression:applied.expression===expression?'':expression})}/>}
-        </div>
-        <button type="button" className="filter-toggle" title={t('筛选')} aria-label={t('筛选')} aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</button>
-        <button type="button" title={t('查找 (Ctrl/⌘ + F)')} aria-label={t('查找')} aria-expanded={!!term} onClick={term?closeFind:openFind}><IconFileSearch/><span>{t('查找')}</span></button>
-        <button title={t('时间范围')} type="button" aria-pressed={timeOpen} onClick={()=>setPanel(timeOpen?'':'time')}><IconClock/></button>
-        <button title={t('时间分布')} type="button" aria-pressed={chart} onClick={()=>setChart(!chart)}><IconChartHistogram/></button>
-      </form>
+
       {progress&&<div className="query-state">
         <progress aria-label={t('查询进度')} value={progress.total?progress.read/progress.total:undefined}/>
         <div>
@@ -466,7 +523,6 @@ export function SearchBar({search,jump}){
           <button className="push" onClick={()=>cancel()}>{t('取消查询')}</button>
         </div>
       </div>}
-      {advanced&&<Advanced search={search} apply={apply} close={()=>setPanel('')}/>}
       {term&&<form className="finder" aria-label={t('在结果中查找')} onSubmit={event=>{event.preventDefault();locate(1)}}>
         <input autoFocus ref={finder} aria-label={t('查找内容')} placeholder={t('在当前结果中查找')} value={term.text}
           onChange={event=>setFind({...term,text:event.target.value})}
@@ -483,17 +539,21 @@ export function SearchBar({search,jump}){
         <button type="button" title={t('关闭查找')} onClick={closeFind}><IconX/></button>
       </form>}
     </div>
-    {timeOpen&&<TimeRange applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/>}
     {error&&<details className="query-error" role="alert"><summary>{error.includes('regex')?'正则表达式无效，请检查括号及转义':/[\u4e00-\u9fff]/.test(error)?error:'查询失败，请检查条件和可用空间'} · 查看详情</summary><pre>{error}</pre></details>}
     {result?.statsTable&&<StatsTable key={'stats-'+result.token} table={result.statsTable}/>}
-    {chart&&(result||search.canGenerate)&&<div className="chart-switch"><button disabled={!result} aria-pressed={!metrics||!result} onClick={()=>setMetrics(false)}>{t('日志分布')}</button><button disabled={!result} aria-pressed={metrics&&!!result} onClick={()=>setMetrics(true)}>{t('指标趋势 (P50/P95/P99)')}</button></div>}
-    {chart&&result&&metrics&&<MetricsChart result={result} apply={apply}/>}
-    {chart&&(search.canGenerate||result&&!metrics)&&<Timeline search={search} key={result?.token} result={result} apply={range=>apply({range})}/>}
+    {showChart&&<div className="chart-switch">
+      <button aria-pressed={!trends} onClick={()=>setMetrics(false)}>{t('日志分布')}</button>
+      <button disabled={!hasBins} aria-pressed={trends} onClick={()=>setMetrics(true)}>{t('指标趋势 (P50/P95/P99)')}</button>
+      {!trends&&hasBins&&<button className="push" title={t(expanded?'紧凑显示':'展开分布')} onClick={()=>setExpanded(!expanded)}>{expanded?<IconChevronUp/>:<IconChevronDown/>}</button>}
+      <button className={trends||!hasBins?'push':''} title={t('收起图表')} onClick={()=>setChart(false)}><IconX/></button>
+    </div>}
+    {showChart&&trends&&<MetricsChart result={result} apply={apply}/>}
+    {showChart&&!trends&&<Timeline {...{search,result,expanded,openRules}} key={result?.token} apply={range=>apply({range})}/>}
 
   </>
 }
 
-function TimeRange({apply,applied,result,close}){
+function TimeRange({apply,applied,result,close,zone}){
   const t=useT()
   const [error,setError]=useState('')
   const origin=result?.bins?.length?result.origin:null
@@ -512,19 +572,25 @@ function TimeRange({apply,applied,result,close}){
     if(range[0]<range[1])apply(range)
     else setError('结束时间须晚于开始时间')
   }
-  return <form className="range" onSubmit={submit}>
-    <label>{t('本地起点')} <input type="datetime-local" name="from" step="0.001" defaultValue={initialFrom} required/></label>
-    <label>{t('终点（不含）')} <input type="datetime-local" name="to" step="0.001" defaultValue={initialTo} required/></label>
-    <button className="btn" type="submit">{t('应用')}</button>
-    {latest!=null&&latest<Date.now()*1000-3600000000&&[15,60].map(minutes=>
+  return <Popover.Content onCloseAutoFocus={preserveNewFocus} align="end" collisionPadding={10} sideOffset={6} aria-label={t('时间范围')} className="time-panel">
+    <form className="range" onSubmit={submit}>
+    <div className="inline"><strong>{t('时间范围')}</strong><small className="push">{zone==='local'?t('本地时间'):zone}</small></div>
+    {result?.firstStamp!=null&&latest!=null&&<small>{dateTime(result.firstStamp)} – {dateTime(latest)}</small>}
+    <div className="presets">
+    {latest!=null&&[15,60].map(minutes=>
       <button key={minutes} type="button" onClick={()=>apply([until-minutes*60000000,until])}>日志末 {minutes} 分钟</button>)}
     {[15,60].map(minutes=><button key={'now-'+minutes} type="button" onClick={()=>{const now=Date.now()*1000;apply([now-minutes*60000000,now])}}>最近 {minutes} 分钟</button>)}
-    <button type="button" onClick={close}>{t('关闭')}</button>
-    <strong className="danger">{error}</strong>
-  </form>
+    </div>
+    <label>{t('起点')} <input type="datetime-local" name="from" step="0.001" defaultValue={initialFrom} required/></label>
+    <label>{t('终点（不含）')} <input type="datetime-local" name="to" step="0.001" defaultValue={initialTo} required/></label>
+    {error&&<strong role="alert" className="danger">{error}</strong>}
+    <div className="inline"><button type="button" onClick={()=>apply(null)}>{t('全时段')}</button>
+      <button type="button" className="push" onClick={close}>{t('关闭')}</button>
+      <button className="btn primary" type="submit">{t('应用')}</button></div>
+  </form></Popover.Content>
 }
 
-function Timeline({result,apply,search}){
+function Timeline({result,apply,search,expanded,openRules}){
   const t=useT()
   const {origin,width,bins=[],missing}=result??{}
   const [drag,setDrag]=useState(null)
@@ -535,13 +601,13 @@ function Timeline({result,apply,search}){
     const box=event.currentTarget.getBoundingClientRect()
     return Math.min(bins.length-1,Math.max(0,Math.floor((event.clientX-box.left)*bins.length/box.width)))
   }
-  return <section className="timeline">
-    <div className="legend"><IconChartHistogram/>日志分布
+  return <section className={'timeline'+(expanded?' expanded':'')}>
+    <div className="legend">
       {result&&<button disabled={!!search.progress} aria-pressed={!search.applied.include.level&&!search.applied.exclude.level} onClick={search.clearLevels}>全部</button>}
       {Object.entries(result?.levels??{}).map(([level,value])=><button disabled={!!search.progress} key={level} aria-pressed={!!search.applied.include.level?.includes(level)} onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level} <small>{fmt(value)}</small></button>)}
     </div>
     {!bins.length?<div className="bars empty-chart">
-      {!result?<span className="time-note"><button disabled={!!search.progress} onClick={()=>search.submit(search.applied)}>{t('生成时间图和字段统计')}</button> · 将扫描当前来源，可取消</span>:missing?'无可用时间':'没有匹配记录'}
+      {!result?<span className="time-note"><button disabled={!!search.progress} onClick={()=>search.submit(search.applied,false)}>{t('生成时间图和字段统计')}</button> · 将扫描当前来源，可取消</span>:result.count?<span>无可用时间 {openRules&&<button onClick={openRules}>{t('解析规则')}</button>}</span>:'没有匹配记录'}
     </div>:<div className="bars" onPointerDown={event=>{
       event.currentTarget.setPointerCapture(event.pointerId)
       setHover(null)

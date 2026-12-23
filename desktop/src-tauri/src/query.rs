@@ -59,6 +59,15 @@ pub struct Query {
 }
 
 impl Query {
+    pub(crate) fn context_filter(&self) -> Result<impl Fn(&Event) -> bool + '_> {
+        let condition = self.condition()?;
+        let matcher = pattern(&self.text, self.regex, self.sensitive)?;
+        Ok(move |event: &Event| {
+            let hit = filter::any_value(event, &self.field, |value| matcher.is_match(value));
+            self.accepts(event, hit, &condition)
+        })
+    }
+
     pub(crate) fn condition(&self) -> Result<impl Fn(&Event) -> bool + use<>> {
         self.with_predicate(filter::compile(&self.expression)?)
     }

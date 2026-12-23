@@ -287,3 +287,28 @@ fn legacy_encodings_and_manual_override() {
         );
     }
 }
+
+#[test]
+fn http_fields_and_context_share_query_semantics() {
+    let mut library = Library::default();
+    let sample = r#"{"level":"INFO","http":{"method":"GET","target":"/items?token=private","status_code":504},"request_time":"1.25","remote_addr":"127.0.0.1","body_bytes_sent":900}
+{"level":"WARN","request":"POST /reports HTTP/1.1","statusCode":201,"durationMs":16}"#;
+    let id = library.add_paste(None, sample.into()).unwrap();
+    wait(&mut library);
+    let query = serde_json::from_value(
+        json!({"expression":"status >= 500 AND status < 600","include":{"method":["GET"]}}),
+    )
+    .unwrap();
+    let rows = library.filtered_context(id, 1, 3, Some(&query)).unwrap();
+    assert_eq!(rows[0]["excluded"], false);
+    assert_eq!(rows[1]["excluded"], true);
+    assert_eq!(rows[0]["fields"]["status"], "504");
+    assert_eq!(rows[0]["level"], "INFO");
+    assert_eq!(rows[0]["fields"]["ip"], "127.0.0.1");
+    assert_eq!(rows[0]["fields"]["bytes"], "900");
+    assert_eq!(rows[0]["ms"], 1250.0);
+    assert_eq!(rows[1]["fields"]["method"], "POST");
+    assert_eq!(rows[1]["fields"]["path"], "/reports");
+    assert_eq!(rows[1]["ms"], 16.0);
+    assert!(!masked(rows).to_string().contains("private"));
+}
