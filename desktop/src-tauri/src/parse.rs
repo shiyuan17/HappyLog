@@ -134,7 +134,7 @@ impl Parser {
         (s.len() != t.len() && !TS.is_match(t)) || STACK.is_match(s)
     }
 
-    fn timestamp(&self, value: &str) -> Option<DateTime<FixedOffset>> {
+    pub(crate) fn timestamp(&self, value: &str) -> Option<DateTime<FixedOffset>> {
         let fmt = &self.rule.time_format;
         if !fmt.is_empty() {
             if let Ok(dt) = DateTime::parse_from_str(value, fmt) {
@@ -172,7 +172,15 @@ impl Parser {
         {
             issue = "未匹配起始行".into();
         }
-        if self.rule.format == "jsonl"
+        if matches!(self.rule.format.as_str(), "xml" | "evtx") {
+            if let Err(error) = crate::document::fields(&raw, &mut fields) {
+                issue = error
+            }
+        } else if self.rule.format == "array" {
+            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                flatten(&value, "", &mut fields)
+            }
+        } else if self.rule.format == "jsonl"
             || (self.rule.format.is_empty() && raw.trim_start().starts_with('{'))
         {
             match serde_json::from_str::<Value>(&raw) {
@@ -235,6 +243,11 @@ impl Parser {
         }
         let order = dt.map(|d| d.timestamp_micros());
         let (_, level) = get("level", &["level", "severity", "loglevel"]);
+        let level = fields
+            .get("level")
+            .filter(|_| matches!(self.rule.format.as_str(), "xml" | "evtx"))
+            .cloned()
+            .unwrap_or(level);
         let level = match level.to_uppercase().as_str() {
             "WARNING" => "WARN",
             "INFORMATION" => "INFO",
@@ -268,6 +281,7 @@ impl Parser {
             &[
                 "duration_ms",
                 "took",
+                "cost",
                 "duration",
                 "elapsed",
                 "properties.elapsedmilliseconds",

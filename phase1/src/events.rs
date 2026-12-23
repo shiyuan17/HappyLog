@@ -62,10 +62,15 @@ fn render(handle: &Event, flags: u32) -> io::Result<Vec<u16>> {
 struct Subscription(Event, Signal);
 impl Subscription {
     fn new(channel: &[u16], mark: Option<&Event>) -> io::Result<Self> {
+        Self::open(channel,mark,true)
+    }
+    fn open(channel:&[u16],mark:Option<&Event>,history:bool)->io::Result<Self>{
         let flags = if mark.is_some() {
             EvtSubscribeStartAfterBookmark
-        } else {
+        } else if history {
             EvtSubscribeStartAtOldestRecord
+        } else {
+            EvtSubscribeToFutureEvents
         };
         unsafe {
             let h = CreateEventW(null(), 0, 0, null());
@@ -117,6 +122,30 @@ fn record_id(event: &Event) -> io::Result<u64> {
     xml.split_once("<EventRecordID>")
         .and_then(|(_, rest)| rest.split('<').next()?.parse().ok())
         .ok_or_else(|| io::Error::other("missing EventRecordID"))
+}
+
+pub fn follow(name:&str,history:bool,reading:impl Fn()->Option<bool>,mut receive:impl FnMut(&str))->io::Result<()>{
+    let channel:Vec<_>=name.encode_utf16().chain(Some(0)).collect();
+    let mut subscription=Subscription::open(&channel,None,history)?;
+    let bookmark=Event::check(unsafe{EvtCreateBookmark(null())})?;
+    let mut marked=false;
+    loop{
+        match reading(){
+            None=>return Ok(()),
+            Some(false)=>{
+                while reading()==Some(false){std::thread::sleep(std::time::Duration::from_millis(100))}
+                if reading().is_none(){return Ok(())}
+                if marked{subscription=Subscription::open(&channel,Some(&bookmark),history)?}
+            }
+            Some(true)=>{}
+        }
+        if let Some(event)=subscription.next()?{
+            let xml=render(&event,EvtRenderEventXml)?;
+            receive(String::from_utf16_lossy(&xml).trim_end_matches('\0'));
+            if unsafe{EvtUpdateBookmark(bookmark.0,event.0)}==0{return Err(io::Error::last_os_error())}
+            marked=true;
+        }
+    }
 }
 
 pub fn verify(name: &str, limit: usize) -> io::Result<()> {

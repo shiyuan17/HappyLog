@@ -1,8 +1,18 @@
+mod analysis;
+mod document;
+mod export;
+pub use export::{ExportPlan, ExportRequest, ExportStatus};
+mod privacy;
+pub use privacy::masked;
+mod filter;
+mod live;
 mod parse;
+mod query;
 use encoding_rs::{Encoding, GB18030, UTF_8, UTF_16BE, UTF_16LE};
 use happylog_probe::Control;
 use parse::Parser;
 pub use parse::{Event, Rule};
+pub use query::Query;
 use serde_json::{Value, json};
 use std::{
     fs::{File, Metadata},
@@ -33,9 +43,11 @@ struct Progress {
 }
 
 pub struct Source {
+    snapshot: Option<live::Snapshot>,
     id: u32,
     path: PathBuf,
-    meta: Metadata,
+    meta: Option<Metadata>,
+    document: std::sync::OnceLock<Result<document::Document>>,
     encoding: &'static Encoding,
     bom: u64,
     parser: Parser,
@@ -44,8 +56,7 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn open(id: u32, path: PathBuf, rule: Rule) -> Result<Self> {
-        let parser = Parser::new(rule)?;
+    pub fn open(id: u32, path: PathBuf, mut rule: Rule) -> Result<Self> {
         let meta = path.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("请打开普通文件".into());
@@ -54,6 +65,22 @@ impl Source {
         let mut head = [0; 4096];
         let n = f.read(&mut head).map_err(|e| e.to_string())?;
         let (guessed, bom) = Encoding::for_bom(&head[..n]).unwrap_or((UTF_8, 0));
+        let extension = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        if head.starts_with(b"ElfFile\0") || extension == "evtx" {
+            rule.format = "evtx".into()
+        } else if rule.format.is_empty() {
+            let leading = String::from_utf8_lossy(&head[bom..n]);
+            if extension == "xml" || leading.trim_start().starts_with("<?xml") {
+                rule.format = "xml".into()
+            } else if extension == "json" && leading.trim_start().starts_with('[') {
+                rule.format = "array".into()
+            }
+        }
+        let parser = Parser::new(rule)?;
         let encoding = match parser.rule.encoding.as_str() {
             "" => guessed,
             "gb18030" => GB18030,
@@ -62,13 +89,19 @@ impl Source {
             "utf16be" => UTF_16BE,
             _ => return Err("不支持此编码".into()),
         };
-        if encoding != UTF_16LE && encoding != UTF_16BE && head[..n].contains(&0) {
+        if parser.rule.format != "evtx"
+            && encoding != UTF_16LE
+            && encoding != UTF_16BE
+            && head[..n].contains(&0)
+        {
             return Err("检测到二进制内容，请选择文本或 JSONL 文件".into());
         }
         Ok(Self {
             id,
             path,
-            meta,
+            meta: Some(meta),
+            snapshot: None,
+            document: Default::default(),
             encoding,
             bom: bom as u64,
             parser,
@@ -76,18 +109,30 @@ impl Source {
             progress: Mutex::default(),
         })
     }
+    fn size(&self) -> u64 {
+        self.meta.as_ref().map_or_else(
+            || self.snapshot.as_ref().map_or(0, |rows| rows.len() as u64),
+            Metadata::len,
+        )
+    }
+    fn structured(&self) -> bool {
+        matches!(self.parser.rule.format.as_str(), "array" | "xml" | "evtx")
+    }
     fn check(&self) -> Result<()> {
+        let Some(meta) = &self.meta else {
+            return Ok(());
+        };
         let current = self.path.metadata().map_err(|e| e.to_string())?;
         #[cfg(unix)]
         let replaced = {
             use std::os::unix::fs::MetadataExt;
-            (current.dev(), current.ino()) != (self.meta.dev(), self.meta.ino())
+            (current.dev(), current.ino()) != (meta.dev(), meta.ino())
         };
         #[cfg(not(unix))]
-        let replaced = current.created().ok() != self.meta.created().ok();
+        let replaced = current.created().ok() != meta.created().ok();
         if replaced
-            || current.len() != self.meta.len()
-            || current.modified().ok() != self.meta.modified().ok()
+            || current.len() != meta.len()
+            || current.modified().ok() != meta.modified().ok()
         {
             return Err("文件已变化，请重新载入".into());
         }
@@ -95,12 +140,11 @@ impl Source {
     }
     fn first(&self) -> Mark {
         Mark {
-            offset: self.bom,
+            offset: if self.structured() { 0 } else { self.bom },
             line: 1,
         }
     }
 
-    // Offsets are always measured in original file bytes, including a possible BOM.
     fn walk(
         &self,
         start: Mark,
@@ -108,18 +152,41 @@ impl Source {
         mut accept: impl FnMut(Mark, u64, &str, bool) -> bool,
     ) -> Result<()> {
         self.check()?;
+        if let Some(rows) = &self.snapshot {
+            for (index, row) in rows.iter().enumerate().skip(start.offset as usize) {
+                if !accept(
+                    Mark {
+                        offset: index as u64,
+                        line: row.line,
+                    },
+                    row.end,
+                    &row.raw,
+                    row.malformed,
+                ) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        if self.structured() {
+            let document = self
+                .document
+                .get_or_init(|| document::Document::build(self))
+                .as_ref()
+                .map_err(Clone::clone)?;
+            return document.walk(self, start, background, accept);
+        }
         let mut f = File::open(&self.path).map_err(|e| e.to_string())?;
         f.seek(SeekFrom::Start(start.offset))
             .map_err(|e| e.to_string())?;
-        let mut reader =
-            BufReader::with_capacity(128 * 1024, f.take(self.meta.len() - start.offset));
+        let mut reader = BufReader::with_capacity(128 * 1024, f.take(self.size() - start.offset));
         let (mut pos, mut mark) = (start, start);
         let mut data = Vec::new();
         let mut raw = String::new();
         let mut bad = false;
         let wide = self.encoding == UTF_16LE || self.encoding == UTF_16BE;
         let mut newline = "";
-        while pos.offset < self.meta.len() {
+        while pos.offset < self.size() {
             if background && self.ctl.cancel.load(Relaxed) {
                 return Ok(());
             }
@@ -131,12 +198,20 @@ impl Source {
                     .read_until(b'\n', &mut data)
                     .map_err(|e| e.to_string())?;
                 if data.len() as u64 > LIMIT {
+                    if pos.line > mark.line {
+                        let (prefix, _) = self.encoding.decode_without_bom_handling(&data);
+                        if !self.parser.continuation(&prefix)
+                            && !accept(mark, pos.line - 1, &raw, bad)
+                        {
+                            return Ok(());
+                        }
+                    }
                     return Err(format!("第 {} 行超过 1 MiB，已停止读取", pos.line));
                 }
                 if n == 0 {
                     return Err("文件在读取时被截断".into());
                 }
-                if !wide || pos.offset + data.len() as u64 == self.meta.len() {
+                if !wide || pos.offset + data.len() as u64 == self.size() {
                     break;
                 }
                 if data.last() == Some(&10) {
@@ -150,8 +225,7 @@ impl Source {
                     } else {
                         [0, 10]
                     };
-                    if data.ends_with(&ending) || pos.offset + data.len() as u64 == self.meta.len()
-                    {
+                    if data.ends_with(&ending) || pos.offset + data.len() as u64 == self.size() {
                         break;
                     }
                 }
@@ -246,7 +320,7 @@ impl Source {
         if let Err(error) = result {
             p.error = Some(error)
         } else if !self.ctl.cancel.load(Relaxed) {
-            self.ctl.bytes.store(self.meta.len(), Relaxed);
+            self.ctl.bytes.store(self.size(), Relaxed);
             p.done = true;
             p.cache = small;
         }
@@ -274,13 +348,15 @@ impl Source {
     fn info(&self) -> Value {
         let p = self.progress.lock().unwrap();
         json!({"id":self.id,"path":self.path,"name":self.path.file_name().unwrap_or_default().to_string_lossy(),
-            "size":self.meta.len(),"read":self.ctl.bytes.load(Relaxed),"encoding":self.encoding.name(),
+            "size":self.size(),"read":self.ctl.bytes.load(Relaxed).min(self.size()),"encoding":self.encoding.name(),
             "count":p.count,"running":p.running,"done":p.done,"cancelled":self.ctl.cancel.load(Relaxed),"issue":p.error,
             "rule":self.parser.rule,"cached":p.cache.is_some()})
     }
 }
 
 pub struct Library {
+    streams: live::Streams,
+    queries: [query::Queries; 3],
     sources: Vec<Arc<Source>>,
     serial: u32,
     warnings: Vec<String>,
@@ -304,6 +380,8 @@ impl Default for Library {
             });
         }
         Self {
+            queries: Default::default(),
+            streams: Default::default(),
             sources: vec![],
             serial: 0,
             warnings: vec![],
@@ -342,7 +420,7 @@ impl Library {
 
     fn launch(&self, index: usize) {
         let item = self.sources[index].clone();
-        let cache = item.meta.len() <= 2_000_000 && index < 8;
+        let cache = item.size() <= 2_000_000 && index < 8;
         self.queue.send((item, cache)).unwrap();
     }
 
@@ -357,9 +435,16 @@ impl Library {
     }
     pub fn update(&mut self, id: u32, action: &str, rule: Option<Rule>) -> Result<()> {
         let n = self.find(id)?;
+        if self.sources[n].snapshot.is_some() {
+            if action != "remove" {
+                return Err("实时读取时请先移除来源，再重新打开".into());
+            }
+            self.stream_action(id, "detach", None)?;
+        }
         let old = &self.sources[n];
         match action {
             "remove" => {
+                self.queries.iter_mut().for_each(query::Queries::clear);
                 old.ctl.cancel.store(true, Relaxed);
                 self.sources.remove(n);
             }
@@ -373,6 +458,7 @@ impl Library {
                     rule.unwrap_or_else(|| old.parser.rule.clone()),
                 )?;
                 old.ctl.cancel.store(true, Relaxed);
+                self.queries.iter_mut().for_each(query::Queries::clear);
                 self.sources[n] = Arc::new(item);
                 self.launch(n)
             }
@@ -381,18 +467,33 @@ impl Library {
         Ok(())
     }
     pub fn status(&mut self) -> Value {
-        json!({"files":self.sources.iter().map(|s|s.info()).collect::<Vec<_>>(),"warnings":std::mem::take(&mut self.warnings)})
+        json!({"files":self.live_status(),"warnings":std::mem::take(&mut self.warnings)})
     }
 
     pub fn view(&self, ids: &[u32], start: usize, chronological: bool) -> Result<Value> {
-        let sources: Vec<_> = self
+        let mut sources: Vec<_> = self
             .sources
             .iter()
             .filter(|s| ids.contains(&s.id))
             .cloned()
             .collect();
-        for s in &sources {
-            s.check()?;
+        let mut unavailable = None;
+        sources.retain(|source| {
+            if let Err(error) = source.check() {
+                let mut progress = source.progress.lock().unwrap();
+                progress.error = Some(error.clone());
+                progress.done = false;
+                progress.count = 0;
+                progress.cache = None;
+                unavailable = Some(format!("{} · {error}", source.path.display()));
+                return false;
+            }
+            true
+        });
+        if sources.is_empty()
+            && let Some(error) = unavailable
+        {
+            return Err(error);
         }
         if chronological {
             let locks: Vec<_> = sources.iter().map(|s| s.progress.lock().unwrap()).collect();

@@ -1,11 +1,166 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use happylog::{Library, Rule};
+use happylog::{ExportPlan, ExportRequest, ExportStatus, Library, Query, Rule, masked};
 use serde_json::Value;
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+};
 use tauri::{AppHandle, DragDropEvent, Manager, State, WindowEvent};
 
 type Store = Mutex<Library>;
+
+#[derive(Default)]
+struct Transfer {
+    plan: Mutex<(u64, Option<ExportPlan>)>,
+    status: Mutex<Arc<ExportStatus>>,
+}
+
+#[tauri::command]
+async fn prepare_export(
+    state: State<'_, Store>,
+    transfer: State<'_, Transfer>,
+    request: ExportRequest,
+) -> Result<Value, String> {
+    let version = {
+        let mut slot = transfer.plan.lock().unwrap();
+        slot.0 += 1;
+        slot.1 = None;
+        slot.0
+    };
+    let plan = state.lock().unwrap().export_plan(request)?;
+    let mut preview = plan.preview()?;
+    let mut slot = transfer.plan.lock().unwrap();
+    if slot.0 != version {
+        return Err("导出范围已变化，请重新预览".into());
+    }
+    preview["version"] = version.into();
+    slot.1 = Some(plan);
+    Ok(preview)
+}
+#[tauri::command]
+fn export_progress(transfer: State<Transfer>, cancel: bool) -> usize {
+    let status = transfer.status.lock().unwrap().clone();
+    if cancel {
+        status.cancel.store(true, Relaxed);
+        let mut slot = transfer.plan.lock().unwrap();
+        slot.0 += 1;
+        slot.1 = None;
+    }
+    status.written.load(Relaxed)
+}
+#[tauri::command]
+fn storage(state: State<Store>) -> Value {
+    state.lock().unwrap().storage()
+}
+
+#[tauri::command]
+async fn write_export(
+    transfer: State<'_, Transfer>,
+    version: u64,
+    jsonl: bool,
+    original: bool,
+) -> Result<Option<usize>, String> {
+    let status = Arc::new(ExportStatus::default());
+    *transfer.status.lock().unwrap() = status.clone();
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("导出到新文件")
+        .set_file_name(if jsonl {
+            "HappyLog.jsonl"
+        } else {
+            "HappyLog.txt"
+        })
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let plan = {
+        let mut slot = transfer.plan.lock().unwrap();
+        if slot.0 != version {
+            return Err("导出范围已变化，请重新预览".into());
+        }
+        slot.1.take().ok_or("请重新预览导出范围")?
+    };
+    tauri::async_runtime::spawn_blocking(move || plan.save(file.path(), jsonl, original, &status))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Some)
+}
+
+#[tauri::command]
+async fn pending_matches(state: State<'_, Store>, query: Query) -> Result<Value, String> {
+    state.lock().unwrap().pending_matches(query)
+}
+
+#[tauri::command]
+async fn stream(
+    state: State<'_, Store>,
+    id: u32,
+    action: String,
+    channel: Option<String>,
+) -> Result<(), String> {
+    match action.as_str() {
+        "history" | "new" => state.lock().unwrap().follow(id, action == "history"),
+        "windows" | "windows_history" => {
+            #[cfg(windows)]
+            {
+                state
+                    .lock()
+                    .unwrap()
+                    .subscribe(channel.unwrap_or_default(), action == "windows_history")
+                    .map(|_| ())
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = channel;
+                Err("本机通道订阅仅适用于 Windows，可直接打开导出的 EVTX".into())
+            }
+        }
+        "record" => {
+            let xml = channel.as_deref() == Some("xml");
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title("选择新文件 · 录制内容包含原始日志")
+                .set_file_name(if xml { "events.xml" } else { "happylog.log" })
+                .save_file()
+                .await
+            else {
+                return Ok(());
+            };
+            state
+                .lock()
+                .unwrap()
+                .stream_action(id, &action, Some(file.path().to_owned()))
+        }
+        _ => state.lock().unwrap().stream_action(id, &action, None),
+    }
+}
+
+#[tauri::command]
+fn search(state: State<Store>, token: u64, query: Query) -> Result<(), String> {
+    state.lock().unwrap().search(token, query)
+}
+#[tauri::command]
+fn poll_query(state: State<Store>, token: u64) -> Result<Value, String> {
+    state.lock().unwrap().poll_query(token).map(masked)
+}
+#[tauri::command]
+fn cancel_query(state: State<Store>, token: u64) {
+    state.lock().unwrap().cancel_query(token)
+}
+#[tauri::command]
+async fn query_page(
+    state: State<'_, Store>,
+    token: u64,
+    start: usize,
+    hit: Option<usize>,
+) -> Result<Value, String> {
+    state
+        .lock()
+        .unwrap()
+        .query_page(token, start, hit)
+        .map(masked)
+}
 
 #[tauri::command]
 async fn choose(state: State<'_, Store>) -> Result<Vec<u32>, String> {
@@ -44,7 +199,7 @@ async fn change(
 }
 #[tauri::command]
 async fn preview(state: State<'_, Store>, id: u32, rule: Rule) -> Result<Value, String> {
-    state.lock().unwrap().preview(id, rule)
+    state.lock().unwrap().preview(id, rule).map(masked)
 }
 #[tauri::command]
 async fn view(
@@ -53,11 +208,15 @@ async fn view(
     start: usize,
     chronological: bool,
 ) -> Result<Value, String> {
-    state.lock().unwrap().view(&ids, start, chronological)
+    state
+        .lock()
+        .unwrap()
+        .view(&ids, start, chronological)
+        .map(masked)
 }
 #[tauri::command]
 async fn context(state: State<'_, Store>, id: u32, line: u64) -> Result<Value, String> {
-    state.lock().unwrap().context(id, line)
+    state.lock().unwrap().context(id, line).map(masked)
 }
 #[cfg(feature = "verify")]
 #[tauri::command]
@@ -68,15 +227,23 @@ fn report(app: AppHandle, result: String, code: i32) {
 
 fn main() {
     let mut lib = Library::default();
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--stdin" || arg == "-")
+    {
+        lib.pipe(std::io::stdin()).expect("启动标准输入失败");
+    }
     lib.add(
         std::env::args_os()
             .skip(1)
+            .filter(|arg| arg != "--stdin" && arg != "-")
             .filter(|s| !s.to_string_lossy().starts_with("-psn_"))
             .map(PathBuf::from)
             .collect(),
     );
     let builder = tauri::Builder::default()
         .manage(Mutex::new(lib))
+        .manage(Transfer::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 window.state::<Store>().lock().unwrap().add(paths.clone());
@@ -85,7 +252,24 @@ fn main() {
     #[cfg(feature = "verify")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
-            choose, sample, status, change, preview, view, context, report
+            choose,
+            sample,
+            status,
+            change,
+            preview,
+            view,
+            context,
+            report,
+            prepare_export,
+            export_progress,
+            write_export,
+            storage,
+            pending_matches,
+            stream,
+            search,
+            poll_query,
+            cancel_query,
+            query_page
         ])
         .on_page_load(|window, event| {
             if event.event() == tauri::webview::PageLoadEvent::Finished {
@@ -94,7 +278,23 @@ fn main() {
         });
     #[cfg(not(feature = "verify"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        choose, sample, status, change, preview, view, context
+        choose,
+        sample,
+        status,
+        change,
+        preview,
+        view,
+        context,
+        prepare_export,
+        export_progress,
+        write_export,
+        storage,
+        pending_matches,
+        stream,
+        search,
+        poll_query,
+        cancel_query,
+        query_page
     ]);
     builder
         .run(tauri::generate_context!())
