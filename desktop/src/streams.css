@@ -4,6 +4,7 @@
 .live-controls strong{display:block;overflow-wrap:anywhere;font-weight:400}
 .source .follow-actions,.live-controls>div:last-child{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .live-controls button,.follow-actions button,.live-bar button{font-size:12px;color:var(--secondary);gap:3px;padding:4px 6px;border:1px solid var(--border);border-radius:5px}
+.source .follow-actions button.icon{width:24px;height:24px;padding:0}
 .live-controls svg.tabler-icon{width:12px;height:12px}
 .live-bar{padding:4px var(--pad);display:flex;align-items:center;gap:8px;background:var(--wash);font-size:12px;color:var(--mint);flex:none}
 .live-bar small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

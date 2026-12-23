@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {IconX,IconArrowLeft,IconChevronLeft,IconChevronRight} from '@tabler/icons-react'
 import './analysis.css'
+import {SourceContext} from './Tools'
 
 const invoke=window.__TAURI__.core.invoke
 const number=value=>value==null?'—':value.toLocaleString('zh-CN',{maximumFractionDigits:6})
@@ -9,7 +10,7 @@ const ratio=(part,total)=>total?(100*part/total).toFixed(1)+'%':'—'
 const titles={sql:'SQL',http:'HTTP 接口',errors:'错误与异常'}
 let serial=Date.now()
 
-function useReport(query){
+export function useReport(query){
   const [report,setReport]=useState({})
   const [page,setPage]=useState(0)
   const [rows,setRows]=useState([])
@@ -23,8 +24,12 @@ function useReport(query){
       while(active){
         const response=await invoke('poll_query',{token})
         if(!active)return
-        setReport({...response,token})
-        if(response.summary)return
+        const summary=response?.summary&&typeof response.summary==='object'?{
+          ...response.summary,
+          errors:Array.isArray(response.summary.errors)?response.summary.errors:[]
+        }:null
+        setReport({...response,summary,token})
+        if(summary)return
         await new Promise(resolve=>setTimeout(resolve,120))
       }
     }
@@ -32,7 +37,7 @@ function useReport(query){
     return ()=>{active=false;invoke('cancel_query',{token})}
   },[JSON.stringify(query)])
   useEffect(()=>{
-    if(!report.summary)return
+    if(!report.summary||query.cluster!=null)return
     let active=true
     setRows([])
     invoke('query_page',{token:report.token,start:page*64,hit:null})
@@ -49,10 +54,11 @@ function useReport(query){
     {page+1} / {Math.ceil(summary.count/64)}
     <button title="下一页" disabled={(page+1)*64>=summary.count} onClick={()=>setPage(page+1)}><IconChevronRight/></button>
   </div>
-  return {summary,rows,message,pager,page}
+  return {summary,rows,message,pager,page,token:report.token}
 }
 
 function Proof({event,files,related}){
+  const [context,open]=useState(false)
   const source=id=>files.find(file=>file.id===id)?.name||'#'+id
   const {call,fields}=event
   const start=call?.start
@@ -65,10 +71,12 @@ function Proof({event,files,related}){
     {call&&<p>显式 {duration(call.explicit)}　起止计算 {duration(call.measured)}　{call.database} {call.reason}</p>}
     {start&&<details><summary>起始证据 · {source(start.id)} 第 {start.line} 行 {!start.inScope&&'（筛选范围外）'}</summary><pre>{start.raw}</pre></details>}
     <details><summary>查看完整原文（可能包含参数）</summary><pre>{event.raw}</pre></details>
+    <button className="btn" onClick={()=>open(true)}>查看原文与上下文</button>
+    {context&&<SourceContext row={event} files={files} close={()=>open(false)}/>}
   </div>
 }
 
-function Related({trace,files}){
+export function Related({trace,files}){
   const {summary,rows,message,pager}=useReport({related:trace})
   const [selected,setSelected]=useState('')
   const points=rows.map(event=>{
@@ -77,21 +85,21 @@ function Related({trace,files}){
     return {event,end,begin}
   })
   const timed=points.filter(point=>point.event.stamp!=null)
-  const from=Math.min(...timed.map(point=>point.begin))
-  const span=Math.max(1,Math.max(...timed.map(point=>point.end))-from)
+  const from=summary?.from!=null?summary.from/1000:Math.min(...timed.map(point=>point.begin))
+  const span=Math.max(1,(summary?.until!=null?summary.until/1000:Math.max(...timed.map(point=>point.end)))-from)
   return <>
-    <p>临时查看所有已打开来源，已放宽列表筛选。按事件时间作为结束点绘制当前页，只有时间的记录显示为点。</p>
+    <p>临时查看所有已打开来源，已放宽列表筛选。按整个请求的时间范围绘制，只有时间的记录显示为点。</p>
     {message}
     {summary&&<h3>{trace} · {number(summary.count)} 条关联记录</h3>}
+    {summary?.repeated?.length>0&&<details><summary>重复 SQL · 按累计耗时排序</summary>{summary.repeated.map((item,index)=><pre key={index}>{item.count} 次 · {duration(item.ms)}{'\n'}{item.sql}</pre>)}</details>}
     {points.map(({event,end,begin})=>{
       const key=event.id+'-'+event.line
-      const parent=event.fields.parent||event.fields.parentSpanId
-      const root=rows.find(row=>parent&&(row.fields.span||row.fields.spanId)===parent)
+      const root=event.parents===1
       return <div key={key}>
         <button className="trace-row" onClick={()=>setSelected(selected===key?'':key)}>
           <span>{root?'↳ ':''}{event.service||event.level} · {event.fields.kind||event.message}</span>
           <span className="track">{event.stamp!=null&&<i style={{left:(begin-from)/span*100+'%',width:(end-begin)/span*100+'%'}}/>}</span>
-          <span>{duration(event.ms)} {root?.ms>0&&event.ms!=null?ratio(event.ms,root.ms):parent&&!root?'父调用缺失':''}</span>
+          <span>{duration(event.ms)} {event.parentMs>0&&event.ms!=null?ratio(event.ms,event.parentMs):event.parents===0?'父调用缺失':event.parents>1?'父调用不唯一':''}</span>
         </button>
         {selected===key&&<Proof event={event} files={files}/>}
       </div>
@@ -189,7 +197,7 @@ export default function Analysis({files,scope,query,initial,close}){
   const [trace,related]=useState(initial)
   useEffect(()=>{dialog.current.showModal()},[])
   function back(){if(trace&&!initial)related('');else close()}
-  return <dialog className="analysis" ref={dialog} aria-label="调用分析" onCancel={event=>{event.preventDefault();back()}}>
+  return <dialog className="analysis" ref={dialog} aria-label="调用分析" onCancel={event=>{event.preventDefault();back()}} onClick={event=>{if(event.target===event.currentTarget)back()}}>
     <header>{trace&&!initial&&<button title="返回分析" onClick={back}><IconArrowLeft/></button>}
       <h2>{trace?'同请求 · '+trace:'调用分析'}</h2><button className="icon push" title="关闭分析" onClick={close}><IconX/></button></header>
     {!initial&&<section hidden={!!trace}><Ranking files={files} scope={scope} query={query} related={related}/></section>}

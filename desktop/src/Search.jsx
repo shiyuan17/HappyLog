@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react'
 import {IconSearch,IconFilter,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock} from '@tabler/icons-react'
 const invoke=window.__TAURI__.core.invoke
 const keyword={text:'',field:'',regex:false,sensitive:false}
-const initial={...keyword,locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
+export const initial={...keyword,locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
 function narrow(options){
   const {text,field,sensitive,regex,within,locate}=options
   return {...options,...locate,locate:null,within:text?[...within,{text,field,sensitive,regex}]:within}
@@ -14,10 +14,22 @@ const localDate=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',
 export const day=value=>localDate.format(value/1000)
 export const clock=value=>localClock.format(value/1000)
 const dateTime=value=>day(value)+' '+clock(value)
+function normalizeSummary(value){
+  const summary=value&&typeof value==='object'?value:{}
+  const facets=Object.fromEntries(Object.entries(summary.facets&&typeof summary.facets==='object'?summary.facets:{}).map(([field,entries])=>[
+    field,Array.isArray(entries)?entries.filter(entry=>Array.isArray(entry)&&entry.length>1):[]
+  ]))
+  return {...summary,facets,levels:summary.levels&&typeof summary.levels==='object'?summary.levels:{},bins:Array.isArray(summary.bins)?summary.bins:[],errors:Array.isArray(summary.errors)?summary.errors:[]}
+}
+function normalizeProgress(value,previous,find){
+  const progress=value&&typeof value==='object'?value:{}
+  return {...progress,disk:progress.disk??previous?.disk,find}
+}
 function tagsFor(applied,submit,toggle){
   const chips=[]
+  if(applied.pins)chips.push(['书签 · '+applied.pins.length,()=>submit({...applied,pins:null})])
   for(const group of ['include','exclude'])for(const [field,values] of Object.entries(applied[group])){
-    for(const value of values)chips.push([(group==='exclude'?'排除 ':'')+names[field]+' · '+value,()=>toggle(group,field,value)])
+    for(const value of values)chips.push([(group==='exclude'?'排除 ':'')+(names[field]||field)+' · '+value,()=>toggle(group,field,value)])
   }
   if(applied.range)chips.push([applied.range.map(dateTime).join(' – '),()=>submit({...applied,range:null})])
   const label=term=>'筛选 '+(term.field?(names[term.field]||term.field)+' · ':'')+term.text
@@ -28,6 +40,8 @@ function tagsFor(applied,submit,toggle){
 }
 export function useSearch(files,revision,reset,warn,frozen){
   const [applied,setApplied]=useState(initial)
+  const [history,setHistory]=useState([])
+  const restore=useRef(null)
   const [previous,setPrevious]=useState(null)
   const [result,setResult]=useState(null)
   const [choices,setChoices]=useState({})
@@ -40,7 +54,7 @@ export function useSearch(files,revision,reset,warn,frozen){
   const generation=files.filter(file=>file.live).map(file=>file.live.revision).join(',')
   const automatic=files.length>1&&small?'time':''
   const active=result?.scope===scope?result:null
-  const filtered=!!(applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
+  const filtered=!!(applied.pins||applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
   const visible=files.reduce((total,file)=>total+(file.live?file.live.received-file.live.unseen:0),0)
   function cancel(clear=false){
     const token=serial.current++
@@ -56,17 +70,21 @@ export function useSearch(files,revision,reset,warn,frozen){
       while(token===serial.current){
         const response=await invoke('poll_query',{token})
         if(token!==serial.current)return
-        if(response.summary){
-          if(remember)setPrevious(applied)
+        if(response?.summary){
+          const summary=normalizeSummary(response.summary)
+          if(remember){
+            setPrevious(applied)
+            setHistory(old=>[options,...old.filter(entry=>JSON.stringify(entry)!==JSON.stringify(options))].slice(0,20))
+          }
           setApplied(options);setProgress(null);setHit(0)
           if(remember)reset()
-            setResult({...response.summary,token,scope,generation,visible})
-          setChoices(old=>Object.fromEntries(Object.entries(response.summary.facets).map(([field,entries])=>
+            setResult({...summary,token,scope,generation,visible})
+          setChoices(old=>Object.fromEntries(Object.entries(summary.facets).map(([field,entries])=>
             [field,Array.from(new Set([...entries.map(([value])=>value),...(old[field]||[])])).slice(0,25)])))
-          if(response.summary.errors.length)warn(response.summary.errors.join('\n'))
-            return true
+          if(summary.errors.length)warn(summary.errors.join('\n'))
+            return token
         }
-        setProgress({...response.progress,find:query.find})
+        setProgress(previous=>normalizeProgress(response?.progress,previous,query.find))
         await new Promise(resolve=>setTimeout(resolve,80))
       }
     }catch(reason){
@@ -75,17 +93,21 @@ export function useSearch(files,revision,reset,warn,frozen){
   }
   useEffect(()=>{
     setResult(null);setError('');setPrevious(null);setChoices({})
-    const options=applied.manual?applied:{...applied,sort:automatic}
+    const restored=restore.current
+    restore.current=null
+    const options=restored??(applied.manual?applied:{...applied,sort:automatic})
     if(!files.length)setApplied(initial)
     else {
       setApplied(options)
-      if(small||filtered||options.sort)submit(options,false)
+      if(restored||small||filtered||options.sort)submit(options,false)
     }
     return ()=>cancel(true)
   },[scope])
   useEffect(()=>{
-    if(!frozen&&generation&&active&&generation!==active.generation&&!progress&&!error&&!applied.sort)submit(applied,false)
-  },[generation,active?.token,frozen])
+    if(frozen||!generation||!active||generation===active.generation||progress||error)return
+    const refresh=setTimeout(()=>submit(applied,false),applied.sort?1000:100)
+    return ()=>clearTimeout(refresh)
+  },[!!generation&&generation!==active?.generation,active?.token,frozen,!!progress,!!error])
   function sort(field,shift){
     if(shift&&applied.sort&&field!==applied.sort){
       submit({...applied,manual:true,second:field,second_desc:field===applied.second?!applied.second_desc:false})
@@ -103,7 +125,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     submit(options)
   }
   const chips=tagsFor(applied,submit,toggle)
-  return {applied,previous,result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,chips,
+  return {applied,previous,history,restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,chips,
     filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.some(file=>!file.live),
     behind:active?Math.max(0,visible-active.visible):0,
     release:()=>{cancel(true);reset();setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
@@ -330,6 +352,7 @@ export function SearchBar({search,jump}){
     {progress&&<div className="query-state">
       {progress.sorting?'正在排序和汇总':progress.total?'扫描 '+Math.floor(progress.read/progress.total*100)+'%':'准备查询'}
       <span>{(progress.find?progress.hits:progress.count)?'已发现 '+fmt(progress.find?progress.hits:progress.count):'暂未命中'}{result&&' · 当前列表保留上次结果'}</span>
+      {!!progress.estimate&&<span>临时库 {Math.ceil(progress.disk/1048576)||0} MiB · 粗估 {Math.ceil(progress.estimate/1048576)} MiB</span>}
       {progress.leaders?.length>0&&<span title="文件编号 / 起始行">暂定最慢 {progress.leaders.map(([ms,id,line])=>ms+' ms (#'+id+'/'+line+')').join(' · ')}</span>}
       <button className="push" onClick={()=>cancel()}>取消查询</button>
     </div>}
@@ -339,7 +362,7 @@ export function SearchBar({search,jump}){
       {previous&&<button className="push" title="撤销" onClick={()=>submit(previous)}><IconArrowBackUp/></button>}
       <button onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}>清空</button>
     </div>}
-    {chart&&result&&<Timeline key={result.token} result={result} apply={range=>submit({...applied,range})}/>}
+    {chart&&result&&<Timeline search={search} key={result.token} result={result} apply={range=>submit({...applied,range})}/>}
     {chart&&search.canGenerate&&!progress&&<div className="time-note"><button onClick={()=>submit(applied)}>生成时间图和字段统计</button> · 将扫描当前来源，可取消</div>}
   </>
 }
@@ -365,7 +388,7 @@ function TimeRange({apply}){
   </form>
 }
 
-function Timeline({result,apply}){
+function Timeline({result,apply,search}){
   const {origin,width,bins,missing}=result
   const [drag,setDrag]=useState(null)
   const [hover,setHover]=useState(null)
@@ -376,6 +399,9 @@ function Timeline({result,apply}){
     return Math.min(bins.length-1,Math.max(0,Math.floor((event.clientX-box.left)*bins.length/box.width)))
   }
   return <section className="timeline">
+    <div className="legend"><IconChartHistogram/>日志分布
+      {Object.entries(result.levels??{}).map(([level,value])=><button key={level} aria-pressed={!!search.applied.include.level?.includes(level)} onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level} <small>{fmt(value)}</small></button>)}
+    </div>
     <div className="bars" onPointerDown={event=>{
       event.currentTarget.setPointerCapture(event.pointerId)
       setHover(null)

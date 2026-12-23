@@ -72,6 +72,7 @@ export default function Export({range,close,clear}){
       {storage&&<section className="storage">
         <h3>本地存储</h3>
         <p>位置索引 {size(storage.indexes)} · 结构化副本 {size(storage.documents)} · 查询库 {size(storage.queries)}</p>
+        {storage.estimated>0&&<p>按来源体积的四分之一粗估，全量字段查询需 {size(storage.estimated)} 临时空间。短行密集或排序时可能更多。</p>}
         <p>移除来源可释放它的索引和结构化副本。实时缓存可在侧栏单独清除。录制文件会保留。</p>
         <button className="btn" disabled={saving} onClick={()=>{clear();close()}}>清除查询结果及条件</button>
       </section>}

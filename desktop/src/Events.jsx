@@ -1,5 +1,6 @@
 import React, {useEffect,useState} from 'react'
 import {IconCopy,IconCheck,IconX,IconAlertTriangle} from '@tabler/icons-react'
+import {Related} from './Analysis'
 import {clock,day} from './Search'
 
 export const keyOf = r=>r.id+'-'+r.line
@@ -23,18 +24,19 @@ function marked(text,marks,syntax=false){
   }
   return [...parts,render(decoder.decode(bytes.subarray(previous)))]
 }
-export function Row({r,mode,columns,selected,onClick,onKeyDown,showDate,tabIndex}) {
+export function Row({r,mode,fields:visible,bookmarked,selected,onClick,onKeyDown,showDate,tabIndex}) {
   const fields=Object.entries(r.fields)
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return <button className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
     data-match={r.matched} aria-pressed={selected} tabIndex={tabIndex} onClick={onClick} onKeyDown={onKeyDown}>
-    {mode===0 ? <>
-      <span title={r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}{clock(r.stamp)}</>}</span><span><b className={'level '+r.level}>{r.level||'—'}</b></span>
-      {columns.service&&<span className="service">{r.service||'—'}</span>}
-      {columns.trace&&<span className="trace">{r.trace||'—'}</span>}
-      <span className="msg">{r.issue && <IconAlertTriangle/>}{multi}{marked(r.message.slice(0,2000),r.message===r.raw?r.marks:r.messageMarks,true)}</span>
-      {columns.duration&&<span className="duration">{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>}
-    </> : <>
+    {bookmarked&&<i className="flag" aria-label="有书签"/>}
+    {mode===0 ? visible.map(([field])=>{
+      if(field==='time')return <span key={field} title={r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}{clock(r.stamp)}</>}</span>
+      if(field==='level')return <span key={field}><b className={'level '+r.level}>{r.level||'—'}</b></span>
+      if(field==='message')return <span key={field} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{marked(r.message.slice(0,2000),r.message===r.raw?r.marks:r.messageMarks,true)}</span>
+      if(field==='duration')return <span key={field} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
+      return <span key={field} className={field==='trace'?'trace':'service'}>{(['service','trace'].includes(field)?r[field]:r.fields[field])??'—'}</span>
+    }) : <>
       <span className="line">{lines(r)}</span>
       <span className="msg">{r.issue && <IconAlertTriangle/>}
         {mode===1||!fields.length?marked(r.raw.slice(0,2000),r.marks,true):fields.slice(0,40).map(([k,v])=>
@@ -43,18 +45,19 @@ export function Row({r,mode,columns,selected,onClick,onKeyDown,showDate,tabIndex
     </>}
   </button>
 }
-export function Detail({r,file,close,related}) {
+export function Detail({r,file,files,close,filter,addColumn,children}) {
   const [tab,setTab]=useState(0)
+  const [radius,setRadius]=useState(3)
   const [context,setContext]=useState([])
   const [error,setError]=useState('')
   const [copy,setCopy]=useState('')
   useEffect(()=>{
     let stale=false
     setCopy('');setContext([]);setError('')
-    if(tab===2) window.__TAURI__.core.invoke('context',{id:r.id,line:r.line})
+    if(tab===2) window.__TAURI__.core.invoke('context',{id:r.id,line:r.line,radius})
       .then(rows=>{if(!stale)setContext(rows)}).catch(e=>{if(!stale)setError(String(e))})
     return ()=>{stale=true}
-  },[r.id,r.line,tab])
+  },[r.id,r.line,tab,radius])
   useEffect(()=>{
     if(!copy)return
     const timer=setTimeout(()=>setCopy(''),1500)
@@ -70,18 +73,32 @@ export function Detail({r,file,close,related}) {
     }
     setCopy({target,success})
   }
+  useEffect(()=>{
+    if(tab!==3)return
+    function back(event){
+      if(event.key==='Escape'&&!document.querySelector('dialog[open]')){
+        event.stopPropagation();setTab(0)
+        document.querySelector('.details button[title="同请求"]')?.focus({preventScroll:true})
+      }
+    }
+    document.addEventListener('keydown',back,true)
+    return ()=>document.removeEventListener('keydown',back,true)
+  },[tab])
   const feedback=target=>copy.target===target&&(copy.success?'已复制':'请手动复制')
   return <section className="details" aria-label="事件详情">
     <header><h3 title={file.path}>{file.name}</h3><small>第 {lines(r)} 行 · {file.encoding}</small>
       <button className="push" onClick={()=>copyText(r.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('raw')||'复制原文'}</button>
       <button className="icon" title="关闭详情 (Esc)" onClick={close}><IconX/></button></header>
-    <nav className="tabs">{r.trace&&<button title="同请求" onClick={()=>related(r.trace)}>同请求</button>}{['完整原文','字段','上下文'].map((label,i)=>
+    <nav className="tabs">{r.trace&&<button title="同请求" aria-pressed={tab===3} onClick={()=>setTab(3)}>同请求</button>}{['完整原文','字段','上下文'].map((label,i)=>
       <button key={label} aria-pressed={tab===i} onClick={()=>setTab(i)}>{label}</button>)}</nav>
+    {children}
     <div className="content" tabIndex={0} key={keyOf(r)+tab}>
       {r.issue && <strong>{r.issue}</strong>}
       {tab===0 && <pre>{marked(r.raw,r.marks)}</pre>}
       {tab===1 && (Object.keys(r.fields).length?<dl>{Object.entries(r.fields).map(([k,v])=>
-        <div key={k}><dt>{k} <button title={'复制字段 '+k} onClick={()=>copyText(v,'field:'+k)}>{feedback('field:'+k)||<IconCopy/>}</button></dt><dd>{marked(v,r.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
+        <div key={k}><dt>{k} <button title={'复制字段 '+k} onClick={()=>copyText(v,'field:'+k)}>{feedback('field:'+k)||<IconCopy/>}</button><button title={'包含 '+k} onClick={()=>filter('include',k,v)}>包含</button><button title={'排除字段 '+k} onClick={()=>filter('exclude',k,v)}>排除</button><button onClick={()=>addColumn(k)}>加入表格</button></dt><dd>{marked(v,r.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
+      {tab===3&&r.trace&&<div className="analysis inline"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><Related key={r.trace} files={files} trace={r.trace}/></div>}
+      {tab===2&&<select aria-label="上下文范围" value={radius} onChange={event=>setRadius(+event.target.value)}>{[3,10,20,50,100].map(value=><option key={value} value={value}>前后各 {value} 条</option>)}</select>}
       {tab===2&&context.length>0&&<button onClick={()=>copyText(context.map(item=>item.raw).join('\n'),'context')}>{feedback('context')||'复制上下文'}</button>}
       {tab===2 && (error||context.map(e=><div key={e.line} className={'near '+(r.line===e.line?'selected':'')}>
         <small>{lines(e)}</small><pre>{e.raw}</pre></div>))}
