@@ -1,0 +1,77 @@
+import React,{useEffect,useRef,useState} from 'react'
+import {IconX} from '@tabler/icons-react'
+
+const invoke=window.__TAURI__.core.invoke
+const size=bytes=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
+
+export default function Export({range,close,clear}){
+  const dialog=useRef()
+  const [one,setOne]=useState(!!range.selected)
+  const [partial,setPartial]=useState(false)
+  const [jsonl,setJsonl]=useState(true)
+  const [original,setOriginal]=useState(false)
+  const [preview,setPreview]=useState(null)
+  const [storage,setStorage]=useState(null)
+  const [message,setMessage]=useState('')
+  const [saving,setSaving]=useState(false)
+  const [written,setWritten]=useState(0)
+  const blocked=range.incomplete&&!one&&!partial
+  useEffect(()=>{
+    dialog.current.showModal()
+    invoke('storage').then(setStorage).catch(reason=>setMessage(String(reason)))
+    return ()=>{invoke('export_progress',{cancel:true})}
+  },[])
+  useEffect(()=>{
+    let stale=false
+    setPreview(null);setOriginal(false);setMessage('')
+    if(blocked)return
+    invoke('prepare_export',{request:{ids:range.ids,token:range.token,selected:one?range.selected:null,partial}})
+      .then(data=>{if(!stale)setPreview(data)})
+      .catch(reason=>{if(!stale)setMessage(String(reason))})
+    return ()=>{stale=true}
+  },[one,partial])
+  async function save(){
+    setSaving(true);setWritten(0);setMessage('')
+    const timer=setInterval(()=>invoke('export_progress',{cancel:false}).then(setWritten),180)
+    try{
+      const count=await invoke('write_export',{version:preview.version,jsonl,original})
+      if(count!=null){setMessage('导出完成 · '+count.toLocaleString()+' 条');setPreview(null)}
+    }catch(reason){setMessage(String(reason));setPreview(null)}
+    finally{clearInterval(timer);setSaving(false)}
+  }
+  function cancel(){
+    if(saving)invoke('export_progress',{cancel:true})
+    else close()
+  }
+  return <dialog ref={dialog} aria-label="导出与存储" className="export" onCancel={event=>{event.preventDefault();cancel()}}>
+    <header><h2>导出与存储</h2><button className="icon push" aria-label="关闭" onClick={cancel}><IconX/></button></header>
+    <section className="editor">
+      <fieldset disabled={saving}>
+        <label>导出范围<select value={one?'one':'all'} onChange={event=>setOne(event.target.value==='one')}>
+          <option value="all">全部匹配记录</option><option value="one" disabled={!range.selected}>当前选中记录</option>
+        </select></label>
+        {range.incomplete&&!one&&<label className="check"><input type="checkbox" checked={partial} onChange={event=>setPartial(event.target.checked)}/>仅导出已处理部分，或关闭后等待来源就绪</label>}
+        <label>格式<select value={jsonl?'jsonl':'txt'} onChange={event=>setJsonl(event.target.value==='jsonl')}>
+          <option value="jsonl">JSONL · 原文、字段、来源及位置</option>
+          <option value="txt">TXT · 原文、来源及位置</option>
+        </select></label>
+        {preview&&<>
+          <h3>已固定 {preview.total.toLocaleString()} 条 · 首条脱敏预览</h3>
+          <pre>{preview.first.raw.slice(0,800)}{preview.first.raw.length>800?'…':''}</pre>
+          <p>默认遮盖常见凭据和参数。未识别的自由文本和文件路径仍可能含敏感信息。</p>
+          <label className="check"><input type="checkbox" checked={original} onChange={event=>setOriginal(event.target.checked)}/>本次导出包含未脱敏原值</label>
+        </>}
+      </fieldset>
+      {message&&<p role="status">{message}</p>}
+      {saving&&preview&&<progress max={preview.total} value={written}/>}
+      {storage&&<section className="storage">
+        <h3>本地存储</h3>
+        <p>位置索引 {size(storage.indexes)} · 结构化副本 {size(storage.documents)} · 查询库 {size(storage.queries)}</p>
+        <p>移除来源可释放它的索引和结构化副本。实时缓存可在侧栏单独清除。录制文件会保留。</p>
+        <button className="btn" disabled={saving} onClick={()=>{clear();close()}}>清除查询结果及条件</button>
+      </section>}
+    </section>
+    <footer><button onClick={cancel}>{saving?'取消导出':'关闭'}</button>
+      <button className="btn primary push" onClick={save} disabled={!preview||saving||blocked}>{original?'导出原值':'脱敏导出'}</button></footer>
+  </dialog>
+}

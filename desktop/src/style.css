@@ -132,6 +132,13 @@ article{border-bottom:1px solid var(--border);padding:12px 0;overflow-wrap:anywh
 article b{color:var(--mint)}
 article pre{font-size:12px;color:var(--secondary)}
 dialog footer{height:64px}
+.export fieldset{padding:0;border:0;min-width:0;margin:0}
+.export .check{display:flex;align-items:center;gap:8px;cursor:pointer}
+.export .check input{margin:0;width:16px;height:16px;flex:none;accent-color:var(--mint)}
+.export pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;font:12px/1.6 var(--mono);padding:12px;background:var(--bg);border-radius:6px;margin:12px 0}
+.export .storage{border-top:1px solid var(--edge);padding-top:14px;margin-top:18px}
+.export progress{width:100%;accent-color:var(--mint)}
+.export [role=status]{color:var(--mint);overflow-wrap:anywhere}
 [role=alert]{background:var(--raised);padding:12px 20px;color:var(--red);max-height:25vh;overflow:auto}
 .warning{position:absolute;bottom:48px;right:20px;display:flex;gap:14px;max-width:90%;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 28px #0003}
 @media(max-width:1080px){

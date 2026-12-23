@@ -1,0 +1,197 @@
+import React,{useEffect,useRef,useState} from 'react'
+import {IconX,IconArrowLeft,IconChevronLeft,IconChevronRight} from '@tabler/icons-react'
+import './analysis.css'
+
+const invoke=window.__TAURI__.core.invoke
+const number=value=>value==null?'—':value.toLocaleString('zh-CN',{maximumFractionDigits:6})
+const duration=value=>value==null?'—':number(value)+' ms'
+const ratio=(part,total)=>total?(100*part/total).toFixed(1)+'%':'—'
+const titles={sql:'SQL',http:'HTTP 接口',errors:'错误与异常'}
+let serial=Date.now()
+
+function useReport(query){
+  const [report,setReport]=useState({})
+  const [page,setPage]=useState(0)
+  const [rows,setRows]=useState([])
+  const [error,setError]=useState('')
+  useEffect(()=>{
+    const token=++serial
+    let active=true
+    setPage(0);setRows([]);setReport({});setError('')
+    async function run(){
+      await invoke('search',{token,query})
+      while(active){
+        const response=await invoke('poll_query',{token})
+        if(!active)return
+        setReport({...response,token})
+        if(response.summary)return
+        await new Promise(resolve=>setTimeout(resolve,120))
+      }
+    }
+    run().catch(reason=>{if(active)setError(String(reason))})
+    return ()=>{active=false;invoke('cancel_query',{token})}
+  },[JSON.stringify(query)])
+  useEffect(()=>{
+    if(!report.summary)return
+    let active=true
+    setRows([])
+    invoke('query_page',{token:report.token,start:page*64,hit:null})
+      .then(data=>{if(active)setRows(data.rows)})
+      .catch(reason=>{if(active)setError(String(reason))})
+    return ()=>{active=false}
+  },[report.token,report.summary,page])
+  const {progress,summary}=report
+  const message=error?<strong role="alert">{error}</strong>:!summary?
+    <p role="status">{progress?.sorting?'正在配对和汇总':'正在扫描'} {progress?.total?Math.floor(progress.read/progress.total*100)+'%':''} · 已处理 {number(progress?.count||0)} 条</p>:
+    summary.errors.length>0?<strong>部分来源未完成 · {summary.errors.join(' / ')}</strong>:null
+  const pager=summary?.count>64&&<div className="pages">
+    <button title="上一页" disabled={!page} onClick={()=>setPage(page-1)}><IconChevronLeft/></button>
+    {page+1} / {Math.ceil(summary.count/64)}
+    <button title="下一页" disabled={(page+1)*64>=summary.count} onClick={()=>setPage(page+1)}><IconChevronRight/></button>
+  </div>
+  return {summary,rows,message,pager,page}
+}
+
+function Proof({event,files,related}){
+  const source=id=>files.find(file=>file.id===id)?.name||'#'+id
+  const {call,fields}=event
+  const start=call?.start
+  const sql=fields.sql||fields.statement||start&&call.label
+  return <div className="proof">
+    <div className="lineup">{source(event.id)} · 第 {event.line} 行 {event.time}
+      {related&&event.trace&&<button className="btn push" onClick={()=>related(event.trace)}>同请求 · {event.trace}</button>}</div>
+    {sql&&<pre className="statement">{sql.replace(/\s+(FROM|WHERE|GROUP BY|ORDER BY|JOIN|LIMIT)\s+/gi,'\n$1 ')}</pre>}
+    {(fields.params||fields.parameters)&&<p>参数 · ••••••</p>}
+    {call&&<p>显式 {duration(call.explicit)}　起止计算 {duration(call.measured)}　{call.database} {call.reason}</p>}
+    {start&&<details><summary>起始证据 · {source(start.id)} 第 {start.line} 行 {!start.inScope&&'（筛选范围外）'}</summary><pre>{start.raw}</pre></details>}
+    <details><summary>查看完整原文（可能包含参数）</summary><pre>{event.raw}</pre></details>
+  </div>
+}
+
+function Related({trace,files}){
+  const {summary,rows,message,pager}=useReport({related:trace})
+  const [selected,setSelected]=useState('')
+  const points=rows.map(event=>{
+    const end=event.stamp/1000
+    const begin=end-(event.ms||0)
+    return {event,end,begin}
+  })
+  const timed=points.filter(point=>point.event.stamp!=null)
+  const from=Math.min(...timed.map(point=>point.begin))
+  const span=Math.max(1,Math.max(...timed.map(point=>point.end))-from)
+  return <>
+    <p>临时查看所有已打开来源，已放宽列表筛选。按事件时间作为结束点绘制当前页，只有时间的记录显示为点。</p>
+    {message}
+    {summary&&<h3>{trace} · {number(summary.count)} 条关联记录</h3>}
+    {points.map(({event,end,begin})=>{
+      const key=event.id+'-'+event.line
+      const parent=event.fields.parent||event.fields.parentSpanId
+      const root=rows.find(row=>parent&&(row.fields.span||row.fields.spanId)===parent)
+      return <div key={key}>
+        <button className="trace-row" onClick={()=>setSelected(selected===key?'':key)}>
+          <span>{root?'↳ ':''}{event.service||event.level} · {event.fields.kind||event.message}</span>
+          <span className="track">{event.stamp!=null&&<i style={{left:(begin-from)/span*100+'%',width:(end-begin)/span*100+'%'}}/>}</span>
+          <span>{duration(event.ms)} {root?.ms>0&&event.ms!=null?ratio(event.ms,root.ms):parent&&!root?'父调用缺失':''}</span>
+        </button>
+        {selected===key&&<Proof event={event} files={files}/>}
+      </div>
+    })}
+    {pager}
+  </>
+}
+
+function Metrics({stats,kind}){
+  const metrics=[['完成',stats.total-stats.pending],['有效耗时',stats.valid],['未知或异常',stats.total-stats.pending-stats.valid],['待核对',stats.pending],
+    ['平均',duration(stats.average)],['最大',duration(stats.max)],['累计',duration(stats.sum)],['慢调用',stats.slow+' · '+ratio(stats.slow,stats.valid)],
+    ['P50',duration(stats.p50)],['P95',duration(stats.p95)],['P99',duration(stats.p99)],['成功配对',stats.paired]]
+  return <>
+    <div className="metrics">{metrics.map(([name,value])=><div key={name}><small>{name}</small><b>{value}</b></div>)}</div>
+    {kind==='http'&&<p>4xx {stats.client}　5xx {stats.server}　超时 {stats.timeouts}　结果未知 {stats.total-stats.known}　失败率 {stats.failed}/{stats.known} · {ratio(stats.failed,stats.known)}</p>}
+    {!stats.valid&&<p>暂无有效耗时数据</p>}
+  </>
+}
+
+function Ranking({files,scope,query,related}){
+  const [settings,set]=useState({kind:'sql',slow:false,group:'',selected:null,begin:'',end:'',keys:'',authority:''})
+  const [limits,setLimits]=useState({sql:500,http:1000})
+  const [draft,edit]=useState({begin:'',end:'',keys:'',authority:''})
+  const [selected,select]=useState('')
+  const [all,expand]=useState(false)
+  const {kind,group}=settings
+  const errors=kind==='errors'
+  const options={...settings,threshold:limits[kind]}
+  const {summary,rows,message,pager,page}=useReport({...query,ids:scope.map(file=>file.id),analysis:options})
+  function change(patch){set({...settings,...patch});select('');expand(false)}
+  const facets=[...Object.entries(query.include).map(([key,values])=>key+' ∈ '+values.join('/')),...Object.entries(query.exclude).map(([key,values])=>key+' ∉ '+values.join('/'))]
+  return <>
+    <nav className="tabs">{Object.entries(titles).map(([value,title])=><button key={value} aria-pressed={kind===value}
+      onClick={()=>change({kind:value,group:'',selected:null,slow:false})}>{title}</button>)}</nav>
+    <p className="analysis-scope">{scope.map(file=>file.name).join('、')} · {[query.find?'':query.text,query.expression,...facets,query.range?.map(value=>new Date(value/1000).toLocaleString()).join(' – ')].filter(Boolean).join(' · ')||'全部记录'} {summary&&' · '+number(summary.events)+' 条事件'}</p>
+    {!errors&&<>
+      <div className="lineup">
+        <label>分组 <select value={group} onChange={event=>change({group:event.target.value,selected:null})}>
+          <option value="">{kind==='sql'?'相同语句':'方法与路由'}</option><option value="service">服务</option>
+          {kind==='sql'&&<><option value="database">数据库</option><option value="template">语句模板</option></>}
+        </select></label>
+        <form className="lineup" key={kind} onSubmit={event=>{
+          event.preventDefault();setLimits({...limits,[kind]:Number(new FormData(event.currentTarget).get('threshold'))})
+        }}>
+          <label>慢调用 ≥ <input name="threshold" type="number" min="0" required step="any" defaultValue={limits[kind]}/> ms</label>
+          <button className="btn">应用</button>
+        </form>
+        <label><input type="checkbox" checked={settings.slow} onChange={()=>change({slow:!settings.slow})}/> 仅列慢调用</label>
+      </div>
+      <details className="pairing">
+        <summary>起止匹配与冲突处理 · {settings.begin?'自定义':'内置'}</summary>
+        <p>默认按 trace 和 span 配对 BEGIN / END。自定义标记使用原文正则，标识可用解析规则的命名捕获组。</p>
+        {[['begin','开始正则','\\bBEGIN\\b'],['end','结束正则','\\bEND\\b'],['keys','组合字段','trace,span']].map(([field,label,example])=>
+          <label key={field}>{label}<input placeholder={example} value={draft[field]} onChange={event=>edit({...draft,[field]:event.target.value})}/></label>)}
+        <div className="lineup"><select aria-label="冲突处理" value={draft.authority} onChange={event=>edit({...draft,authority:event.target.value})}>
+          <option value="">冲突时不计入</option><option value="explicit">采用显式耗时</option><option value="interval">采用起止差</option>
+        </select>
+        <button className="btn primary" onClick={()=>change({...draft,selected:null,slow:false})}>预览配对</button>
+        <button onClick={()=>{const defaults={begin:'',end:'',keys:'',authority:''};edit(defaults);change(defaults)}}>恢复内置</button></div>
+      </details>
+    </>}
+    {message}
+    {settings.selected&&<button className="btn" onClick={()=>change({selected:null})}>返回全部分组</button>}
+    {summary&&<>
+      {!errors&&<Metrics stats={summary.stats} kind={kind}/>}
+      {!errors&&summary.groups.length>0&&<details className="groups">
+        <summary>按累计耗时查看分组 · 前 {summary.groups.length} 组</summary>
+        {summary.groups.map(item=><button key={item.label} onClick={()=>change({selected:item.label})}>
+          <span>{item.label}</span><small>{item.count} 次 · 慢 {item.slow} · 累计 {duration(item.sum)} · 最大 {duration(item.max)}</small></button>)}
+      </details>}
+      <div className="lineup"><h3>{errors?'异常事件':'调用明细'} · {number(summary.count)} 条</h3>
+        {summary.count>20&&!all&&<button className="push" onClick={()=>expand(true)}>展开全部</button>}
+        {all&&pager}
+      </div>
+      {rows.slice(0,all?64:20).map((event,index)=>{
+        const key=event.id+'-'+event.line
+        const call=event.call
+        return <div className="operation" key={key}>
+          <button className="rank" aria-expanded={selected===key} onClick={()=>select(selected===key?'':key)}>
+            <small>{page*64+index+1}</small>
+            <span><b>{call.method} {call.label||event.message}</b>
+              <small>{event.service}　{event.trace}　{call.status} {call.failed&&'失败'} {call.reason}</small></span>
+            <span className={event.ms!=null&&event.ms>=summary.threshold?'WARN':''}>{errors?event.level:duration(event.ms)}</span>
+          </button>
+          {selected===key&&<Proof event={event} files={files} related={related}/>}
+        </div>
+      })}
+    </>}
+  </>
+}
+
+export default function Analysis({files,scope,query,initial,close}){
+  const dialog=useRef()
+  const [trace,related]=useState(initial)
+  useEffect(()=>{dialog.current.showModal()},[])
+  function back(){if(trace&&!initial)related('');else close()}
+  return <dialog className="analysis" ref={dialog} aria-label="调用分析" onCancel={event=>{event.preventDefault();back()}}>
+    <header>{trace&&!initial&&<button title="返回分析" onClick={back}><IconArrowLeft/></button>}
+      <h2>{trace?'同请求 · '+trace:'调用分析'}</h2><button className="icon push" title="关闭分析" onClick={close}><IconX/></button></header>
+    {!initial&&<section hidden={!!trace}><Ranking files={files} scope={scope} query={query} related={related}/></section>}
+    {trace&&<section><Related trace={trace} files={files}/></section>}
+  </dialog>
+}

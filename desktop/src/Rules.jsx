@@ -40,6 +40,8 @@ export default function Rules({files, initial, close, apply, previous}) {
         <label>格式<select {...input('format')}>
           <option value="">自动识别</option><option value="text">文本 · 多行合并</option>
           <option value="lines">文本 · 每行一条</option><option value="jsonl">JSON Lines</option>
+          <option value="array">JSON 数组</option><option value="xml">XML</option>
+          {file.rule.format==='evtx'&&<option value="evtx">Windows EVTX</option>}
         </select></label>
         <label>编码<select {...input('encoding')}>
           <option value="">自动识别 BOM</option><option value="utf8">UTF-8</option>
