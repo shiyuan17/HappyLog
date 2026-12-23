@@ -13,12 +13,12 @@ let serial=Date.now()
 export function useReport(query){
   const [report,setReport]=useState({})
   const [page,setPage]=useState(0)
-  const [rows,setRows]=useState([])
+  const [rows,setRows]=useState(null)
   const [error,setError]=useState('')
   useEffect(()=>{
     const token=++serial
     let active=true
-    setPage(0);setRows([]);setReport({});setError('')
+    setPage(0);setRows(null);setReport({});setError('')
     async function run(){
       await invoke('search',{token,query})
       while(active){
@@ -39,7 +39,7 @@ export function useReport(query){
   useEffect(()=>{
     if(!report.summary||query.cluster!=null)return
     let active=true
-    setRows([])
+    setRows(null);setError('')
     invoke('query_page',{token:report.token,start:page*64,hit:null})
       .then(data=>{if(active)setRows(data.rows)})
       .catch(reason=>{if(active)setError(String(reason))})
@@ -48,13 +48,13 @@ export function useReport(query){
   const {progress,summary}=report
   const message=error?<strong role="alert">{error}</strong>:!summary?
     <p role="status">{progress?.sorting?'正在配对和汇总':'正在扫描'} {progress?.total?Math.floor(progress.read/progress.total*100)+'%':''} · 已处理 {number(progress?.count||0)} 条</p>:
-    summary.errors.length>0?<strong>部分来源未完成 · {summary.errors.join(' / ')}</strong>:null
+    summary.errors.length>0?<strong className="danger">部分来源未完成 · {summary.errors.join(' / ')}</strong>:null
   const pager=summary?.count>64&&<div className="pages">
     <button title="上一页" disabled={!page} onClick={()=>setPage(page-1)}><IconChevronLeft/></button>
     {page+1} / {Math.ceil(summary.count/64)}
     <button title="下一页" disabled={(page+1)*64>=summary.count} onClick={()=>setPage(page+1)}><IconChevronRight/></button>
   </div>
-  return {summary,rows,message,pager,page,token:report.token}
+  return {summary,rows:rows??[],message:<>{message}{summary&&query.cluster==null&&!rows&&!error&&<p role="status">加载中…</p>}</>,pager,page,token:report.token}
 }
 
 function Proof({event,files,related}){
@@ -196,7 +196,11 @@ function Ranking({files,scope,query,related}){
 export default function Analysis({files,scope,query,initial,close}){
   const dialog=useRef()
   const [trace,related]=useState(initial)
-  useEffect(()=>{dialog.current.showModal()},[])
+  useEffect(()=>{
+    const node=dialog.current,trigger=document.activeElement
+    node.showModal()
+    return ()=>{node.close();trigger?.focus({preventScroll:true})}
+  },[])
   function back(){if(trace&&!initial)related('');else close()}
   return <dialog className="analysis" ref={dialog} aria-label="调用分析" onCancel={event=>{event.preventDefault();back()}} onClick={event=>{if(event.target===event.currentTarget)back()}}>
     <header>{trace&&!initial&&<button title="返回分析" onClick={back}><IconArrowLeft/></button>}

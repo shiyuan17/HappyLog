@@ -17,6 +17,7 @@ serde_json = {version="1",features= ["arbitrary_precision", "raw_value"] }
 quick-xml = "0.38"
 evtx = { version="0.17", default-features=false }
 tempfile = "3"
+same-file = "1"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 encoding_rs = "0.8"
@@ -28,7 +29,6 @@ tar = "0.4"
 dirs = "6"
 glob = "0.3"
 csv = "1"
-same-file = "1"
 chrono = { version="0.4", default-features=false, features= ["std"] }
 tauri = { version="2", optional=true , features = [] }
 rfd = {version="0.16", optional=true}

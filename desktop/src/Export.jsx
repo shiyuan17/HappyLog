@@ -1,6 +1,7 @@
-import React,{useEffect,useRef,useState} from 'react'
+import React,{useEffect,useState} from 'react'
 import {IconX} from '@tabler/icons-react'
 
+import {useDialog} from './Tools'
 const invoke=window.__TAURI__.core.invoke
 const size=bytes=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
 
@@ -33,7 +34,7 @@ function Privacy({refresh}){
 }
 
 export default function Export({range,close,clear,refresh}){
-  const dialog=useRef()
+  const dialog=useDialog(cancel)
   const [one,setOne]=useState(!!range.selected)
   const [partial,setPartial]=useState(false)
   const [jsonl,setJsonl]=useState(true)
@@ -47,7 +48,7 @@ export default function Export({range,close,clear,refresh}){
   const [failed,setFailed]=useState(false)
   const blocked=range.incomplete&&!one&&!partial
   useEffect(()=>{
-    dialog.current.showModal()
+
     invoke('storage').then(setStorage).catch(reason=>setMessage(String(reason)))
     return ()=>{invoke('export_progress',{cancel:true})}
   },[])
@@ -61,22 +62,27 @@ export default function Export({range,close,clear,refresh}){
     return ()=>{stale=true}
   },[one,partial,attempt])
   async function save(){
-    setSaving(true);setWritten(0);setMessage('')
+    setSaving(true);setWritten(0);setMessage('');setFailed(false)
     const timer=setInterval(()=>invoke('export_progress',{cancel:false}).then(setWritten),180)
     try{
       const count=await invoke('write_export',{version:preview.version,jsonl,original})
       if(count!=null){setMessage('导出完成 · '+count.toLocaleString()+' 条');setPreview(null)}
-    }catch(reason){setMessage(String(reason));setPreview(null);setFailed(true);setOriginal(false)}
+    }catch(reason){
+      setMessage(String(reason)+'。请另选新文件名重试。')
+      if(/重新预览|已取消导出/.test(String(reason)))setPreview(null)
+      setFailed(true)
+    }
     finally{clearInterval(timer);setSaving(false)}
   }
   function cancel(){
     if(saving)invoke('export_progress',{cancel:true})
     else close()
   }
-  return <dialog ref={dialog} aria-label="导出与存储" className="export" onCancel={event=>{event.preventDefault();cancel()}}>
+  return <dialog {...dialog} aria-label="导出与存储" className="export">
     <header><h2>导出与存储</h2><button className="icon push" aria-label="关闭" onClick={cancel}><IconX/></button></header>
     <section className="editor">
       <fieldset disabled={saving}>
+        <p>只写入新文件，不覆盖已有文件。</p>
         <label>导出范围<select value={one?'one':'all'} onChange={event=>setOne(event.target.value==='one')}>
           <option value="all">当前列表全部 {range.count.toLocaleString()} 条</option><option value="one" disabled={!range.selected}>当前选中记录 · 1 条</option>
         </select></label>
@@ -93,7 +99,7 @@ export default function Export({range,close,clear,refresh}){
           <pre>{preview.first.raw.slice(0,800)}{preview.first.raw.length>800?'…':''}</pre>
           <p>默认遮盖常见凭据和参数。未识别的自由文本和文件路径仍可能含敏感信息。</p>
           <label className="check"><input type="checkbox" checked={original} onChange={event=>setOriginal(event.target.checked)}/>本次导出包含未脱敏原值</label>
-          {original&&<strong>文件将包含原始内容，可能暴露凭据和参数。上方预览仍已脱敏。</strong>}
+          {original&&<strong className="danger">文件将包含原始内容，可能暴露凭据和参数。上方预览仍已脱敏。</strong>}
         </>}
       </fieldset>
       {message&&<p role={failed?'alert':'status'}>{message}</p>}
@@ -103,11 +109,11 @@ export default function Export({range,close,clear,refresh}){
         <p>位置索引 {size(storage.indexes)} · 结构化副本 {size(storage.documents)} · 查询库 {size(storage.queries)}</p>
         {storage.estimated>0&&<p>按来源体积的四分之一粗估，全量字段查询需 {size(storage.estimated)} 临时空间。短行密集或排序时可能更多。</p>}
         <p>移除来源可释放它的索引和结构化副本。实时缓存可在侧栏单独清除。录制文件会保留。</p>
-        <button className="btn" disabled={saving} onClick={()=>{clear();close()}}>清除查询结果及条件</button>
+        <button className="btn" disabled={saving} onClick={clear}>清除查询结果及条件</button>
       </section>}
     </section>
     <footer><button onClick={cancel}>{saving?'取消导出':'关闭'}</button>
-      {failed?<button className="btn primary push" onClick={()=>retry(value=>value+1)}>重新预览并另存为</button>:
+      {failed&&!preview?<button className="btn primary push" onClick={()=>retry(value=>value+1)}>重新预览并另存为</button>:
         <button className="btn primary push" onClick={save} disabled={!preview||saving||blocked}>{original?'导出原值':'脱敏导出'}{preview&&' '+preview.total.toLocaleString()+' 条'}</button>}</footer>
   </dialog>
 }

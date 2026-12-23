@@ -3,27 +3,43 @@ import {createRoot} from 'react-dom/client'
 import logo from './happylog.svg'
 import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
  IconClipboard,IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
- IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconShieldCheck,IconPlus,IconFiles} from '@tabler/icons-react'
+ IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconShieldCheck,IconPlus,IconFiles,IconSquare,IconCopy,IconMinus,IconKeyboard} from '@tabler/icons-react'
 import Clusters from './Clusters'
 import Rules from './Rules'
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
 import {initial,SearchBar,LevelFilter,useSearch,day} from './Search'
-import {Row,Detail,keyOf} from './Events'
+import {Row,Detail,keyOf,useDetailSize} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
 import './search.css'
 import './workspace.css'
 
 const invoke=window.__TAURI__.core.invoke
-const platform=navigator.platform.startsWith('Mac')?'mac':navigator.platform.startsWith('Win')?'windows':''
+const platform=(()=>{
+  const value=Object.hasOwn(navigator,'platform')?navigator.platform:navigator.userAgentData?.platform||navigator.platform||''
+  return /^mac/i.test(value)?'mac':/^win/i.test(value)?'windows':''
+})()
+const appWindow=window.__TAURI__.window?.getCurrentWindow?.()
 function WindowControls(){
-  const current=window.__TAURI__.window.getCurrentWindow()
+  const [maximized,setMaximized]=useState(false)
+  useEffect(()=>{
+    async function sync(){
+      try{setMaximized(await appWindow.isMaximized?.())}catch{}
+    }
+    sync()
+    const subscription=appWindow.onResized?.(sync)
+    return ()=>{subscription?.then(unlisten=>unlisten()).catch(()=>{})}
+  },[])
+  async function toggle(){
+    await appWindow.toggleMaximize()
+    setMaximized(await appWindow.isMaximized?.()??!maximized)
+  }
   return <div className="window-controls">
-    <button aria-label="最小化" onClick={()=>current.minimize()}>─</button>
-    <button aria-label="最大化或还原" onClick={()=>current.toggleMaximize()}>□</button>
-    <button aria-label="关闭窗口" onClick={()=>current.close()}><IconX/></button>
+    <button aria-label="最小化" title="最小化" onClick={()=>appWindow.minimize()}><IconMinus/></button>
+    <button aria-label="最大化或还原" title={maximized?'还原':'最大化'} onClick={toggle}>{maximized?<IconCopy/>:<IconSquare/>}</button>
+    <button aria-label="关闭窗口" title="关闭窗口" onClick={()=>appWindow.close()}><IconX/></button>
   </div>
 }
 const PAGE=64
@@ -40,7 +56,30 @@ function normalizeLayout(value){
   const hidden=Array.isArray(value?.hidden)?value.hidden.filter(key=>typeof key==='string'):[]
   return {order:order.length?order:[...defaults],widths,hidden}
 }
+function customLayout({order,widths,hidden}){
+  return hidden.length>0||Object.values(widths).some(Boolean)||
+    order.length!==defaults.length||order.some((key,index)=>key!==defaults[index])
+}
+function ruleSignature({fields={},...options}={}){
+  const entries=values=>Object.entries(values).filter(([,value])=>value).sort()
+  return JSON.stringify([entries(options),entries(fields)])
+}
 function Brand(){return <div className="brand"><img src={logo} width="31" height="31" alt=""/>HappyLog</div>}
+function Toast({toast,close,undo}){
+  if(!toast)return null
+  return <div className="toast" role={toast.error?'alert':'status'}>
+    <span>{toast.message}</span>
+    {toast.bookmark&&<button onClick={()=>{undo(toast.bookmark);close()}}>撤销</button>}
+    <button className="icon" title="关闭提示" aria-label="关闭提示" onClick={close}><IconX/></button>
+  </div>
+}
+function fingerprint(files,{layout,marks,saved,compact,collapsed,mode,sidebarWidth}){
+  return JSON.stringify([files.map(file=>[file.id,file.path,file.rule,!!file.live]),layout,marks,saved,compact,collapsed,mode,sidebarWidth])
+}
+function ConfirmPanel({request,close}){
+  if(!request)return null
+  return <Panel title="请确认" close={close}><p>{request.message}</p><div className="lineup"><button className="push" onClick={close}>取消</button><button className="btn primary" onClick={()=>{close();request.onConfirm()}}>继续</button></div></Panel>
+}
 class AppBoundary extends React.Component{
   state={failed:false}
   static getDerivedStateFromError(){return {failed:true}}
@@ -71,8 +110,31 @@ function App(){
   const [mode,setMode]=useState(0)
   const [start,setStart]=useState(0)
   const [selected,select]=useState('')
+  const [detailsOpen,setDetailsOpen]=useState(false)
   const selectedSnapshot=useRef(null)
-  const [warning,warn]=useState('')
+  const [notifications,setNotifications]=useState([])
+  const toast=notifications[0]
+  function notify(message,options={}){
+    setNotifications(queue=>queue.at(-1)?.message===message&&!options.bookmark?queue:[...queue,{message,...options}])
+  }
+  function dismiss(){setNotifications(queue=>queue.slice(1))}
+  function warn(message){notify(message,{error:true})}
+  const [workspaceName,setWorkspaceName]=useState('未命名工作区')
+  const [baseline,setBaseline]=useState('')
+  const [choosing,setChoosing]=useState(false)
+  const [imports,setImports]=useState(0)
+  const size=useDetailSize(collapsed?0:sidebarWidth)
+  const snapshot={layout,marks,saved,compact,collapsed,mode,sidebarWidth}
+  const signatureView=fingerprint(files,snapshot)
+  const initialRules=useRef(new Map())
+  const dirty=baseline?baseline!==signatureView:
+    Object.keys(marks).length>0||saved.length>0||customLayout(layout)||
+    files.some(file=>initialRules.current.has(file.id)&&initialRules.current.get(file.id)!==ruleSignature(file.rule))
+  const dirtyRef=useRef(false)
+  dirtyRef.current=dirty
+  const [confirm,setConfirm]=useState(null)
+  const [dragging,setDragging]=useState(false)
+  const [sourceFilter,setSourceFilter]=useState('')
   const [rules,setRules]=useState(null)
   const [analysis,setAnalysis]=useState(null)
   const [range,setRange]=useState(null)
@@ -89,12 +151,32 @@ function App(){
   const unseen=streams.reduce((total,item)=>total+item.live.unseen,0)
   const paused=streams.some(item=>item.live.paused)
   const [jumping,setJumping]=useState(0)
+  useEffect(()=>{
+    if(!toast)return
+    const timer=setTimeout(dismiss,toast.bookmark?8000:toast.error?6500:3500)
+    return ()=>clearTimeout(timer)
+  },[toast])
+  useEffect(()=>{
+    const drag=window.__TAURI__.event?.listen('happylog://drag',({payload})=>{
+      const state=payload?.state??payload
+      setDragging(state==='enter'||state==='over')
+      if(state==='drop')setImports(count=>count+1)
+      if(state==='done')setImports(count=>Math.max(0,count-1))
+    })
+    const closing=appWindow?.onCloseRequested?.(event=>{
+      if(!dirtyRef.current)return
+      event.preventDefault()
+      setConfirm({message:'工作区有未保存的变更。放弃变更并关闭窗口？',onConfirm:()=>appWindow.destroy()})
+    })
+    for(const subscription of [drag,closing])subscription?.catch(reason=>warn(String(reason)))
+    return ()=>{for(const subscription of [drag,closing])subscription?.then(unlisten=>unlisten()).catch(()=>{})}
+  },[])
   const search=useSearch(subset,revision,()=>{
     pageFocus.current=null;setStart(0);setJumping(1);list.current?.scrollTo(0,0)
   },warn,!!range)
   const {result,applied,unavailable}=search
   const columns=result?.columns??{service:true,trace:true,duration:true}
-  const fields=layout.order.filter(key=>!layout.hidden.includes(key)&&columns[key]!==false).map(key=>[key,Object.hasOwn(labels,key)?labels[key]:key])
+  const fields=layout.order.filter(key=>!(size.narrow&&['trace','service'].includes(key))&&!layout.hidden.includes(key)&&columns[key]!==false).map(key=>[key,Object.hasOwn(labels,key)?labels[key]:key])
   const grid=fields.map(([key])=>layout.widths[key]?Math.min(900,Math.max(60,Number(layout.widths[key])))+'px':defaults.includes(key)?'var(--col-'+key+')':'136px').join(' ')
   function addColumn(key){
     setLayout({...layout,order:layout.order.includes(key)?layout.order:[...layout.order,key],hidden:layout.hidden.filter(name=>name!==key)})
@@ -121,13 +203,15 @@ function App(){
     setSidebarWidth(width)
     localStorage.sidebarWidth=String(width)
   }
-  function pick(row){
+  function pick(row,openDetails=true){
     selectedSnapshot.current=row
     select(keyOf(row))
+    setDetailsOpen(openDetails)
   }
   function clearPick(){
     selectedSnapshot.current=null
     select('')
+    setDetailsOpen(false)
   }
   function beginSidebarResize(event){
     if(event.button!==0)return
@@ -150,13 +234,23 @@ function App(){
   function prepareExport(){
     setRange({ids:subset.map(item=>item.id),token:result?.token,selected:current?[current.id,current.line]:null,incomplete:scanning||failed,filtered:search.filtered,count,hits:applied.locate?result?.hits:null,conditions:search.chips.map(([label])=>label)})
   }
+  function updateMarks(updated){
+    setMarks(updated)
+    if(applied.pins)search.submit({...applied,pins:Object.keys(updated).map(key=>key.split('-').map(Number))})
+  }
+  function undoBookmark({key,note}){
+    if(Object.hasOwn(marks,key))return
+    updateMarks({...marks,[key]:note})
+  }
   function toggleMark(){
     if(!current)return
     const updated={...marks}
-    if(Object.hasOwn(updated,selected))delete updated[selected]
-    else updated[selected]=''
-    setMarks(updated)
-    if(applied.pins)search.submit({...applied,pins:Object.keys(updated).map(key=>key.split('-').map(Number))})
+    if(Object.hasOwn(updated,selected)){
+      const note=updated[selected]
+      delete updated[selected]
+      if(note)notify('已移除带备注书签',{bookmark:{key:selected,note}})
+    }else updated[selected]=''
+    updateMarks(updated)
   }
   function bookmarks(){
     const options={...initial,pins:Object.keys(marks).map(key=>key.split('-').map(Number))}
@@ -164,14 +258,19 @@ function App(){
     else search.submit(options)
     setDrawer(false)
   }
-  async function workspace(action){
-    if(action==='open'&&files.length&&!window.confirm('打开工作区会替换当前来源及未保存的排障记录。继续打开？'))return
+  async function workspace(action,confirmed=false){
+    if(action==='open'&&files.length&&!confirmed){setConfirm({message:'打开工作区会替换当前来源及未保存的排障记录。继续打开？',onConfirm:()=>workspace(action,true)});return}
     try{
-      const view={source,layout,marks,saved,query:applied,start,selected,scroll:list.current?.scrollTop,mode,compact,collapsed}
+      const view={...snapshot,source,query:applied,start,selected,detailsOpen,scroll:list.current?.scrollTop}
       const response=await invoke('workspace',{action,view:action==='open'?null:view})
       if(!response)return
       setTool('');setDrawer(false)
-      if(action!=='open'){setTool('saved');return}
+      if(action!=='open'){
+        setWorkspaceName(response.name||'当前工作区')
+        setBaseline(signatureView);notify('工作区已保存');return
+      }
+      setWorkspaceName(response.name||'当前工作区')
+      setSourceFilter('');setNotifications([])
       const {view:state,status}=response
       const ids=status.files.map(item=>item.id)
       lastId.current=Math.max(...ids)
@@ -179,10 +278,15 @@ function App(){
       setJumping(0)
       setRows([]);clearPick();setStart(0);setFocus(null);setFiles(status.files)
       setSource(ids.includes(state.source)?state.source:null)
-      setLayout(normalizeLayout(state.layout))
-      setCompact(!!state.compact);setCollapsed(!!state.collapsed);setMode(state.mode??0)
-      setMarks(Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))))
-      setSaved((state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})));previous.current={}
+      const loaded={
+        layout:normalizeLayout(state.layout),compact:!!state.compact,collapsed:!!state.collapsed,mode:state.mode??0,
+        marks:Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))),
+        saved:(state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})),
+        sidebarWidth:clampSidebar(Number(state.sidebarWidth)||sidebarWidth)
+      }
+      setLayout(loaded.layout);setCompact(loaded.compact);setCollapsed(loaded.collapsed);setMode(loaded.mode)
+      setMarks(loaded.marks);setSaved(loaded.saved);updateSidebarWidth(loaded.sidebarWidth)
+      setBaseline(fingerprint(status.files,loaded));previous.current={};initialRules.current.clear()
       search.restore({...initial,...state.query})
       restored.current=status.warnings.length?null:state
       setRevision(value=>value+1)
@@ -235,7 +339,11 @@ function App(){
     else if(start>=count&&start>0)setStart(0)
   },[count,follow])
   useLayoutEffect(()=>{if(follow&&list.current)list.current.scrollTop=list.current.scrollHeight},[rows,follow])
-  async function stream(id,action,channel){
+  async function stream(id,action,channel,confirmed=false){
+    if(action==='clear'&&!confirmed){
+      setConfirm({message:'清空此来源的实时缓存？已保存的录制文件会保留。',onConfirm:()=>stream(id,action,channel,true)})
+      return
+    }
     try{
       await invoke('stream',{id,action,channel})
       if(['history','new','clear'].includes(action)){focusSource(id);setRevision(value=>value+1)}
@@ -268,13 +376,17 @@ function App(){
       if(restore){
         restored.current=null
         const restoredRow=next.find(row=>keyOf(row)===restore.selected)
-        if(restoredRow)pick(restoredRow)
+        if(restoredRow)pick(restoredRow,restore.detailsOpen!==false)
         else clearPick()
         requestAnimationFrame(()=>{if(list.current)list.current.scrollTop=restore.scroll??0})
       }
-      if(pageFocus.current!=null&&next.length){
-        const target=next.at(pageFocus.current)
-        if(target)pick(target)
+      if(pageFocus.current?.start===start){
+        const {index,openDetails}=pageFocus.current
+        const target=next.at(Math.min(index,next.length-1))
+        if(target){
+          pageFocus.current.key=keyOf(target)
+          pick(target,openDetails)
+        }
         else pageFocus.current=null
       }
       if(result&&data.focus!=null){
@@ -286,7 +398,7 @@ function App(){
   useLayoutEffect(()=>{
     const row=selected&&list.current?.querySelector('[data-key="'+selected+'"]')
     if(row){
-      if(pageFocus.current!=null){row.focus();pageFocus.current=null}
+      if(pageFocus.current?.key===selected){row.focus();pageFocus.current=null}
       row.scrollIntoView({block:'nearest'})
     }
   },[selected,mode,compact,collapsed,result,jumping,rows])
@@ -295,14 +407,23 @@ function App(){
     clearPick()
   }
   async function open(command){
+    if(command==='choose_folder')setChoosing(true)
     try{await invoke(command);await refresh()}catch(e){warn(String(e))}
+    finally{if(command==='choose_folder')setChoosing(false)}
   }
   async function change(f,action,rule){
     await invoke('change',{id:f.id,action,rule})
+    if(action!=='cancel')setNotifications(queue=>queue.filter(item=>!item.bookmark?.key.startsWith(f.id+'-')))
     if(action!=='cancel')setMarks(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!key.startsWith(f.id+'-'))))
     if(action!=='cancel'){
-      if(rule)previous.current[f.id]=f.rule
-      if(action==='remove')delete previous.current[f.id]
+      if(rule){
+        if(!initialRules.current.has(f.id))initialRules.current.set(f.id,ruleSignature(f.rule))
+        previous.current[f.id]=f.rule
+      }
+      if(action==='remove'){
+        delete previous.current[f.id]
+        initialRules.current.delete(f.id)
+      }
       if(action==='remove'&&source&&source!==f.id)return refresh()
       focusSource(action==='remove'&&source===f.id?null:source)
       setRows([])
@@ -310,43 +431,63 @@ function App(){
     }
     await refresh()
   }
-  function page(pos,focus=null){if(streams.length)hold();pageFocus.current=focus;clearPick();setJumping(0);setStart(pos);list.current.scrollTop=0}
+  function page(pos,index=null,openDetails=detailsOpen){
+    if(pos<0||pos>=count||pos===start||unavailable)return
+    if(streams.length)hold()
+    pageFocus.current=index==null?null:{start:pos,index,openDetails}
+    if(index==null&&!detailsOpen)clearPick()
+    setJumping(0);setStart(pos)
+    list.current.scrollTop=0
+  }
   function focusReading(){
     if(focus){setMode(focus.mode);setCollapsed(focus.collapsed);setFocus(null)}
     else{setFocus({mode,collapsed});setMode(1);setCollapsed(true)}
   }
   async function locate(target){
-    try{
-      if(!count||unavailable||search.progress)return
-      let index=target.position
-      if(target.kind!=='position'){
-        const token=result?.token||await search.submit(applied,false)
-        if(!token)return
-        const position=current?start+rows.indexOf(current):target.kind==='previous'?start: start-1
-        index=await invoke('locate',{token,target:{position,...target}})
-      }
-      if(index<0||index>=count)throw Error('不在当前结果范围内')
-      const offset=index%PAGE
-      if(index-offset===start&&rows[offset]){
-        if(follow)hold()
-        pick(rows[offset]);list.current.children[offset]?.focus()
-      }else page(index-offset,offset)
-    }catch(error){warn(String(error))}
+    if(unavailable||search.progress)throw Error('请等待当前查询完成')
+    if(!count)throw Error('当前结果中未找到目标')
+    let index=target.position
+    if(target.kind!=='position'){
+      const token=result?.token||await search.submit(applied,false)
+      if(!token)throw Error('未能生成定位索引，请重试')
+      const position=current?start+rows.indexOf(current):target.kind==='previous'?start:start-1
+      index=await invoke('locate',{token,target:{position,...target}})
+    }
+    if(!Number.isInteger(index)||index<0||index>=count)throw Error('不在当前结果范围内')
+    const offset=index%PAGE
+    if(index-offset===start&&rows[offset]){
+      if(follow)hold()
+      pick(rows[offset])
+      requestAnimationFrame(()=>list.current?.children[offset]?.focus())
+    }else page(index-offset,offset,true)
+  }
+  async function findError(kind){
+    try{await locate({kind})}
+    catch(reason){
+      if(/未找到目标|没有 ERROR|不在当前结果范围内/.test(String(reason)))notify('当前结果中没有 ERROR 或 FATAL 记录')
+      else warn(String(reason))
+    }
   }
   function jump(delta){setJumping(value=>value+1);search.setHit((search.hit+delta+result.hits)%result.hits)}
   useEffect(()=>{
     function key(e){
-      if(rules||channels||analysis!==null||range||tool||document.querySelector('dialog[open]'))return
+      if(e.isComposing||rules||channels||analysis!==null||range||tool||document.querySelector('dialog[open]'))return
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('.search input')?.focus()}
       if(files.length&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'){e.preventDefault();setTool('jump')}
-      if(e.key.toLowerCase()==='b'&&!e.metaKey&&!e.ctrlKey&&!e.target.closest('textarea,input,select,[contenteditable]'))toggleMark()
-      if(files.length&&e.key==='F8'){e.preventDefault();locate({kind:e.shiftKey?'previous':'next'})}
+      const editing=e.target.closest?.('textarea,input,select,[contenteditable]')
+      if(e.key.toLowerCase()==='b'&&!e.metaKey&&!e.ctrlKey&&!editing)toggleMark()
+      if(files.length&&e.key==='F8'){e.preventDefault();findError(e.shiftKey?'previous':'next')}
       if(e.key==='Escape'){
         if(drawer)setDrawer(false)
         else if(selected)close()
         else if(focus)focusReading()
       }
-      if((e.metaKey||e.ctrlKey)&&e.key==='o'){e.preventDefault();open('choose')}
+      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='o'){e.preventDefault();open('choose')}
+      if(files.length&&!editing&&!e.target.closest?.('.details,.sources,.filter-menu,.advanced,.quick-options')&&(e.key==='PageUp'||e.key==='PageDown')){
+        e.preventDefault()
+        page(start+(e.key==='PageUp'?-PAGE:PAGE),Math.max(0,rows.indexOf(current)))
+      }
+      if(e.key==='?'&&!editing){e.preventDefault();setTool('shortcuts')}
     }
     document.addEventListener('keydown',key)
     return ()=>document.removeEventListener('keydown',key)
@@ -362,16 +503,26 @@ function App(){
     }
     if(follow)hold()
     list.current.children[index+step].focus()
-    pick(rows[index+step])
+    pick(rows[index+step],detailsOpen)
+  }
+  function favorite(name,query){
+    const updated=saved.some(item=>item.name===name)
+    setSaved([{name,query},...saved.filter(item=>item.name!==name)])
+    notify(updated?'已更新收藏':'已收藏当前查询')
+  }
+  function saveHistory(query){
+    let index=1
+    while(saved.some(item=>item.name==='历史查询 '+index))index++
+    favorite('历史查询 '+index,query)
   }
   const toggle=<button className="icon" title={light?'切换深色':'切换浅色'} onClick={()=>{
     localStorage.theme=light?'dark':'light';setLight(!light)
   }}>{light?<IconMoon/>:<IconSun/>}</button>
   const showPaste=()=>{setDrawer(false);setTool('paste')}
-  const choose=<button className="btn primary" onClick={()=>open('choose')}><IconFolderOpen/>打开文件</button>
-  const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setTool('');setDrawer(false);setChannels(true)}}>事件订阅</button>
-  return <div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(current?' reading':'')}>
-    {platform==='windows'&&window.__TAURI__.window&&<WindowControls/>}
+  const choose=<button className="btn primary" title="打开文件 (Ctrl/⌘ + O)" onClick={()=>open('choose')}><IconFolderOpen/>打开文件</button>
+  const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setDrawer(false);setChannels(true)}}>事件订阅</button>
+  return <div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
+    {platform==='windows'&&appWindow&&<WindowControls/>}
     {!files.length?<div className="welcome">
       <header data-tauri-drag-region=""><Brand/><div className="push">{toggle}</div></header>
       <section>
@@ -389,6 +540,7 @@ function App(){
           <button className="icon" title="管理工作区" aria-label="更多操作" aria-haspopup="dialog" onClick={()=>setTool('workspace')}><IconDots/></button>
         </header>
         <div className="side-brand" data-tauri-drag-region=""><Brand/></div>
+        <div className="workspace-name" title={workspaceName}>{dirty&&<span aria-label="有未保存变更" title="有未保存变更">● </span>}{workspaceName}</div>
         <div className="sidebar-resizer" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={SIDEBAR_MIN} aria-valuemax={SIDEBAR_MAX} aria-valuenow={sidebarWidth} tabIndex="0"
           onPointerDown={beginSidebarResize} onPointerMove={moveSidebarResize} onPointerUp={endSidebarResize} onPointerCancel={endSidebarResize}
           onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();updateSidebarWidth(sidebarWidth+(event.key==='ArrowRight'?10:-10))}}}/>
@@ -400,14 +552,15 @@ function App(){
         <button onClick={()=>setTool('queries')}><IconHistory/>已存查询与历史</button>
         </div>
         <div className="caption">日志来源　{files.length}<button className="icon push" title="粘贴日志" aria-label="粘贴日志" onClick={showPaste}><IconClipboard/></button><button className="icon" title="添加文件夹" onClick={()=>open('choose_folder')}><IconFolderOpen/></button><button className="icon" title="添加来源" onClick={()=>open('choose')}><IconPlus/></button></div>
-        <div className="sources">{files.map(f=>{
+        {files.length>=5&&<input className="source-filter" aria-label="筛选日志来源" placeholder="筛选来源名称…" value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}/>}
+        <div className="sources">{files.filter(f=>files.length<5||!sourceFilter||f.name.toLowerCase().includes(sourceFilter.toLowerCase())||f.path?.toLowerCase().includes(sourceFilter.toLowerCase())).map(f=>{
           const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
           const busy=!f.done&&!f.cancelled&&!f.issue
           const act=action=>change(f,action).catch(e=>warn(String(e)))
           return <div className={'source '+(source===f.id?'selected':'')} key={f.id} onClick={event=>{
             if(!event.target.closest('button,input,select,a'))focusSource(f.id)
           }}>
-            <button className="select" title={f.path} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
+            <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
               <Icon/><span>{f.name}</span></button>
             <button className="icon source-more" aria-label="来源操作" aria-expanded={sourceActions===f.id}
               onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
@@ -421,14 +574,14 @@ function App(){
               <button className="icon remove-source" title="移除来源" aria-label="移除来源，不删除文件" onClick={()=>act('remove')}><IconX/></button>
             </div>
             {f.live&&<LiveControls file={f} run={stream}/>}
-            {files.some(g=>g.id!==f.id&&g.name===f.name)&&<small className="path">{f.path}</small>}
+            {f.cancelled&&<small>已取消</small>}
             {f.issue&&<strong>{f.issue}</strong>}
             {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
           </div>
         })}
         </div>
       </aside>
-      <main style={{'--columns':grid}}>
+      <main style={{'--detail-size':size.value+'px','--columns':grid}}>
         <header data-tauri-drag-region="">
           {collapsed&&<button className="icon wide" title="切换侧栏" onClick={()=>setCollapsed(false)}><IconLayoutSidebar/></button>}
           <button className="icon narrow" title="管理来源" aria-expanded={drawer} onClick={()=>setDrawer(true)}><IconLayoutSidebar/></button>
@@ -443,7 +596,7 @@ function App(){
           {choose}
         </header>
         <SearchBar key={revision} search={search} jump={jump}/>
-        {streams.length>0&&<div className="live-bar">
+        {streams.length>0&&<div className="live-bar" title="暂停显示仍在后台接收；停止读取会中断接收，可能遗漏日志。">
           <span>{receiving.length?'正在接收'+(stopped.length?' · '+stopped.length+' 个已停止':''):stopped.length?'已停止读取':'输入已结束'}
             {paused?' · 显示已暂停':receiving.length>0&&(follow?' · 自动跟随':' · 固定位置')}</span>
           <small>新增 {fmt(unseen+search.behind)}{pending&&!search.behind&&' · '+(pending.partial?'缓存内':'')+'命中 '+fmt(pending.count)} · 已淘汰 {fmt(streams.reduce((total,item)=>total+item.live.evicted,0))}</small>
@@ -457,9 +610,9 @@ function App(){
           <small className="total">{scanning?'已索引':'共'} {fmt(count)} 条记录</small>
           <button className="push order" title="按来源查看" onClick={()=>search.sort('',false)}>{chronological?(applied.desc?'时间倒序':'时间顺序'):result&&applied.sort?'全局排序':'来源顺序'}</button>
           <div className="navigation">
-            <button className="icon" title="上一个错误 (Shift+F8)" onClick={()=>locate({kind:'previous'})}><IconArrowUp/></button>
-            <button className="icon" title="下一个错误 (F8)" onClick={()=>locate({kind:'next'})}><IconArrowDown/></button>
-            <button className="icon" title="跳转定位" onClick={()=>setTool('jump')}><IconFocus2/></button>
+            <button className="icon" title="上一个错误 (Shift+F8)" onClick={()=>findError('previous')}><IconArrowUp/></button>
+            <button className="icon" title="下一个错误 (F8)" onClick={()=>findError('next')}><IconArrowDown/></button>
+            <button className="icon" title="跳转定位 (Ctrl/⌘ + G)" onClick={()=>setTool('jump')}><IconFocus2/></button>
             <button className="icon" title="表格列" onClick={()=>setTool('columns')}><IconColumns/></button>
           </div>
           <button className="icon small-tools" title="定位与列设置" onClick={()=>setTool('navigation')}><IconFocus2/></button>
@@ -472,19 +625,19 @@ function App(){
               {field==='time'?'本地时间':label}{result&&applied.sort===field?(applied.desc?' ↓':' ↑'):result&&applied.second===field?(applied.second_desc?' ②↓':' ②↑'):''}
             </button>)}
         </div>}
-        <div className="list" ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
-          {!unavailable&&rows.map((r,i)=><Row r={r} fields={fields} bookmarked={Object.hasOwn(marks,keyOf(r))} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} tabIndex={(current?current===r:i===0)?0:-1}
-            onClick={()=>{if(follow)hold();selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>move(e,i)}/>)}
+        <div className="list" role="grid" aria-label="日志记录" ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
+          {!unavailable&&rows.map((r,i)=><Row r={r} fields={fields} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} tabIndex={(current?current===r:i===0)?0:-1}
+            onClick={()=>{if(follow)hold();detailsOpen&&selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r)}else move(e,i)}}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
             !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button></>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
         </div>
-        {current&&file&&<Detail key={selected} r={current} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}>
+        {detailsOpen&&current&&file&&<Detail size={size} expand={setAnalysis} key={selected} r={current} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}>
           <div className="mark-line"><button title="切换书签 (B)" onClick={toggleMark}>{Object.hasOwn(marks,selected)?<><IconBookmarkFilled/>移除书签</>:<><IconBookmark/>添加书签</>}</button>
           {Object.hasOwn(marks,selected)&&<input aria-label="书签备注" placeholder="添加备注…" value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/>}</div>
         </Detail>}
         <footer><i className={failed||unavailable?'warn':''}/>{unavailable?'待查询':scanning?'正在索引':failed?'部分读取':'已就绪'}
           <button title="导出与存储" disabled={!!search.progress||unavailable} onClick={prepareExport}>导出与存储</button>
-          <small className="push">{count?fmt(start+1)+'–'+fmt(Math.min(count,start+PAGE)):'0'} / {fmt(count)}</small>
+          <button className="push page-range" title="跳转到记录 (Ctrl/⌘ + G) · PageUp / PageDown 翻页" aria-live="polite" onClick={()=>setTool('jump')}>{count?fmt(start+1)+'–'+fmt(Math.min(count,start+PAGE)):'0'} / {fmt(count)}</button>
           <button className="icon" title="上一页" disabled={!start} onClick={()=>page(start-PAGE)}><IconChevronLeft/></button>
           <button className="icon" title="下一页" disabled={start+PAGE>=count} onClick={()=>page(start+PAGE)}><IconChevronRight/></button>
         </footer>
@@ -508,33 +661,55 @@ function App(){
         <button onClick={()=>workspace('open')}>打开工作区</button>
         <button onClick={()=>workspace('save')}>保存工作区</button>
         <button onClick={()=>workspace('as')}>工作区另存为</button>
+        <button title="快捷键说明 (?)" onClick={()=>setTool('shortcuts')}><IconKeyboard/>快捷键说明</button>
         {subscribe}
       </div>
       <small>工作区保存静态来源路径、解析规则、阅读位置、布局、查询及书签。查询和备注可能包含敏感信息。临时来源、实时数据和录制文件不写入工作区。</small>
     </Panel>}
-    {tool==='saved'&&<Panel title="工作区已保存" close={()=>setTool('')}><button className="btn" onClick={()=>setTool('')}>完成</button></Panel>}
+
     {tool==='queries'&&<Panel title="已存查询与历史" close={()=>setTool('')}>
-      <form onSubmit={event=>{event.preventDefault();const name=event.target.elements.title.value.trim();if(name)setSaved([{name,query:applied},...saved.filter(item=>item.name!==name)])}}>
+      <Toast toast={toast} close={dismiss} undo={undoBookmark}/>
+      <form onSubmit={event=>{
+        event.preventDefault()
+        const name=event.currentTarget.elements.title.value.trim()
+        if(name){favorite(name,applied);event.currentTarget.reset()}
+      }}>
         <input name="title" aria-label="查询名称" placeholder="给当前查询命名" required/><button className="btn primary">收藏当前查询</button>
       </form>
+      {!saved.length&&<p className="empty">暂无收藏，给常用查询起个名字吧</p>}
       {saved.map(item=><div key={item.name} className="lineup"><button onClick={()=>{setTool('');search.submit(item.query)}}>{item.name}</button>
         <button className="push" onClick={()=>setSaved(saved.filter(other=>other!==item))}>删除</button></div>)}
-      <h3>本次会话</h3>
-      {search.history.map((query,index)=><button key={index} className="history-row" onClick={()=>{setTool('');search.submit(query)}}>
-        {[query.text,query.expression,query.locate?.text,...Object.values(query.include).flat(),query.range?.map(day).join(' – '),query.sort,query.pins&&'书签'].filter(Boolean).join(' · ')||'全部日志'}
-      </button>)}</Panel>}
-    {tool==='jump'&&<Jump files={subset} locate={locate} close={()=>setTool('')}/>}
+      <h3 className="lineup">本次会话 {search.history.length>0&&<button className="push" onClick={search.clearHistory}>清空历史</button>}</h3>
+      {!search.history.length&&<p className="empty">暂无查询历史</p>}
+      {search.history.map((query,index)=>{
+        const describe=term=>[term.text,term.field&&'字段='+term.field,term.regex&&'正则',term.sensitive&&'区分大小写'].filter(Boolean).join(' · ')
+        const label=[describe(query),query.expression,query.locate&&describe(query.locate),...query.within.map(describe),
+          ...Object.entries(query.include).map(([key,values])=>key+'='+values.join('/')),
+          ...Object.entries(query.exclude).map(([key,values])=>'排除 '+key+'='+values.join('/')),
+          query.range?.map(day).join(' – '),query.sort,query.pins&&'书签'].filter(Boolean).join(' · ')||'全部日志'
+        return <div key={index} className="history-row">
+          <button title={label} onClick={()=>{setTool('');search.submit(query)}}>{label}</button>
+          <button className="push" onClick={()=>saveHistory(query)}>收藏</button>
+        </div>
+      })}</Panel>}
+    {tool==='jump'&&<Jump count={count} files={subset} locate={locate} close={()=>setTool('')}/>}
     {tool==='navigation'&&<Panel title="定位与列设置" close={()=>setTool('')}>
       <div className="lineup"><button className="btn" onClick={()=>setTool('jump')}>跳转定位</button>
         <button className="btn" onClick={()=>setTool('columns')}>表格列</button></div>
       <div className="lineup">{[['previous','上一个错误'],['next','下一个错误']].map(([kind,label])=>
-        <button className="btn" key={kind} onClick={()=>{setTool('');locate({kind})}}>{label}</button>)}</div>
+        <button className="btn" key={kind} onClick={()=>{setTool('');findError(kind)}}>{label}</button>)}</div>
+    </Panel>}
+    {tool==='shortcuts'&&<Panel title="快捷键说明" close={()=>setTool('')}>
+      <div className="shortcuts"><p><kbd>Ctrl/⌘ K</kbd> 聚焦搜索</p><p><kbd>Ctrl/⌘ F</kbd> 结果内查找</p><p><kbd>Ctrl/⌘ O</kbd> 打开日志</p><p><kbd>Ctrl/⌘ G</kbd> 跳转定位</p><p><kbd>↑ ↓</kbd> 浏览记录 · <kbd>Enter</kbd> 打开详情</p><p><kbd>PageUp / PageDown</kbd> 翻页</p><p><kbd>B</kbd> 添加或移除书签 · <kbd>F8 / Shift+F8</kbd> 定位错误</p></div>
     </Panel>}
     {tool==='columns'&&<ColumnPanel layout={layout} setLayout={setLayout} close={()=>setTool('')}/>}
     {tool==='live'&&<Panel title="实时跟随" close={()=>setTool('')}>{subset.filter(canFollow).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
-    {warning&&<div className="warning" role="alert"><pre>{warning}</pre><button className="icon" title="关闭提示" onClick={()=>warn('')}><IconX/></button></div>}
-    {channels&&<Channels run={stream} close={()=>setChannels(false)}/>}
-    {range&&<Export range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={search.release}/>}
+    {tool!=='queries'&&<Toast toast={toast} close={dismiss} undo={undoBookmark}/>}
+    {(choosing||imports>0)&&<div className="scanning" role="status">正在扫描日志来源…</div>}
+    <ConfirmPanel request={confirm} close={()=>setConfirm(null)}/>
+    {dragging&&<div className="drop-overlay" role="status">释放以导入日志文件或文件夹</div>}
+    {channels&&<Channels run={(...args)=>{setTool('');setDrawer(false);stream(...args)}} close={()=>setChannels(false)}/>}
+    {range&&<Export range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
   </div>

@@ -1,13 +1,14 @@
-import React,{useEffect,useRef,useState} from 'react'
+import React,{useState} from 'react'
 import {IconX,IconPlayerPause,IconPlayerPlay,IconCircleFilled} from '@tabler/icons-react'
 import './streams.css'
+import {useDialog} from './Tools'
 
 const fmt=value=>value.toLocaleString('zh-CN')
 const stamp=value=>value?new Date(value).toLocaleTimeString():'—'
 export function LiveControls({file,run}){
   const live=file.live
-  const action=name=>run(file.id,name,file.rule.format)
-  return <section className="live-controls">
+  const action=name=>run(file.id,name,file.rule?.format)
+  return <section className="live-controls" title="暂停显示仍会接收并缓存；停止读取可能遗漏新日志。">
     <div>
       <b>{live.ended?'输入已结束':live.stopped?'已停止读取':live.paused?'显示已暂停':'正在接收'}</b>
       <small>累计 {fmt(live.received)} · 缓存 {fmt(live.retained)} · 淘汰 {fmt(live.evicted)}</small>
@@ -20,16 +21,15 @@ export function LiveControls({file,run}){
       {(!live.ended||live.paused)&&<button onClick={()=>action(live.paused?'resume':'pause')}>{live.paused?<IconPlayerPlay/>:<IconPlayerPause/>}{live.paused?'恢复显示':'暂停显示'}</button>}
       {!live.ended&&<button onClick={()=>action(live.stopped?'read':'stop')}>{live.stopped?'继续读取':'停止读取'}</button>}
       {!live.ended&&<button title="仅录制后续原始内容，可能包含敏感信息" onClick={()=>action(live.recording?'finish':'record')}><IconCircleFilled className={live.recording?'ERROR':''}/>{live.recording?'停止录制':'开始录制'}</button>}
-      <button onClick={()=>{if(window.confirm('清空此来源的实时缓存？已保存的录制文件会保留。'))action('clear')}}>清缓存</button>
+      <button onClick={()=>action('clear')}>清缓存</button>
     </div>
   </section>
 }
 export function Channels({run,close}){
-  const dialog=useRef()
+  const dialog=useDialog(close)
   const [channel,setChannel]=useState('Application')
   const [history,setHistory]=useState(false)
-  useEffect(()=>{dialog.current.showModal()},[])
-  return <dialog className="channels" onCancel={close} ref={dialog}>
+  return <dialog className="channels" {...dialog}>
     <header><h2>Windows 本机事件</h2><button className="icon push" title="关闭" onClick={close}><IconX/></button></header>
     <section className="editor">
       <label>事件通道<input value={channel} onChange={event=>setChannel(event.target.value)}/></label>

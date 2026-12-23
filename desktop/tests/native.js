@@ -151,6 +151,8 @@
       await until(()=>$('dialog.export .primary:enabled')?.textContent==='脱敏导出 1 条')
       check($('dialog.export h3').textContent.includes('1 条'),'filtered preview')
       $('dialog.export .storage button').click()
+      await until(()=>$('dialog.tools[aria-label="请确认"] .primary'))
+      $('dialog.tools[aria-label="请确认"] .primary').click()
       await until(async()=>!$('dialog')&&all('.event').length===6&&(await invoke('storage')).queries===0)
       results.push('A16 preview OK')
     } else {

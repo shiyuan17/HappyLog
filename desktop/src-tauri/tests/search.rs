@@ -157,6 +157,8 @@ fn facets_expressions_and_time() {
         .timestamp_micros();
     let summary = run(&mut library, 4, json!({"range":[time,time+3_000_000]})).unwrap();
     assert_eq!(summary["count"], 3);
+    assert_eq!(summary["firstStamp"], time);
+    assert_eq!(summary["lastStamp"], time + 2_300_000);
     assert_eq!(
         summary["bins"]
             .as_array()

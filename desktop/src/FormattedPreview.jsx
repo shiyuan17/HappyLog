@@ -21,14 +21,27 @@ function detect(raw,hint){
     try{JSON.parse(text);return 'json'}catch{}
   }
   if(/^<\/?[\w:-]+(?:\s|>)/.test(text))return 'xml'
-  if(/^#{1,6}\s|^```|^\s*[-*+]\s+|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)/m.test(text))return 'markdown'
+  if(/^#{1,6}\s+\S|^```[\w-]*\s*$[\s\S]*^```\s*$/m.test(text))return 'markdown'
   if(sqlWords.test(text)){sqlWords.lastIndex=0;return 'sql'}
   sqlWords.lastIndex=0
   return 'text'
 }
 
 function prettyJson(raw){
-  try{return JSON.stringify(JSON.parse(raw),null,2)}catch{return raw}
+  try{JSON.parse(raw)}catch{return raw}
+  let depth=0,previous='',display=''
+  const indent=()=>'\n'+'  '.repeat(depth)
+  for(const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/g)){
+    const closing=token==='}'||token===']'
+    const opened=previous==='{'||previous==='['
+    if(closing)depth--
+    if((closing!==opened)||previous===',')display+=indent()
+    if(token==='{'||token==='[')depth++
+    if(depth>64||display.length>4000000)return raw
+    display+=token===':'?': ':token
+    previous=token
+  }
+  return display
 }
 
 function prettyXml(raw){
@@ -37,7 +50,7 @@ function prettyXml(raw){
     if(!value)return lines
     if(/^<\//.test(value))lines.level=Math.max(0,lines.level-1)
     lines.push('  '.repeat(lines.level)+value)
-    if(/^<[^!?/][^>]*[^/]?>$/.test(value)&&!new RegExp(`<[^>]+>.*</`).test(value))lines.level+=1
+    if(/^<[^!?/][^>]*>$/.test(value)&&!value.endsWith('/>'))lines.level=Math.min(64,lines.level+1)
     return lines
   },Object.assign([],{level:0})).join('\n')
 }
@@ -72,6 +85,30 @@ function markedSyntax(text,marks,language){
   })
   parts.push(<React.Fragment key="after">{syntaxParts(decoder.decode(bytes.subarray(previous)),language)}</React.Fragment>)
   return parts
+}
+
+function mapMarks(raw,display,marks){
+  if(!marks?.length||raw===display)return marks
+  const encoder=new TextEncoder()
+  const source=encoder.encode(raw),target=encoder.encode(display)
+  const space=byte=>byte===32||byte===9||byte===10||byte===13
+  let cursor=0,offset=0
+  const mapped=[]
+  for(const [start,end] of marks){
+    let first=null,last=null
+    while(cursor<end&&cursor<source.length){
+      if(source[cursor]!==target[offset]){
+        if(space(source[cursor])){cursor++;continue}
+        while(space(target[offset]))offset++
+        if(source[cursor]!==target[offset])return null
+      }
+      if(cursor>=start){first??=offset;last=offset+1}
+      cursor++;offset++
+    }
+    if(first==null)return null
+    mapped.push([first,last])
+  }
+  return mapped
 }
 
 function inlineMarkdown(text){
@@ -156,11 +193,13 @@ export function ansiText(text,marks){
   return parts
 }
 
-export function FormattedPreview({raw,hint,marks}){
+export function FormattedPreview({raw,hint,marks,plain=false}){
   const text=String(raw??'')
   if(text.includes('\x1b['))return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
+  if(plain)return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):text}</pre>
   const language=detect(text,hint)
-  if(language==='markdown')return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
-  const display=language==='json'&&!marks?.length?prettyJson(text):language==='xml'&&!marks?.length?prettyXml(text):text
-  return <pre className="formatted-preview" data-format={language}>{markedSyntax(display,marks,language)}</pre>
+  if(language==='markdown'&&!marks?.length)return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
+  const display=language==='json'?prettyJson(text):language==='xml'?prettyXml(text):text
+  const mapped=mapMarks(text,display,marks)
+  return <pre className="formatted-preview" data-format={language}>{mapped===null?markedSyntax(text,marks,language):markedSyntax(display,mapped,language)}</pre>
 }

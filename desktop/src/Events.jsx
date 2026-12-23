@@ -1,6 +1,6 @@
 import React, {useEffect,useRef,useState} from 'react'
 import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinus,IconTablePlus,IconMaximize} from '@tabler/icons-react'
-import {Panel} from './Tools'
+import {SourceContext,copyToClipboard} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
 import {ansiText,FormattedPreview,formatHint} from './FormattedPreview'
@@ -9,7 +9,7 @@ export const keyOf = r=>r.id+'-'+r.line
 const lines = r=>r.line===r.end?r.line:r.line+'–'+r.end
 const time = r=>r.time.match(/\d\d:\d\d:\d\d(?:[.,]\d+)?/)?.[0]||r.time||'—'
 function highlight(text){
-  return text.slice(0,2000).split(/(\b(?:INFO|WARN|ERROR|FATAL|DEBUG|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN|DELETE|GET|POST|PUT|PATCH)\b|\b\d+(?:\.\d+)?(?:ms|us|s)?\b)/g)
+  return text.split(/(\b(?:INFO|WARN|ERROR|FATAL|DEBUG|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN|DELETE|GET|POST|PUT|PATCH)\b|\b\d+(?:\.\d+)?(?:ms|us|s)?\b)/g)
     .map((part,i)=>i%2?<b className={/^\d/.test(part)?'num':part} key={i}>{part}</b>:part)
 }
 function marked(text,marks,syntax=false){
@@ -27,28 +27,83 @@ function marked(text,marks,syntax=false){
   }
   return [...parts,render(decoder.decode(bytes.subarray(previous)))]
 }
-export function Row({r,mode,fields:visible,bookmarked,selected,onClick,onKeyDown,showDate,tabIndex}) {
+function snippet(text,marks,limit=2000){
+  const clipped=text.length>limit
+  const end=clipped&&/[\uD800-\uDBFF]/.test(text[limit-1])?limit-1:limit
+  return <>{marked(text.slice(0,end),marks,limit===2000)}{clipped&&<small className="truncated" title="已截断，打开详情查看全文">…</small>}</>
+}
+export function Row({r,mode,fields:visible,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex}) {
   const fields=Object.entries(r.fields)
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
-  return <button className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
-    data-match={r.matched} aria-pressed={selected} tabIndex={tabIndex} onClick={onClick} onKeyDown={onKeyDown}>
-    {bookmarked&&<i className="flag" aria-label="有书签"/>}
+  return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
+    data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} onClick={event=>{
+      const selection=window.getSelection()
+      if(selection?.toString()&&selection.containsNode(event.currentTarget,true))return
+      event.currentTarget.focus({preventScroll:true})
+      onClick(event)
+    }} onKeyDown={onKeyDown}>
+    {bookmarked&&<i className="flag" role="img" aria-label="有书签" title={'书签'+(bookmarkNote?`：${bookmarkNote}`:'')}/>}
+    {bookmarkNote&&<small className="bookmark-note" title={bookmarkNote}>{bookmarkNote}</small>}
     {mode===0 ? visible.map(([field])=>{
       if(field==='time')return <span key={field} title={r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}{clock(r.stamp)}</>}</span>
       if(field==='level')return <span key={field}><b className={'level '+r.level}>{r.level||'—'}</b></span>
-      if(field==='message')return <span key={field} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{marked(r.message.slice(0,2000),r.message===r.raw?r.marks:r.messageMarks,true)}</span>
+      if(field==='message')return <span key={field} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
       if(field==='duration')return <span key={field} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
-      return <span key={field} className={field==='trace'?'trace':'service'}>{(['service','trace'].includes(field)?r[field]:r.fields[field])??'—'}</span>
+      return <span key={field} className={['service','trace'].includes(field)?field:'custom-field'}>{(['service','trace'].includes(field)?r[field]:r.fields[field])??'—'}</span>
     }) : <>
       <span className="line">{lines(r)}</span>
       <span className="msg">{r.issue && <IconAlertTriangle/>}
-        {mode===1||!fields.length?marked(r.raw.slice(0,2000),r.marks,true):fields.slice(0,40).map(([k,v])=>
-          <span key={k} className="kv"><i>{k}=</i><b className={k==='level'?r.level:''}>{marked(v.slice(0,500),r.fieldMarks?.[k])}</b></span>)}
+        {mode===1||!fields.length?snippet(r.raw,r.marks):fields.slice(0,40).map(([k,v])=>
+          <span key={k} className="kv"><i>{k}=</i><b className={k==='level'?r.level:''}>{snippet(v,r.fieldMarks?.[k],500)}</b></span>)}
       </span>
     </>}
-  </button>
+  </div>
 }
-export function Detail({r,file,files,close,filter,addColumn,children}) {
+export function useDetailSize(sidebar){
+  const [viewport,setViewport]=useState({width:innerWidth,height:innerHeight})
+  const [sizes,setSizes]=useState(()=>({width:Number(localStorage.detailsWidth),height:Number(localStorage.detailsHeight)}))
+  useEffect(()=>{
+    function resize(){setViewport({width:innerWidth,height:innerHeight})}
+    window.addEventListener('resize',resize)
+    return ()=>window.removeEventListener('resize',resize)
+  },[])
+  const vertical=viewport.width>=1090
+  const axis=vertical?'width':'height'
+  const min=vertical?320:160
+  const max=Math.max(min,vertical?Math.min(800,viewport.width-sidebar-430):viewport.height-320)
+  const standard=vertical?Math.min(480,Math.max(365,viewport.width*.31)):viewport.height*.39
+  const clamp=value=>Math.round(Math.max(min,Math.min(max,value)))
+  function update(value){
+    const next=clamp(value)
+    localStorage[vertical?'detailsWidth':'detailsHeight']=String(next)
+    setSizes(old=>({...old,[axis]:next}))
+  }
+  return {vertical,min,max,value:clamp(sizes[axis]||standard),update,narrow:viewport.width<=710}
+}
+
+function Separator({size}){
+  const {vertical,min,max,value,update}=size
+  const drag=useRef(null)
+  const coordinate=event=>vertical?event.clientX:event.clientY
+  return <div className={'details-resizer '+(vertical?'vertical':'horizontal')} role="separator" tabIndex={0}
+    aria-label={vertical?'调整详情宽度':'调整详情高度'} aria-orientation={vertical?'vertical':'horizontal'}
+    aria-valuemin={min} aria-valuemax={max} aria-valuenow={value}
+    onPointerDown={event=>{
+      if(event.button!==0)return
+      drag.current=value+coordinate(event)
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }}
+    onPointerMove={event=>{if(drag.current!=null)update(drag.current-coordinate(event))}}
+    onLostPointerCapture={()=>{drag.current=null}}
+    onKeyDown={event=>{
+      const keys=vertical?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown']
+      if(!keys.includes(event.key))return
+      event.preventDefault()
+      update(value+(event.key===keys[0]?10:-10))
+    }}/>
+}
+
+export function Detail({r,file,files,close,filter,addColumn,children,size,expand}) {
   const [original,reveal]=useState(null)
   const [revealError,fail]=useState('')
   const visible=original||r
@@ -60,35 +115,15 @@ export function Detail({r,file,files,close,filter,addColumn,children}) {
     }catch(reason){fail(String(reason))}
   }
   const [tab,setTab]=useState(0)
-  const [radius,setRadius]=useState(3)
-  const [expanded,setExpanded]=useState(false)
-  const anchor=useRef(null)
-  const [context,setContext]=useState([])
-  const [error,setError]=useState('')
   const [copy,setCopy]=useState('')
-  useEffect(()=>{
-    let stale=false
-    setCopy('');setContext([]);setError('')
-    if(tab===2) window.__TAURI__.core.invoke('context',{id:r.id,line:r.line,radius})
-      .then(rows=>{if(!stale)setContext(rows)}).catch(e=>{if(!stale)setError(String(e))})
-    return ()=>{stale=true}
-  },[r.id,r.line,tab,radius])
-  useEffect(()=>{
-    if(expanded)anchor.current?.scrollIntoView({block:'center'})
-  },[expanded,context])
+  const [formatMode,setFormatMode]=useState('auto')
   useEffect(()=>{
     if(!copy)return
     const timer=setTimeout(()=>setCopy(''),1500)
     return ()=>clearTimeout(timer)
   },[copy])
   async function copyText(text,target){
-    let success=true
-    try {await navigator.clipboard.writeText(text)}
-    catch{
-      const el=document.createElement('textarea')
-      el.value=text;document.body.appendChild(el);el.select()
-      success=document.execCommand('copy');el.remove()
-    }
+    const success=await copyToClipboard(String(text??''))
     setCopy({target,success})
   }
   useEffect(()=>{
@@ -104,36 +139,20 @@ export function Detail({r,file,files,close,filter,addColumn,children}) {
   },[tab])
   const feedback=target=>copy.target===target&&(copy.success?'已复制':'请手动复制')
   const fieldAction=(label,icon,action)=><button className="field-action icon" title={label} aria-label={label} onClick={action}>{icon}</button>
-  function contextView(fullscreen){
-    return <>
-      <div className="context-toolbar">
-        <select aria-label="上下文范围" value={radius} onChange={event=>setRadius(+event.target.value)}>
-          {[3,10,20,50,100].map(value=><option key={value} value={value}>前后各 {value} 条</option>)}
-        </select>
-        <button className="push" disabled={!context.length} onClick={()=>copyText(context.map(item=>item.raw).join('\n'),'context')}>
-          {feedback('context')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('context')||'复制上下文'}
-        </button>
-        {!fullscreen&&<button className="icon" title="全屏查看上下文" aria-label="全屏查看上下文" onClick={()=>setExpanded(true)}><IconMaximize/></button>}
-      </div>
-      <div className="context-evidence">{error?<p role="alert">{error}</p>:context.map(entry=>
-        <div key={entry.line} className={'near '+(r.line===entry.line?'selected':'')} ref={fullscreen&&r.line===entry.line?anchor:null}>
-          <small>{lines(entry)}</small><FormattedPreview raw={entry.raw} hint={formatHint(file)}/>
-        </div>)}</div>
-    </>
-  }
   return <section className="details" aria-label="事件详情">
+    <Separator size={size}/>
     <header><h3 title={file.path}>{file.name}</h3><small>第 {lines(r)} 行 · {file.encoding}</small>
-      <button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>
       <button onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('raw')||'复制原文'}</button>
       <button className="icon" title="关闭详情 (Esc)" onClick={close}><IconX/></button></header>
     <nav className="tabs">{r.trace&&<button title="同请求" aria-pressed={tab===3} onClick={()=>setTab(3)}>同请求</button>}{['完整原文','字段','上下文'].map((label,i)=>
       <button key={label} aria-pressed={tab===i} onClick={()=>setTab(i)}>{label}</button>)}</nav>
     {children}
     <div className="content" tabIndex={0} key={keyOf(r)+tab}>
+      <button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
-      {r.issue && <strong>{r.issue}</strong>}
-      {tab===0 && <FormattedPreview raw={visible.raw} hint={formatHint(file)} marks={visible.marks}/>}
+      {visible.issue && <strong className="danger">{visible.issue}</strong>}
+      {tab===0 && <><div className="format-toggle" role="group" aria-label="原文格式"><button aria-pressed={formatMode==='auto'} onClick={()=>setFormatMode('auto')}>自动格式化</button><button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button></div><FormattedPreview raw={visible.raw} plain={formatMode==='raw'} hint={formatHint(file)} marks={visible.marks}/></>}
       {tab===1 && (Object.keys(visible.fields).length?<dl>{Object.entries(visible.fields).map(([k,v])=>
         <div key={k} className="field-row"><dt><span className="field-name" title={k}>{k}</span><span className="field-actions">
           {fieldAction('复制字段 '+k,feedback('field:'+k)&&copy.success?<IconCheck/>:<IconCopy/>,()=>copyText(v,'field:'+k))}
@@ -141,11 +160,8 @@ export function Detail({r,file,files,close,filter,addColumn,children}) {
           {!original&&fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
           {fieldAction('加入表格 '+k,<IconTablePlus/>,()=>addColumn(k))}
         </span></dt><dd>{marked(v,visible.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
-      {tab===3&&r.trace&&<div className="analysis inline"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><Related key={r.trace} files={files} trace={r.trace}/></div>}
-      {tab===2&&contextView(false)}
+      {tab===3&&r.trace&&<div className="analysis inline"><div className="lineup"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><button className="btn" onClick={()=>expand(r.trace)}><IconMaximize/>放大查看</button></div><Related key={r.trace} files={files} trace={r.trace}/></div>}
+      {tab===2&&<SourceContext row={r} files={files}/>}
     </div>
-    {expanded&&<Panel wide className="context-dialog" title={'上下文 · '+file.name+' · 第 '+lines(r)+' 行'} close={()=>setExpanded(false)}>
-      {contextView(true)}
-    </Panel>}
   </section>
 }
