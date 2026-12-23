@@ -40,6 +40,7 @@ export function Timeline({rows,domain,counts,selected,toggle,choose}){
   const unit=Math.pow(10,Math.floor(Math.log10(max)));
   const scale=Math.ceil(max/unit*2)*unit/2;
   const levels=Object.keys(counts);
+  const stack=['INFO','DEBUG','WARN','ERROR',...levels.filter(level=>!['INFO','DEBUG','WARN','ERROR'].includes(level))];
   const position=event=>{
     const bounds=event.currentTarget.getBoundingClientRect();
     return Math.max(0,Math.min(buckets.length-1,Math.floor((event.clientX-bounds.left)/bounds.width*buckets.length)));
@@ -70,7 +71,7 @@ export function Timeline({rows,domain,counts,selected,toggle,choose}){
           choose([at(Math.min(drag,end)),Math.min(to,at(Math.max(drag,end)+1))]);start(null);point(null);
         }}>
         {buckets.map((bin,index)=><div key={index} className={'bar '+(index===hover||drag!=null&&index>=left&&index<=right?'over':'')}>
-          {levels.map(level=>bin[level]?<i key={level} className={'dot '+level} style={{height:bin[level]/scale*100+'%'}}/>:null)}
+          {stack.map(level=>bin[level]?<i key={level} className={'dot '+level} style={{height:bin[level]/scale*100+'%'}}/>:null)}
         </div>)}
         {active&&<div className={'hint '+(hover>buckets.length/2?'reverse':'')} style={{left:(hover+.5)/buckets.length*100+'%'}}>
           <b>{stamp(at(hover))} – {stamp(Math.min(to,at(hover+1)))}</b>

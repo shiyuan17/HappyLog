@@ -12,7 +12,7 @@ import mark from './mark.svg';
 import './workbench.css';
 
 const layouts={A:'日志工作区',B:'专注阅读',C:'异常排查'};
-const startLayout=new URLSearchParams(location.search).get('variant');
+const startLayout=location.hash.slice(1)||new URLSearchParams(location.search).get('variant');
 const defaultLayout=Object.hasOwn(layouts,startLayout)?startLayout:'A';
 const showSwitcher=import.meta.env.DEV||import.meta.env.MODE==='prototype';
 const navigation=[['日志浏览',IconListDetails],['异常聚类',IconStack2],['调用分析',IconChartBar],['我的书签',IconBookmark]];
@@ -75,7 +75,10 @@ export function Workbench(){
   function cycle(direction){
     const names=Object.keys(layouts);
     const next=names[(names.indexOf(variant)+direction+names.length)%names.length];
-    const url=new URL(location.href);url.searchParams.set('variant',next);window.history.replaceState(null,'',url);
+    const url=new URL(location.href);
+    if(url.protocol==='file:')url.hash=next;
+    else url.searchParams.set('variant',next);
+    window.history.replaceState(null,'',url);
     layout(next);theme(next==='B');navigate(next==='C'?1:0);display(next==='B'?1:0);apply(empty);
     if(next==='B')inspect(rows.find(row=>row.level==='ERROR')||rows[0],'同请求');
   }
@@ -168,7 +171,9 @@ export function Workbench(){
     if(fileList.reduce((size,file)=>size+file.size,0)>5000000)return notify('原型支持合计 5 MB 以内的文本和 JSON 文件');
     if(fileList.some(file=>!/\.(log|txt|json|jsonl|ndjson)$/i.test(file.name)))return notify('请选择 LOG、TXT 或 JSON 日志');
     const result=[];
-    for(const file of fileList)result.push(...readText(file.name,await file.text()).map((row,index)=>({...row,id:result.length+index})));
+    for(const file of fileList){
+      for(const row of readText(file.name,await file.text()))result.push({...row,id:result.length});
+    }
     if(!result.length)return notify('没有可读取的记录');
     replace(result);
   }
@@ -287,7 +292,7 @@ export function Workbench(){
       {view===0&&<div className="thead">{displayed.map(key=><button className={key} key={key} onClick={()=>{reset();order({key,desc:sort.key!==key||!sort.desc})}}>
         {labels[key]}{sort.key===key&&(sort.desc?<IconArrowDown/>:<IconArrowUp/>)}</button>)}</div>}
       {items.map((row,index)=><div className={'record '+(row===selected?'selected ':'')+row.level} data-pos={index} key={row.id} onClick={()=>inspect(row)} tabIndex={index===0?0:-1} onKeyDown={event=>{if(event.key==='Enter'&&event.target===event.currentTarget)inspect(row)}}>
-        {view===0?displayed.map(key=><span key={key} className={key} title={String(row[key]??'')}>{cell(row,key)}</span>):view===1?
+        {view===0?displayed.map(key=><span key={key} className={key==='level'?'severity':key} title={String(row[key]??'')}>{cell(row,key)}</span>):view===1?
           <><small>{row.line}</small><code><Syntax query={query.text} value={raw(row)}/></code></>:
           <div className="kv">{Object.keys(labels).filter(key=>row[key]!=null).map(key=><span key={key}><small>{key}=</small>{cell(row,key)}</span>)}</div>}
         <Bookmark active={marks.includes(row.id)} toggle={()=>bookmark(row)}/>
