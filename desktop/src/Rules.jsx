@@ -54,7 +54,7 @@ function Templates({rule,setRule}){
 import {useDialog} from './Tools'
 
 const emptyRule={time_shift_ms:0,format:'',encoding:'',fields:{},start:'',pattern:'',unit:'',time_format:'',zone:''}
-const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时'}
+const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',method:'请求方法',path:'请求路径',status:'状态码',ip:'客户端 IP',bytes:'响应大小'}
 export default function Rules({files, initial, close, apply, previous}) {
   const dialog=useDialog(close)
   const [file, setFile] = useState(initial)

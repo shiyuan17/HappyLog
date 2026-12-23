@@ -1,3 +1,4 @@
+import {chart,menu,sources,theme as setTheme} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 
@@ -96,6 +97,7 @@ test('添加、检索 Top 25 外的分面值与移除',async({page})=>{
 test('嵌套瀑布图、折叠、缩放、服务过滤和慢 Span',async({page})=>{
   await page.locator('.event').first().click()
   await page.getByTitle('同请求',{exact:true}).click()
+  await page.getByTitle('放大查看').click()
   const tree=page.locator('.waterfall').first()
   const child=tree.locator('[data-depth="2"]')
   await expect(child).toContainText('时钟倒挂')
@@ -114,6 +116,7 @@ test('嵌套瀑布图、折叠、缩放、服务过滤和慢 Span',async({page})
   await expect(tree.locator('.proof')).toContainText('raw 0')
 })
 test('指标图例和 Top-N，拖选时段',async({page})=>{
+  await chart(page)
   await button(page,'指标趋势 (P50/P95/P99)').click()
   await expect(page.locator('.metrics-top')).toContainText('orders')
   for(const key of ['P50','P95','P99'])await expect(button(page,key)).toBeVisible()
@@ -125,6 +128,7 @@ test('指标图例和 Top-N，拖选时段',async({page})=>{
   await expect.poll(async()=> (await last(page,'search')).query.range).toEqual([1767225600000000,1767225602000000])
 })
 test('来源、时段、Trace 对比及模式差异、滚动、原文',async({page})=>{
+  await menu(page,'analysis')
   await button(page,'对比').click()
   for(const [mode,name] of [['sources','来源对比'],['ranges','时段对比'],['traces','Trace 对比']]){
     await button(page,name).click()
@@ -146,13 +150,14 @@ test('来源、时段、Trace 对比及模式差异、滚动、原文',async({pa
 })
 test('实时缓冲预设',async({page})=>{
   await page.goto(server.resolvedUrls.local[0]+'?live')
+  await sources(page)
   await page.getByTitle('实时跟随',{exact:true}).click()
   await page.getByRole('dialog').getByLabel('缓冲上限').selectOption('100000')
   expect(await last(page,'live_config')).toEqual({maxRows:100000,maxBytes:64*1048576})
 })
 test('日志、排障报告及分析与聚类导出',async({page})=>{
   for(const format of ['csv','tsv']){
-    await page.getByTitle('导出',{exact:true}).click()
+    await menu(page,'more','导出与存储')
     const dialog=page.getByRole('dialog')
     await dialog.getByLabel('格式').selectOption(format)
     await button(dialog,'Markdown 报告').click()
@@ -164,8 +169,8 @@ test('日志、排障报告及分析与聚类导出',async({page})=>{
     await page.keyboard.press('Escape')
   }
   for(const name of ['调用分析','异常聚类']){
-    if(name==='调用分析')await page.getByTitle(name,{exact:true}).click()
-    else await button(page,name).click()
+    await menu(page,'analysis',name)
+
     for(const format of ['CSV','JSON']){
       await button(page,'导出 '+format).click()
       expect((await last(page,'export_analysis')).format).toBe(format.toLowerCase())
@@ -176,14 +181,16 @@ test('日志、排障报告及分析与聚类导出',async({page})=>{
 test('440px 深浅主题下对比与趋势面板不横向溢出',async({page})=>{
   await page.setViewportSize({width:440,height:860})
   for(const theme of ['浅色','深色']){
+    await menu(page,'analysis')
     await button(page,'对比').click()
     await button(page,'开始对比').click()
     await expect(page.locator('.compare-lane').first()).toBeVisible()
     expect(await page.locator('.compare>section').evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1)
     await button(page,'关闭对比').click()
+    await chart(page)
     await button(page,'指标趋势 (P50/P95/P99)').click()
     await expect(page.locator('.metrics-top')).toBeVisible()
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(440)
-    await page.getByTitle('切换'+theme).first().click()
+    await setTheme(page,theme)
   }
 })

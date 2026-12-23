@@ -1,3 +1,4 @@
+import {menu,sources} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 let server
@@ -67,12 +68,15 @@ test('粘贴入口和快捷粘贴，输入框不会触发导入',async({page})=>
 
 test('实时跟随排除临时来源，混合选择时只列出普通文件',async({page})=>{
   await start(page)
+  await sources(page)
   await page.getByRole('button',{name:'粘贴日志'}).click()
   await page.getByLabel('日志内容').fill('INFO demo')
   await page.getByText('打开粘贴内容').click()
+  await sources(page)
   const follow=page.getByTitle('实时跟随')
   await expect(follow).toBeDisabled()
   await page.locator('button.all').click()
+  await sources(page)
   await follow.click()
   await expect(page.locator('dialog article')).toHaveText(['demo.log'])
 })
@@ -80,9 +84,10 @@ test('实时跟随排除临时来源，混合选择时只列出普通文件',asy
 test('ANSI 安全渲染，单条揭盲随选择和关闭复位',async({page})=>{
   await start(page)
   await narrow(page)
-  await page.getByText('原文',{exact:true}).click()
+  await menu(page,'view','原文')
   await expect(page.locator('.event .ansi-31.ansi-bold.ansi-44')).toHaveText('ERROR')
   await page.locator('.event').first().click()
+  await page.locator('.details .tabs').getByText('原文').click()
   await expect(page.locator('.details .ansi-31')).toHaveText('ERROR')
   await expect(page.locator('.details img')).toHaveCount(0)
   await page.getByText('显示原值').click()
@@ -92,6 +97,7 @@ test('ANSI 安全渲染，单条揭盲随选择和关闭复位',async({page})=>{
   await page.getByText('恢复脱敏').click()
   await expect(page.locator('.details dd')).toHaveText('••••')
   await page.getByText('显示原值').click()
+  await page.setViewportSize({width:1240,height:800})
   await page.locator('.event').last().click()
   await expect(page.getByText('显示原值')).toBeVisible()
   await page.getByText('显示原值').click()
@@ -103,7 +109,7 @@ test('ANSI 安全渲染，单条揭盲随选择和关闭复位',async({page})=>{
 
 test('预设、规则模板 JSON 和全局脱敏设置',async({page})=>{
   await start(page)
-  await page.getByTitle('解析规则').click()
+  await sources(page);await page.locator('.source').first().hover();await page.getByTitle('解析规则').first().click()
   await page.getByLabel('内置格式预设').selectOption('nginx_access')
   await page.getByLabel('编码').selectOption('big5')
   await page.getByText('全局规则模板',{exact:true}).click()
@@ -119,7 +125,7 @@ test('预设、规则模板 JSON 和全局脱敏设置',async({page})=>{
   await page.getByText('套用模板').click()
   await narrow(page)
   await page.keyboard.press('Escape')
-  await page.getByTitle('导出与存储').click()
+  await menu(page,'more','导出与存储')
   await page.getByText('脱敏设置',{exact:true}).click()
   await page.getByLabel('邮箱').check()
   await page.getByLabel('自定义字段').fill('account,phone2')
@@ -131,11 +137,13 @@ test('预设、规则模板 JSON 和全局脱敏设置',async({page})=>{
 
 test('聚类范围、相似度和路径归并控制查询',async({page})=>{
   await start(page)
+  await menu(page,'analysis')
   await page.getByText('异常聚类',{exact:true}).click()
   await page.getByLabel('聚类范围').selectOption('all')
   await page.getByRole('slider').press('ArrowRight')
   await expect.poll(async()=>(await last(page,'search'))?.query.cluster).toEqual({scope:'all',normalize:true,similarity:0.55})
   await page.keyboard.press('Escape')
+  await menu(page,'analysis')
   await page.getByText('调用分析',{exact:true}).click()
   await page.getByText('HTTP 接口',{exact:true}).click()
   await expect(page.getByLabel('归并路径参数')).toBeChecked()

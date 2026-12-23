@@ -1,13 +1,14 @@
+import {jsonCell} from './jsonColumns'
 import React,{useLayoutEffect,useRef} from 'react'
 import {cellValue} from './Events'
 import {copyToClipboard} from './Tools'
 
-export default function ContextMenu({x,y,row,field,close,filter,range,baseline,clear,bookmark,notify}){
+export default function ContextMenu({x,y,row,field,json,close,filter,range,baseline,clear,bookmark,hide,notify}){
   const ref=useRef(null)
-  const value=field&&cellValue(row,field)
-  const usable=field&&field!=='delta'&&value!=null&&value!==''
+  const value=field&&(json?jsonCell:cellValue)(row,field)
+  const usable=field&&(json||field!=='delta')&&value!=null&&value!==''
   const key=usable?field:row.service?'service':'level'
-  const target=usable?String(value):row[key]
+  const target=json&&!usable?null:usable?String(value):row[key]
   useLayoutEffect(()=>{
     const menu=ref.current
     const place=()=>{
@@ -35,8 +36,9 @@ export default function ContextMenu({x,y,row,field,close,filter,range,baseline,c
     ['仅看此值',target&&(()=>filter('include',key,target))],
     ['排除此值',target&&(()=>filter('exclude',key,target))],
     ['设为时间起点',timed&&(()=>range(true))],['设为时间终点',timed&&(()=>range(false))],
-    ['设为 Δt 基准行',timed&&baseline],['清除 Δt 基准',clear],
+    ['设为 Δt 基准行',timed&&!json&&baseline],['清除 Δt 基准',clear],
     ...(field?[['复制单元格',value!=null&&(()=>copy(value))]]:[]),
+    ...(hide?[['隐藏此列',hide]]:[]),
     ['复制整行',()=>copy(row.raw)],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),
     ['添加或移除书签',bookmark]
   ]

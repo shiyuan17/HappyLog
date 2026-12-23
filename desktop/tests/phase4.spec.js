@@ -1,3 +1,4 @@
+import {menu} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 
@@ -70,14 +71,18 @@ test('标签页保持独立来源、查询与换行，可重命名和关闭',asy
   await page.locator('.search input').first().fill('ERROR')
   await page.locator('.search input').first().press('Enter')
   await expect.poll(()=>page.evaluate(()=>window.lastQuery?.text)).toBe('ERROR')
-  await button(page,'自动换行').click()
+  await menu(page,'view')
+  await page.getByRole('menuitemcheckbox',{name:'自动换行'}).click()
+  await menu(page,'more')
   await button(page,'新建标签页').click()
   await expect(page.locator('.welcome')).toBeVisible()
   await page.getByText('a.log',{exact:true}).click()
-  await expect(button(page,'自动换行')).toHaveAttribute('aria-pressed','false')
+  await menu(page,'view')
+  await expect(page.getByRole('menuitemcheckbox',{name:'自动换行'})).toHaveAttribute('aria-checked','false')
   await page.getByTitle('标签页 1',{exact:true}).click()
   await expect(page.locator('.event').first()).toContainText('chosen.log')
-  await expect(button(page,'自动换行')).toHaveAttribute('aria-pressed','true')
+  await menu(page,'view')
+  await expect(page.getByRole('menuitemcheckbox',{name:'自动换行'})).toHaveAttribute('aria-checked','true')
   await expect.poll(()=>page.evaluate(()=>window.lastQuery?.text)).toBe('ERROR')
   await page.getByTitle('标签页 2',{exact:true}).dblclick()
   await page.getByLabel('标签页',{exact:true}).fill('secondary')
@@ -88,12 +93,14 @@ test('标签页保持独立来源、查询与换行，可重命名和关闭',asy
 test('最近记录可打开工作区和文件、移除、清空',async({page})=>{
   await page.getByText('b.happylog',{exact:true}).click()
   await expect(page.locator('.workspace-name')).toHaveText('b.happylog')
+  await menu(page,'more')
   await button(page,'新建标签页').click()
   await button(page,'移除 b.happylog').click()
   await expect(page.locator('.recent')).not.toContainText('b.happylog')
   await page.getByText('a.log',{exact:true}).click()
   await expect(page.locator('.event').first()).toContainText('a.log')
   await button(page,'更多操作').click()
+  await button(page,'管理工作区').click()
   await button(page,'清空').click()
   await expect(page.locator('.recent')).toHaveCount(0)
 })
@@ -110,10 +117,12 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await expect(row).toHaveCSS('font-size','17px')
   await expect(row).toHaveCSS('font-family','Consolas')
   await expect(row).toContainText('08:00:00')
+  await menu(page,'more')
   await button(page,'Global Settings').click()
   await expect(page.getByLabel('Live Row Limit')).toHaveValue('90000')
   await page.getByLabel('Language').selectOption('zh-CN')
   await button(page,'Save Settings').click()
+  await page.locator('.source-picker').click()
   await expect(button(page,'打开文件')).toBeVisible()
 })
 test('命令面板键盘筛选和焦点恢复',async({page})=>{
@@ -142,14 +151,14 @@ test('四类提供方按需发现，接入选中容器',async({page})=>{
 })
 test('AI 关闭、启用、预览确认、应用查询和规则',async({page})=>{
   await button(page,'打开文件').click()
-  await button(page,'AI 排障助手').click()
+  await palette(page,'AI 排障助手')
   await expect(page.getByText('默认关闭 · 零强制联网')).toBeVisible()
   await button(page.locator('dialog'),'全局设置').click()
   await page.getByLabel('启用 AI 排障助手').check()
   await button(page,'保存设置').click()
   let sent=0
   for(const title of ['自然语言转查询','生成解析规则']){
-    await button(page,'AI 排障助手').click()
+    await palette(page,'AI 排障助手')
     await button(page,title).click()
     await page.getByLabel('样本或问题').fill('ERROR password=secret')
     await button(page,'生成脱敏预览').click()
@@ -188,7 +197,7 @@ test('440px 深浅主题下标签栏与新增弹窗不溢出',async({page})=>{
   for(const width of [440,980,1240,1440]){
     await page.setViewportSize({width,height:700})
     expect(await page.locator('main>header').evaluate(node=>{
-      const action=node.querySelector('.primary')
+      const action=node.querySelector('.more-menu')
       return node.scrollWidth<=node.clientWidth&&action.getBoundingClientRect().right<=innerWidth-120
     }),String(width)).toBeTruthy()
   }

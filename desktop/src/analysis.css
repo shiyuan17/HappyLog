@@ -41,7 +41,20 @@ dialog.analysis{width:min(850px,100%);background:var(--bg);font-size:13px}
 .service-key{flex-wrap:wrap;padding:8px 0}
 .service-key button,.waterfall .lineup button,.compare nav button{padding:5px 8px;border-radius:6px}
 .service-key button[aria-pressed=true],.compare nav button[aria-pressed=true]{background:var(--active);color:var(--mint)}
-dialog.compare{width:min(710px,100%);max-width:100%;height:100dvh;max-height:100dvh;margin:0 0 0 auto;border-radius:0;background:var(--side);font-size:13px}
+dialog.compare{width:min(900px,100%);max-width:100%;height:100dvh;max-height:100dvh;margin:0 0 0 auto;border-radius:0;background:var(--side);font-size:13px}
+.source-picker-grid{border:0;min-width:0;padding:0;margin:0 0 12px;display:grid;gap:10px}
+.source-picker-grid input[type=search]{background:var(--bg);padding:8px 12px;border:1px solid var(--border);border-radius:6px;min-width:0}
+.source-picker-grid .inline{gap:12px}
+.source-picker-grid button{color:var(--mint);padding:6px}
+.source-matrix{height:clamp(154px,44vh,360px);overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:8px}
+.source-matrix>div{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,clamp(75px,12vw,112px));align-items:center;padding-left:12px;border-bottom:1px solid var(--border)}
+.source-matrix span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.source-matrix label{display:flex;justify-content:center;align-items:center;gap:4px;height:36px;cursor:pointer}
+.source-matrix input{accent-color:var(--blue);width:16px;height:16px}
+.source-matrix .matrix-head{position:sticky;top:0;background:var(--raised);color:var(--secondary)}
+.source-matrix>div:not(.matrix-head):hover{background:var(--hover)}
+.source-matrix label:has(:checked){background:var(--active)}
+@media(max-width:600px){.compare .compare-grid:has(input[type=datetime-local]){grid-template-columns:1fr}}
 .compare>section{overflow:auto;min-width:0;padding:16px var(--pad) 32px;overflow-wrap:anywhere}
 .compare nav{display:flex;gap:6px;margin-bottom:14px}
 .compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:10px 0 14px}
