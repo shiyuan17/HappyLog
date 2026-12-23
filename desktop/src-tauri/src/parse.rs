@@ -101,6 +101,92 @@ fn flatten(value: &Value, key: &str, fields: &mut BTreeMap<String, String>) {
     }
 }
 
+fn normalize_http(fields: &mut BTreeMap<String, String>, rule: &Rule) {
+    let aliases: &[(&str, &[&str])] = &[
+        (
+            "method",
+            &[
+                "http.method",
+                "http.request.method",
+                "request.method",
+                "request_method",
+                "requestMethod",
+                "Properties.Method",
+            ],
+        ),
+        (
+            "path",
+            &[
+                "url",
+                "http.target",
+                "request_uri",
+                "uri",
+                "url.path",
+                "http.url",
+                "request.path",
+            ],
+        ),
+        (
+            "status",
+            &[
+                "status_code",
+                "statusCode",
+                "http.status_code",
+                "http.response.status_code",
+            ],
+        ),
+        ("ip", &["client_ip", "remote_addr", "client.address"]),
+        (
+            "bytes",
+            &[
+                "body_bytes_sent",
+                "bytes_sent",
+                "response_size",
+                "http.response.body.size",
+                "response_bytes",
+            ],
+        ),
+    ];
+    for &(key, names) in aliases {
+        let mapped = rule
+            .fields
+            .get(key)
+            .and_then(|name| fields.get(name))
+            .filter(|value| !value.is_empty());
+        if mapped.is_none() && fields.get(key).is_some_and(|value| !value.is_empty()) {
+            continue;
+        }
+        if let Some(value) = mapped
+            .or_else(|| {
+                names
+                    .iter()
+                    .find_map(|name| fields.get(*name).filter(|value| !value.is_empty()))
+            })
+            .cloned()
+            && let Some(previous) = fields.insert(key.into(), value.clone())
+            && previous != value
+        {
+            fields.entry(format!("original.{key}")).or_insert(previous);
+        }
+    }
+    if let Some(line) = fields
+        .get("request")
+        .or_else(|| fields.get("request_line"))
+        .or_else(|| fields.get("http.request.line"))
+    {
+        let mut parts = line.split_ascii_whitespace();
+        if let (Some(method), Some(path), Some(protocol)) =
+            (parts.next(), parts.next(), parts.next())
+            && protocol.starts_with("HTTP/")
+            && method.bytes().all(|byte| byte.is_ascii_uppercase())
+        {
+            let (method, path) = (method.to_owned(), path.to_owned());
+            fields.entry("method".into()).or_insert(method);
+            fields.entry("path".into()).or_insert(path);
+        }
+    }
+}
+
 impl Parser {
     pub fn new(rule: Rule) -> Result<Self, String> {
         let zone = if rule.zone.is_empty() {
@@ -300,6 +386,12 @@ impl Parser {
                 issue = "提取规则未匹配".into()
             }
         }
+        if !fields.is_empty() {
+            normalize_http(&mut fields, &self.rule);
+            if fields.contains_key("method") && fields.contains_key("path") {
+                fields.entry("kind".into()).or_insert_with(|| "http".into());
+            }
+        }
         let get = |name: &str, keys: &[&str]| -> (String, String) {
             let key = self
                 .rule
@@ -362,6 +454,8 @@ impl Parser {
             "duration",
             &[
                 "duration_ms",
+                "durationMs",
+                "http.duration_ms",
                 "took",
                 "cost",
                 "duration",
@@ -380,8 +474,10 @@ impl Parser {
                         &self.rule.unit
                     } else if matches!(key.as_str(), "request_time" | "Query_time") {
                         "s"
-                    } else if key == "duration_ms"
-                        || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
+                    } else if matches!(
+                        key.as_str(),
+                        "duration_ms" | "durationMs" | "http.duration_ms"
+                    ) || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
                     {
                         "ms"
                     } else {

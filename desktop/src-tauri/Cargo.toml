@@ -16,7 +16,7 @@ ureq = { version = "3", default-features = false, features = ["json", "rustls"] 
 url = "2"
 happylog-probe = { path = "../../phase1" }
 serde = {version="1", features= ["derive"] }
-serde_json = {version="1",features= ["arbitrary_precision", "raw_value"] }
+serde_json = {version="1",features= ["arbitrary_precision", "raw_value", "preserve_order"] }
 quick-xml = "0.38"
 evtx = { version="0.17", default-features=false }
 tempfile = "3"

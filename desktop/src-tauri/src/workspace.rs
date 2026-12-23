@@ -53,6 +53,64 @@ fn validate_query(value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn validate_reading(reading: &Value) -> Result<()> {
+    if !reading.is_object()
+        || reading.get("preset").is_some_and(|value| {
+            !matches!(value.as_str(), Some("auto" | "general" | "http" | "json"))
+        })
+        || reading
+            .get("chartOpen")
+            .is_some_and(|value| !value.is_boolean())
+        || reading.get("detailTab").is_some_and(|value| {
+            !value.is_null()
+                && !matches!(value.as_str(), Some("fields" | "raw" | "context" | "trace"))
+        })
+        || [("detailWidth", 320..=800), ("detailHeight", 160..=1600)]
+            .iter()
+            .any(|(key, range)| {
+                reading.get(key).is_some_and(|value| {
+                    !value.is_null() && value.as_u64().is_none_or(|size| !range.contains(&size))
+                })
+            })
+    {
+        return Err("工作区阅读设置无效".into());
+    }
+    if let Some(layouts) = reading.get("layouts") {
+        for (name, layout) in layouts.as_object().ok_or("工作区布局无效")? {
+            if !matches!(name.as_str(), "general" | "http" | "json") || !layout.is_object() {
+                return Err("工作区表格预设无效".into());
+            }
+            validate_layout(layout)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_layout(layout: &Value) -> Result<()> {
+    if !["order", "hidden"].iter().all(|key| {
+        layout[*key]
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(Value::is_string))
+    }) || layout["widths"].as_object().is_none_or(|widths| {
+        widths
+            .values()
+            .any(|width| !(width.is_number() || width.is_string()))
+    }) {
+        return Err("工作区列设置无效".into());
+    }
+    if let Some(pinned) = layout.get("pinned")
+        && (!pinned.is_array()
+            || pinned
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| !item.is_string()))
+    {
+        return Err("固定列设置无效".into());
+    }
+    Ok(())
+}
+
 fn validate_view(version: u32, view: &Value) -> Result<()> {
     if !matches!(version, 1 | 2) || !view.is_object() {
         return Err("无法识别工作区版本或布局".into());
@@ -100,28 +158,11 @@ fn validate_view(version: u32, view: &Value) -> Result<()> {
             return Err("高亮规则无效".into());
         }
     }
-    if let Some(layout) = view.get("layout")
-        && (!["order", "hidden"].iter().all(|key| {
-            layout[*key]
-                .as_array()
-                .is_some_and(|entries| entries.iter().all(Value::is_string))
-        }) || layout["widths"].as_object().is_none_or(|widths| {
-            widths
-                .values()
-                .any(|width| !(width.is_number() || width.is_string()))
-        }))
-    {
-        return Err("工作区列设置无效".into());
+    if let Some(layout) = view.get("layout") {
+        validate_layout(layout)?;
     }
-    if let Some(pinned) = view.get("layout").and_then(|layout| layout.get("pinned"))
-        && (!pinned.is_array()
-            || pinned
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| !item.is_string()))
-    {
-        return Err("固定列设置无效".into());
+    if let Some(reading) = view.get("reading") {
+        validate_reading(reading)?;
     }
     if view.get("wrap").is_some_and(|wrap| !wrap.is_boolean()) {
         return Err("换行设置无效".into());

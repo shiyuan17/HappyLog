@@ -36,6 +36,38 @@ fn run(library: &mut Library, token: u64, mut options: Value) -> Value {
 }
 
 use happylog::{ExportRequest, ExportStatus, ReportRequest, filter};
+
+#[test]
+fn json_table_preserves_order_and_exports_masked_source_fields() {
+    let (dir, mut library) = fixtures(&[(
+        "source.jsonl",
+        "{\"z\":1,\"request\":\"req09\",\"duration\":\"2s\",\"user\":{\"id\":42},\"password\":\"secret10\",\"a\":0}\n",
+    )]);
+    run(&mut library, 1, json!({"ids":[1]}));
+    let plan = library
+        .export_plan(ExportRequest {
+            ids: vec![1],
+            token: Some(1),
+            filtered: true,
+            selected: None,
+            partial: false,
+        })
+        .unwrap();
+    let preview = plan.preview().unwrap();
+    let raw = preview["first"]["raw"].as_str().unwrap();
+    assert!(raw.starts_with("{\"z\":1,\"request\""));
+    assert!(!raw.contains("secret10"));
+    let path = dir.path().join("fields.tsv");
+    let columns = ["request", "duration", "user.id", "password"]
+        .map(|key| format!("json:{key}"))
+        .to_vec();
+    plan.save_format(&path, "tsv", Some(columns), false, &ExportStatus::default())
+        .unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.starts_with("request\tduration\tuser.id\tpassword"));
+    assert!(text.contains("req09\t2s\t42\t"));
+    assert!(!text.contains("secret10"));
+}
 use std::io::Write;
 
 #[test]
