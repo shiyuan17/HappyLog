@@ -6,7 +6,8 @@ import {day,clock} from './Search'
 const invoke=window.__TAURI__.core.invoke
 const stamp=value=>value==null?'无时间':day(value)+' '+clock(value)
 function Groups({query,files}){
-  const {token,summary,message}=useReport(query)
+  const [range,selectRange]=useState(null)
+  const {token,summary,message}=useReport({...query,...(range?{range}: {})})
   const [groups,setGroups]=useState(null)
   const [start,setStart]=useState(0)
   const [selected,select]=useState(null)
@@ -60,8 +61,11 @@ function Groups({query,files}){
         <div className="lineup"><b>{current.total} 次 · 异常占比 {(current.total*100/total).toFixed(1)}% · {current.traces} 个请求</b>
           <button className="push btn" onClick={()=>{exclude([...skip,{id:current.id,total:current.total}]);page(0)}}>排除此组</button>
         </div>
-        {current.first!=null&&<><div className="trend">{trend.map((value,index)=><i key={index} title={value+' 条'} style={{height:value*100/Math.max(...trend,1)+'%'}}/>)}</div>
-        <small>{stamp(current.first)} – {stamp(current.last)}</small></>}
+        {current.first!=null&&<><div className="trend" aria-label="聚类迷你趋势">{trend.map((value,index)=>{
+          const width=(current.last-current.first)/40+1,from=current.first+index*width
+          return <button key={index} aria-label={stamp(from)+' '+value+' 条'} title={value+' 条 · 点击只看该时段'} onClick={()=>selectRange([from,Math.min(current.last+1,from+width)])} style={{height:Math.max(1,value*100/Math.max(...trend,1))+'%'}}><i title={value+' 条'}/></button>
+        })}</div>
+        <div className="trend-caption"><small>{stamp(current.first)} – {stamp(current.last)} · 点击柱筛选该时段</small>{range&&<button onClick={()=>selectRange(null)}>清除时段</button>}</div></>}
         <div className="lineup"><h3>成员 {offset+1}–{offset+members.length}</h3>
           <button className="push" disabled={!offset} onClick={()=>page(offset-64)}>上一页</button>
           <button disabled={offset+64>=current.total} onClick={()=>page(offset+64)}>下一页</button>

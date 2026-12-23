@@ -4,6 +4,28 @@ const modes={sources:'来源对比',ranges:'时段对比',traces:'Trace 对比'}
 const labels={new:'新增 NEW',surge:'激增 SURGE',drop:'减少 DROP',same:'稳定'}
 const fmt=value=>value?.toLocaleString('zh-CN',{maximumFractionDigits:2})??'—'
 const delta=value=>(value>0?'+':'')+fmt(value)
+const distribution=[['平均','avg_ms'],['P50','p50_ms'],['P95','p95_ms'],['P99','p99_ms'],['最大','max_ms']]
+function DifferenceChart({data}){
+  const rows=distribution.flatMap(([label,key])=>{
+    const left=data.left?.[key],right=data.right?.[key]
+    return Number.isFinite(left)&&Number.isFinite(right)?[{label,left,right,difference:right-left}]:[]
+  })
+  if(!rows.length)return null
+  const maximum=Math.max(1,...rows.map(row=>Math.abs(row.difference)))
+  return <section className="difference-chart" aria-label="A/B 耗时差异图">
+    <h3>A/B 耗时差异图</h3>
+    <div className="difference-legend"><span><i className="slower"/>B 比 A 慢</span><span><i className="faster"/>B 比 A 快</span><small>每行以同一中心为 0，长度按本组最大差归一化</small></div>
+    {rows.map(row=><div className="difference-row" key={row.label}>
+      <b>{row.label}</b>
+      <small>A {fmt(row.left)}</small>
+      <div className="difference-track" title={`${row.label} ${delta(row.difference)} ms`}>
+        <i className={row.difference>=0?'slower':'faster'} style={{width:Math.abs(row.difference)*48/maximum+'%',[row.difference>=0?'left':'right']:'50%'}}/>
+      </div>
+      <strong className={row.difference>0?'slower':row.difference<0?'faster':''}>{delta(row.difference)} ms</strong>
+      <small>B {fmt(row.right)}</small>
+    </div>)}
+  </section>
+}
 function local(stamp){
   if(stamp==null)return ''
   const time=new Date(stamp/1000)
@@ -63,6 +85,7 @@ export default function Compare({files,ids,result,close,locate}){
       {error&&<p role="alert">{error}</p>}
       {data&&<>
         <div className="delta">耗时 <b>{delta(data.deltas.total_ms)} ms</b>　P95 {delta(data.deltas.p95_ms)} ms　错误率 {delta(data.deltas.error_rate*100)} 个百分点</div>
+        <DifferenceChart data={data}/>
         <h3>分阶段耗时对比</h3>
         {stages.map((stage,index)=><div key={index} className={'stage '+(stage.bottleneck?'bottleneck':'')}>
           <b>{stage.label} · {delta(stage.delta_ms)} ms {stage.bottleneck?'最大瓶颈':''}</b>

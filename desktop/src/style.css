@@ -2,19 +2,17 @@
 @font-face{font-family:Jet;src:url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');font-weight:100 800}
 *{box-sizing:border-box}
 body,h1,h2,h3,h4,h5,pre,p,dl,dd{margin:0}
-body{font-family:Inter,'PingFang SC','Microsoft YaHei',sans-serif;background:#101318}
+body{font-family:var(--hl-font-sans);background:#101318}
 .app{
-  color-scheme:dark;--bg:#0f1216;--side:#15191e;--panel:#171c22;--raised:#1a2026;--hover:#20262e;--hair:#222830;--edge:#292f37;--border:#353c45;
-  --text:#edf1f5;--main:#d4dbe3;--secondary:#a7b1be;--muted:#8c98a9;--faint:#687483;--mint:#4adbc4;--red:#ff7d84;--amber:#f5ba61;--blue:#7eb1fa;--purple:#ad9af8;--debug:#99aafa;
-  --active:#163430;--wash:#132826;--mono:Jet,'SF Mono',Consolas,'PingFang SC','Microsoft YaHei',monospace;
-  display:flex;height:100dvh;width:100%;overflow:hidden;color:var(--main);background:var(--bg);font-size:14px;line-height:1.45;letter-spacing:.01em;--pad:24px;--row:42px;
+  display:flex;height:100dvh;width:100%;overflow:hidden;color:var(--hl-color-text-primary);background:var(--hl-color-canvas);font-size:var(--hl-font-size-lg);line-height:var(--hl-line-normal);letter-spacing:.01em;--pad:var(--hl-space-6);--row:var(--hl-log-row-height-comfortable);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums
 }
-.app.light{
-  color-scheme:light;--bg:#fff;--side:#f6f8fa;--panel:#f7f9fb;--raised:#fff;--hover:#edf1f5;--hair:#ecf0f3;--edge:#dfe5eb;--border:#d4dce3;
-  --text:#101d2b;--main:#233347;--secondary:#4e6072;--muted:#5d6e81;--faint:#8695a4;--mint:#007e70;--red:#c63542;--amber:#a55e00;--blue:#215eba;--purple:#6d46c6;--debug:#4c5db2;--active:#d9f3ec;--wash:#edfaf7
-}
-.app.compact{--row:32px}
+.app.compact{--row:var(--hl-log-row-height-compact)}
+.app.compact main>header{height:var(--hl-header-height-compact)}
+.app.compact .search{height:var(--hl-search-height-compact)}
+.app.compact main>.tabs{height:var(--hl-tabs-height-compact)}
+.app.compact main>.head{height:var(--hl-column-head-height-compact)}
+.app.compact main>footer{height:var(--hl-footer-height-compact)}
 [data-tauri-drag-region]{user-select:none}
 [data-tauri-drag-region] .brand{pointer-events:none}
 .mac.collapsed main>header{padding-left:88px}
@@ -27,10 +25,10 @@ body{font-family:Inter,'PingFang SC','Microsoft YaHei',sans-serif;background:#10
 .window-controls button:last-child:hover{background:#c63542;color:white}
 .windows main>header,.windows .welcome header{padding-right:130px}
 button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
-button{display:inline-flex;gap:8px;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;background:none;border:none;padding:0;white-space:nowrap;transition:color .12s,background-color .12s,border-color .12s}
+button{display:inline-flex;gap:var(--hl-space-2);align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;background:none;border:none;padding:0;white-space:nowrap;transition:color var(--hl-motion-fast) var(--hl-ease-standard),background-color var(--hl-motion-fast) var(--hl-ease-standard),border-color var(--hl-motion-fast) var(--hl-ease-standard)}
 button:disabled{opacity:.38;cursor:default}
 button:hover:not(:disabled){color:var(--text)}
-button:focus-visible,[tabindex]:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
+button:focus-visible,[tabindex]:focus-visible,select:focus-visible,:is(input,textarea):focus-visible{outline:var(--hl-focus-width) solid var(--hl-color-focus);outline-offset:-2px}
 input{outline:none;min-width:0;background:none;border:none}
 svg.tabler-icon{width:18px;height:18px;stroke-width:1.75;flex-shrink:0}
 svg.caret,.period svg,.chip svg{width:14px;height:14px}

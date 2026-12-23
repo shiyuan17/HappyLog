@@ -1,0 +1,247 @@
+/*
+ * HappyLog design tokens
+ * primitive -> semantic -> component -> product
+ * Components should consume the highest applicable layer. Legacy names at the
+ * end exist only for incremental migration; --mint is not a semantic token.
+ */
+:root {
+  /* primitive: typography, geometry, motion */
+  --hl-font-sans: Inter, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --hl-font-mono: Jet, "SF Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  --hl-font-size-xs: 11px;
+  --hl-font-size-sm: 12px;
+  --hl-font-size-md: 13px;
+  --hl-font-size-lg: 14px;
+  --hl-line-tight: 1.35;
+  --hl-line-normal: 1.45;
+  --hl-line-code: 1.65;
+  --hl-space-0: 0;
+  --hl-space-1: 4px;
+  --hl-space-2: 8px;
+  --hl-space-3: 12px;
+  --hl-space-4: 16px;
+  --hl-space-5: 20px;
+  --hl-space-6: 24px;
+  --hl-radius-xs: 4px;
+  --hl-radius-sm: 6px;
+  --hl-radius-md: 8px;
+  --hl-radius-lg: 10px;
+  --hl-radius-xl: 12px;
+  --hl-radius-pill: 999px;
+  --hl-border-width: 1px;
+  --hl-focus-width: 2px;
+  --hl-control-xs: 24px;
+  --hl-control-sm: 30px;
+  --hl-control-md: 36px;
+  --hl-control-lg: 40px;
+  --hl-header-height: 70px;
+  --hl-header-height-compact: 54px;
+  --hl-search-height-compact: 36px;
+  --hl-tabs-height-compact: 36px;
+  --hl-column-head-height-compact: 28px;
+  --hl-footer-height-compact: 32px;
+  --hl-shadow-1: 0 4px 12px #0003;
+  --hl-shadow-2: 0 8px 24px #0004;
+  --hl-shadow-3: 0 12px 36px #0005;
+  --hl-motion-fast: 90ms;
+  --hl-motion-normal: 140ms;
+  --hl-ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --hl-z-sticky: 2;
+  --hl-z-popover: 8;
+  --hl-z-drawer: 10;
+  --hl-z-menu: 20;
+  --hl-z-toast: 30;
+  --hl-z-drag: 40;
+
+  /* primitive: chart and categorical palette */
+  --hl-chart-1: #58b8ff;
+  --hl-chart-2: #4adbc4;
+  --hl-chart-3: #f5ba61;
+  --hl-chart-4: #ad9af8;
+  --hl-chart-5: #ff7d84;
+  --hl-chart-6: #7eb1fa;
+  --hl-chart-7: #e18bd0;
+  --hl-chart-8: #9ccf59;
+
+  /* semantic: dark theme */
+  color-scheme: dark;
+  --hl-color-canvas: #0f1216;
+  --hl-color-side: #15191e;
+  --hl-color-panel: #171c22;
+  --hl-color-raised: #1a2026;
+  --hl-color-hover: #20262e;
+  --hl-color-hairline: #222830;
+  --hl-color-edge: #292f37;
+  --hl-color-border: #353c45;
+  --hl-color-text: #edf1f5;
+  --hl-color-text-primary: #d4dbe3;
+  --hl-color-text-secondary: #a7b1be;
+  --hl-color-text-muted: #8c98a9;
+  --hl-color-text-faint: #687483;
+  --hl-color-action: #2766f2;
+  --hl-color-action-hover: #1d55d1;
+  --hl-color-action-text: #83afff;
+  --hl-color-action-subtle: #203659;
+  --hl-color-on-action: #fff;
+  --hl-color-focus: #83afff;
+  --hl-color-success: #4adbc4;
+  --hl-color-warning: #f5ba61;
+  --hl-color-danger: #ff7d84;
+  --hl-color-info: #7eb1fa;
+  --hl-color-violet: #ad9af8;
+  --hl-color-selection: #203659;
+  --hl-color-wash: #182942;
+
+  /* semantic: log level */
+  --hl-color-log-debug: #adb8ce;
+  --hl-color-log-info: #6799f8;
+  --hl-color-log-warn: #f9bb50;
+  --hl-color-log-error: #f36a71;
+  --hl-color-log-fatal: #ff4f6d;
+
+  /* semantic: HTTP outcome */
+  --hl-color-http-info: #7eb1fa;
+  --hl-color-http-success: #58c9a5;
+  --hl-color-http-redirect: #63c7dc;
+  --hl-color-http-client: #f5ba61;
+  --hl-color-http-server: #ff7d84;
+  --hl-color-http-unknown: #8c98a9;
+
+  /* semantic: latency bands (milliseconds) */
+  --hl-color-duration-fast: #58c9a5;
+  --hl-color-duration-normal: #7eb1fa;
+  --hl-color-duration-slow: #f5ba61;
+  --hl-color-duration-critical: #ff7d84;
+
+  /* semantic: charts and A/B difference */
+  --hl-chart-grid: #2a323b;
+  --hl-chart-axis: #8c98a9;
+  --hl-chart-p50: #4adbc4;
+  --hl-chart-p95: #7eb1fa;
+  --hl-chart-p99: #f5ba61;
+  --hl-chart-heat-low: #173a45;
+  --hl-chart-heat-mid: #276c78;
+  --hl-chart-heat-high: #58d5c3;
+  --hl-color-diff-added: #58c9a5;
+  --hl-color-diff-removed: #ff7d84;
+  --hl-color-diff-changed: #f5ba61;
+  --hl-color-diff-same: #8c98a9;
+
+  /* component */
+  --hl-control-bg: var(--hl-color-raised);
+  --hl-control-bg-hover: var(--hl-color-hover);
+  --hl-control-border: var(--hl-color-border);
+  --hl-control-radius: var(--hl-radius-sm);
+  --hl-control-focus: 0 0 0 var(--hl-focus-width) color-mix(in srgb, var(--hl-color-focus) 48%, transparent);
+  --hl-surface-menu: var(--hl-color-raised);
+  --hl-surface-dialog: var(--hl-color-panel);
+  --hl-overlay-backdrop: #000a;
+  --hl-chart-height-compact: 132px;
+  --hl-chart-height-expanded: 220px;
+  --hl-chart-bar-radius: var(--hl-radius-xs);
+  --hl-chart-gap: var(--hl-space-2);
+
+  /* product */
+  --hl-log-row-height-comfortable: 42px;
+  --hl-log-row-height-compact: 32px;
+  --hl-trace-row-height: 34px;
+  --hl-trace-lane-height: 22px;
+  --hl-trace-bar-height: 10px;
+  --hl-trace-width-label: 26%;
+  --hl-trace-width-metrics: 186px;
+  --hl-analysis-dialog-width: 850px;
+  --hl-analysis-metrics-columns: 4;
+  --hl-analysis-chart-min-height: 128px;
+  --hl-chart-max-height: 32vh;
+
+  /* legacy bridge: never use for new semantic intent */
+  --bg: var(--hl-color-canvas);
+  --side: var(--hl-color-side);
+  --panel: var(--hl-color-panel);
+  --raised: var(--hl-color-raised);
+  --hover: var(--hl-color-hover);
+  --hair: var(--hl-color-hairline);
+  --edge: var(--hl-color-edge);
+  --border: var(--hl-color-border);
+  --text: var(--hl-color-text);
+  --main: var(--hl-color-text-primary);
+  --secondary: var(--hl-color-text-secondary);
+  --muted: var(--hl-color-text-muted);
+  --faint: var(--hl-color-text-faint);
+  --mint: var(--hl-color-action-text);
+  --red: var(--hl-color-danger);
+  --amber: var(--hl-color-warning);
+  --blue: var(--hl-color-info);
+  --purple: var(--hl-color-violet);
+  --debug: var(--hl-color-violet);
+  --active: var(--hl-color-selection);
+  --wash: var(--hl-color-wash);
+  --mono: var(--hl-font-mono);
+}
+
+.app.light {
+  color-scheme: light;
+  --hl-color-canvas: #fff;
+  --hl-color-side: #f6f8fc;
+  --hl-color-panel: #fff;
+  --hl-color-raised: #fff;
+  --hl-color-hover: #edf1f5;
+  --hl-color-hairline: #edf0f5;
+  --hl-color-edge: #e3e8ef;
+  --hl-color-border: #d4dce3;
+  --hl-color-text: #101d2b;
+  --hl-color-text-primary: #233347;
+  --hl-color-text-secondary: #4e6072;
+  --hl-color-text-muted: #5d6e81;
+  --hl-color-text-faint: #8695a4;
+  --hl-color-action: #2766f2;
+  --hl-color-action-hover: #1d55d1;
+  --hl-color-action-text: #235fe9;
+  --hl-color-action-subtle: #e6eeff;
+  --hl-color-focus: #235fe9;
+  --hl-color-success: #007e70;
+  --hl-color-warning: #a55e00;
+  --hl-color-danger: #c63542;
+  --hl-color-info: #215eba;
+  --hl-color-violet: #6d46c6;
+  --hl-color-selection: #e6eeff;
+  --hl-color-wash: #f0f5ff;
+  --hl-color-log-debug: #66758c;
+  --hl-color-log-info: #2766f2;
+  --hl-color-log-warn: #a55e00;
+  --hl-color-log-error: #c63542;
+  --hl-color-log-fatal: #9f1830;
+  --hl-color-http-info: #215eba;
+  --hl-color-http-success: #007e70;
+  --hl-color-http-redirect: #08798d;
+  --hl-color-http-client: #a55e00;
+  --hl-color-http-server: #c63542;
+  --hl-color-http-unknown: #5d6e81;
+  --hl-color-duration-fast: #007e70;
+  --hl-color-duration-normal: #215eba;
+  --hl-color-duration-slow: #a55e00;
+  --hl-color-duration-critical: #c63542;
+  --hl-chart-grid: #dfe5eb;
+  --hl-chart-axis: #5d6e81;
+  --hl-chart-p50: #007e70;
+  --hl-chart-p95: #215eba;
+  --hl-chart-p99: #a55e00;
+  --hl-chart-heat-low: #e6f6f3;
+  --hl-chart-heat-mid: #8bd5ca;
+  --hl-chart-heat-high: #087f73;
+  --hl-color-diff-added: #007e70;
+  --hl-color-diff-removed: #c63542;
+  --hl-color-diff-changed: #a55e00;
+  --hl-color-diff-same: #5d6e81;
+  --hl-shadow-1: 0 4px 12px #26364a14;
+  --hl-shadow-2: 0 8px 24px #26364a1f;
+  --hl-shadow-3: 0 12px 36px #26364a29;
+  --hl-overlay-backdrop: #17203055;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hl-motion-fast: 1ms;
+    --hl-motion-normal: 1ms;
+  }
+}

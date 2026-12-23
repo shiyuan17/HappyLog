@@ -7,6 +7,7 @@ import {I18nContext,useT,setZone} from './i18n'
 import Compare from './Compare'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
+import './tokens.css'
 import logo from './happylog.svg'
 import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
  IconClipboard,IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
@@ -147,7 +148,7 @@ function App({settings,saveSettings}){
   const resizeColumn=useRef(null)
   const draggingColumn=useRef(null)
   const [light,setLight]=useState(localStorage.theme?localStorage.theme==='light':!matchMedia('(prefers-color-scheme: dark)').matches)
-  const [compact,setCompact]=useState(false)
+  const [compact,setCompact]=useState(true)
   const [collapsed,setCollapsed]=useState(false)
   const [drawer,setDrawer]=useState(false)
   const [sidebarWidth,setSidebarWidth]=useState(()=>clampSidebar(Number(localStorage.sidebarWidth)||(window.innerWidth<=1080?195:220)))

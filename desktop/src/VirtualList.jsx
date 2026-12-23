@@ -1,4 +1,5 @@
 import React,{useLayoutEffect,useRef,useState} from 'react'
+import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 
 export async function invokeWindow(command,args){
   const query=command==='query_window'
@@ -38,7 +39,7 @@ function Overview({count,rows,start,result,marks,jump,viewport}){
   </button>
 }
 export default function VirtualList({ref,children,rows,start,count,compact,result,marks,jump,onWindow,loading,follow,onScroll,...props}){
-  const height=compact?32:42
+  const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
   const [viewport,set]=useState({first:0,length:1})
   const requested=useRef(null)

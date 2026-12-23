@@ -6,6 +6,8 @@ test.beforeAll(async()=>{server=await preview({preview:{host:'127.0.0.1',port:0}
 test.afterAll(async()=>{await server.close()})
 test.use({viewport:{width:1440,height:940},timezoneId:'UTC',colorScheme:'dark'})
 test.beforeEach(async({page})=>{
+  page.on('pageerror',error=>console.error('PAGEERROR',error.message))
+  page.on('console',message=>{if(message.type()==='error')console.error('CONSOLE',message.text())})
   await page.addInitScript(()=>{
     const origin=1767225600000000,width=1000000
     const rows=Array.from({length:40},(_,index)=>({
@@ -26,8 +28,13 @@ test.beforeEach(async({page})=>{
           const query=queries[args.token]
           const summary={count:40,errors:[],origin,width,firstStamp:origin,lastStamp:origin+width*3,levels:{INFO:40},
             bins:[{INFO:1},{INFO:3},{INFO:4}],knownFields:['request.id','bytes'],facets:{service:[['api',12],['db',8]],level:[['INFO',40]]}}
-          if(query.related)Object.assign(summary,{from:origin,until:origin+width,tree:rows.slice(0,3).map((row,index)=>({...row,
-            depth:index,has_children:index!==2,start:origin+index*1000,ms:[100,60,20][index],self_ms:[40,40,20][index],clock_skew:index===2}))})
+          if(query.related){const tree=location.search.includes('perf')?Array.from({length:2000},(_,index)=>({
+            id:1,line:index+1,span:'S'+index,service:['gateway','api','db','cache'][index%4],message:'span '+index,raw:'raw '+index,level:'INFO',record_type:'span',
+            depth:index<24?index:index%24,has_children:index<23,start:origin+(index%900)*1000,finish:origin+(index%900+1+(index%99))*1000,ms:1+(index%99),self_ms:index%17,self_coverage_complete:true
+          })):rows.slice(0,3).map((row,index)=>({...row,
+            span:'R'+index,record_type:'span',depth:index,has_children:index!==2,start:origin+index*1000,finish:origin+index*1000+[100000,60000,20000][index],ms:[100,60,20][index],self_ms:[40,40,20][index],clock_skew:index===2}))
+            const trace_analysis={elapsed_ms:tree.length>3?1000:100,coverage:tree.length>3?[]:[{service:'gateway',spans:2,timed:2,total_ms:160,union_ms:100,self_ms:80,coverage_pct:100},{service:'db',spans:1,timed:1,total_ms:20,union_ms:20,self_ms:20,coverage_pct:20}],quality:{timed:tree.length,events:0,annotations:0,orphan:0,clock_skew:tree.length>3?0:1}}
+            Object.assign(summary,{from:origin,until:origin+width,tree,trace_analysis})}
           if(query.facet_fields?.includes('request.id'))summary.facets['request.id']=[['first',1]]
           if(query.expression?.includes('| stats'))summary.statsTable={columns:['service','count'],rows:[['api',12],['db',8]],groups:2}
           if(query.analysis)Object.assign(summary,{groups:[],events:40,stats:{total:0}})
@@ -39,7 +46,15 @@ test.beforeEach(async({page})=>{
         case 'locate':return args.target.line-1
         case 'validate_expression':return args.expression.includes('[')?{ok:false,message:'正则无效',start:6,end:9}:{ok:true,has_pipeline:args.expression.includes('| stats')}
         case 'facet_values':return args.field==='service'?[['api',12],['db',8]]:[['rare-42',1]]
-        case 'query_metrics':return {origin,width,bins:[1,2,3].map(value=>({count:1,p50:value,p95:value*2,p99:value*3})),groups:[{label:'orders',p95:100,count:3}]}
+        case 'query_metrics':return {origin,width,field:args.field,group_by:args.groupBy,
+          bins:[1,2,3].map((value,index)=>({count:1,p50:value,p95:value*2,p99:value*3,stamp:origin+index*width})),
+          groups:[{label:'orders',p95:100,count:3,avg:50,p99:90,approximate:false}],
+          sample:{matched:40,valid:38,invalid:0,missing:2,approximate:false,incomplete:true,sample_limit:2048},
+          histogram:{max:2,buckets:[{label:'≤1 ms',upper:1,count:2},{label:'1–5 ms',upper:5,count:1},{label:'5–10 ms',upper:10,count:1}]},
+          heatmap:{bands:['<25 ms','25–100 ms','100 ms–1 s','≥1 s'],max:2,cells:[[1,0,0,0],[0,1,0,0],[0,0,0,2]]},
+          operations:{truncated:false,http:[{label:'GET /orders/{id}',p95:100,count:30,approximate:false}],sql:[{label:'SELECT total FROM reports',p95:60,count:8,approximate:false}]},
+          outcomes:{total:{failed:3,known:40,errors:1,client:1,server:1},untimed:0,bins:[1,2,3].map((value,index)=>({stamp:origin+index*width,total:10,known:10,failed:index,errors:index?1:0,client:0,server:index?1:0,failure_rate:index/10}))},
+          slowest:[{id:1,line:1,service:'gateway',kind:'http',status:500,value:5000,trace:'trace-a',stamp:origin}]}
         case 'compare_logs':{
           const side={total:40,total_ms:500,errors:1,error_rate:.025,p95_ms:50}
           const lane={bins:[1,3,8],events:rows.map((row,index)=>({...row,rel_ms:index}))}
@@ -113,6 +128,28 @@ test('嵌套瀑布图、折叠、缩放、服务过滤和慢 Span',async({page})
   await tree.getByText('gateway · message 0').click()
   await expect(tree.locator('.proof')).toContainText('raw 0')
 })
+test('同一 Trace 数据切换真实时间轴、可排序列表和服务覆盖',async({page})=>{
+  await page.locator('.event').first().click()
+  await page.getByTitle('同请求',{exact:true}).click()
+  const tree=page.locator('.waterfall').first()
+  const metricCalls=await page.evaluate(()=>window.calls.filter(call=>call.command==='query_metrics').length)
+  await tree.getByRole('tab',{name:'真实时间轴',exact:true}).click()
+  await expect(tree.locator('.flame-node')).toHaveCount(3)
+  await expect(tree.getByLabel('真实时间轴 Flame Chart')).toBeVisible()
+  await tree.getByLabel('搜索 Span').fill('db')
+  await expect(tree.locator('.flame-node')).toHaveCount(1)
+  await tree.getByLabel('搜索 Span').fill('')
+  await tree.getByRole('tab',{name:'Span 列表',exact:true}).click()
+  await expect(tree.locator('.span-table-body [role=row]')).toHaveCount(3)
+  const durationColumn=tree.getByRole('columnheader',{name:/^耗时/})
+  await durationColumn.click()
+  await durationColumn.click()
+  await expect(tree.locator('.span-table-body [role=row]').first()).toContainText('gateway')
+  await tree.getByRole('tab',{name:'服务覆盖',exact:true}).click()
+  await expect(tree.locator('.coverage-view')).toContainText('gateway')
+  await expect(tree.locator('.coverage-view')).toContainText('100%')
+  await expect.poll(async()=>page.evaluate(()=>window.calls.filter(call=>call.command==='query_metrics').length)).toBe(metricCalls)
+})
 test('指标图例和 Top-N，拖选时段',async({page})=>{
   await button(page,'指标趋势 (P50/P95/P99)').click()
   await expect(page.locator('.metrics-top')).toContainText('orders')
@@ -123,6 +160,25 @@ test('指标图例和 Top-N，拖选时段',async({page})=>{
   await page.mouse.move(box.x+box.width*.6,box.y+40)
   await page.mouse.up()
   await expect.poll(async()=> (await last(page,'search')).query.range).toEqual([1767225600000000,1767225602000000])
+})
+test('指标直方图、延迟热力、HTTP/SQL Top N、失败率和日志联动',async({page})=>{
+  await button(page,'指标趋势 (P50/P95/P99)').click()
+  await expect(page.locator('.metrics-sample')).toContainText('不完整样本')
+  await page.getByRole('tab',{name:'耗时分布',exact:true}).click()
+  await expect(page.getByLabel('耗时直方图')).toBeVisible()
+  await page.getByRole('tab',{name:'延迟热力',exact:true}).click()
+  await expect(page.locator('.heatmap-row button')).toHaveCount(12)
+  await page.locator('.heatmap-row button').first().click()
+  await expect.poll(async()=> (await last(page,'search')).query.range).toEqual([1767225600000000,1767225601000000])
+  await page.getByRole('tab',{name:'HTTP / SQL Top N',exact:true}).click()
+  await expect(page.locator('.operation-grid')).toContainText('GET /orders/{id}')
+  await expect(page.locator('.operation-grid')).toContainText('SELECT total FROM reports')
+  await expect(page.locator('.slowest-ranking')).toContainText('5,000 ms')
+  await page.getByRole('tab',{name:'失败率',exact:true}).click()
+  await expect(page.getByLabel('失败率趋势图')).toBeVisible()
+  await page.getByRole('tab',{name:'HTTP / SQL Top N',exact:true}).click()
+  await page.locator('.slowest-ranking button').first().click()
+  await expect.poll(async()=> (await last(page,'search')).query.include.trace).toEqual(['trace-a'])
 })
 test('来源、时段、Trace 对比及模式差异、滚动、原文',async({page})=>{
   await button(page,'对比').click()
@@ -186,4 +242,62 @@ test('440px 深浅主题下对比与趋势面板不横向溢出',async({page})=>
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(440)
     await page.getByTitle('切换'+theme).first().click()
   }
+})
+test('紧凑虚拟行高、密度切换与目标视口不发生页面溢出',async({page})=>{
+  await page.setViewportSize({width:1440,height:900})
+  await page.getByTitle('时间分布',{exact:true}).click()
+  await expect(page.locator('.timeline')).toHaveCount(0)
+  const tokens=await page.evaluate(()=>{
+    const style=getComputedStyle(document.querySelector('.app'))
+    return {comfortable:style.getPropertyValue('--hl-log-row-height-comfortable').trim(),compact:style.getPropertyValue('--hl-log-row-height-compact').trim(),canvas:style.getPropertyValue('--hl-color-canvas').trim()}
+  })
+  expect(tokens).toMatchObject({comfortable:'42px',compact:'32px'})
+  const visibleRows=await page.locator('.event').evaluateAll(rows=>{
+    const list=rows[0].closest('.list').getBoundingClientRect()
+    return rows.filter(row=>{const box=row.getBoundingClientRect();return box.top>=list.top-1&&box.bottom<=list.bottom+1}).length
+  })
+  expect(visibleRows).toBeGreaterThanOrEqual(22)
+  await page.getByTitle('紧凑行高').click()
+  await expect(page.locator('.event').first()).toHaveCSS('height','42px')
+  await page.getByTitle('紧凑行高').click()
+  await expect(page.locator('.event').first()).toHaveCSS('height','32px')
+  for(const [width,height] of [[440,480],[1240,800],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height})
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+  }
+  await page.getByTitle('切换浅色').first().click()
+  const lightCanvas=await page.locator('.app').evaluate(element=>getComputedStyle(element).getPropertyValue('--hl-color-canvas').trim())
+  expect(lightCanvas).not.toBe(tokens.canvas)
+})
+test('2000 Span 视图切换、绘制、悬停与缩放性能预算',async({page})=>{
+  test.setTimeout(60000)
+  await page.goto(server.resolvedUrls.local[0]+'?perf')
+  await expect(page.locator('.event').first()).toBeVisible()
+  await page.locator('.event').first().click()
+  await page.getByTitle('同请求',{exact:true}).click()
+  const tree=page.locator('.waterfall').first()
+  await expect(tree.locator('[data-depth]')).toHaveCount(2000)
+  const frame=button=>button.evaluate(element=>new Promise(resolve=>{
+    const start=performance.now()
+    element.click()
+    requestAnimationFrame(()=>resolve(performance.now()-start))
+  }))
+  const viewSwitch=await frame(tree.getByRole('tab',{name:'真实时间轴',exact:true}))
+  await expect(tree.locator('.flame-node')).toHaveCount(2000)
+  const spanDraw=viewSwitch
+  const hover=await tree.locator('.flame-node').nth(500).evaluate(element=>new Promise(resolve=>{
+    const start=performance.now()
+    element.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerId:1}))
+    requestAnimationFrame(()=>resolve(performance.now()-start))
+  }))
+  const frames=[]
+  for(const name of ['放大 +','放大 +','放大 +','缩小 -','缩小 -','缩小 -','放大 +','缩小 -'])frames.push(await frame(tree.getByRole('button',{name,exact:true})))
+  const sorted=[...frames].sort((left,right)=>left-right),p95=sorted[Math.ceil(sorted.length*.95)-1]
+  const waterfallSwitch=await frame(tree.getByRole('tab',{name:'瀑布',exact:true}))
+  const measured={viewSwitch,spanDraw,hover,zoomP95:p95,zoomFrames:frames,waterfallSwitch}
+  console.log('chart-performance',JSON.stringify(measured))
+  expect(viewSwitch).toBeLessThanOrEqual(100)
+  expect(spanDraw).toBeLessThanOrEqual(300)
+  expect(hover).toBeLessThanOrEqual(50)
+  expect(p95).toBeLessThanOrEqual(20)
 })

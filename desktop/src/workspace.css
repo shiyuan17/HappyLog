@@ -1,8 +1,6 @@
-.app{--mint:#83afff;--active:#203659;--wash:#182942;--side:#161c26;--bg:#10141b;--hair:#222b38;--edge:#293344}
-.app.light{--bg:white;--side:#f6f8fc;--panel:#fff;--mint:#235fe9;--blue:#235fe9;--active:#e6eeff;--wash:#f0f5ff;--text:#17233a;--main:#344156;--edge:#e3e8ef;--hair:#edf0f5;--muted:#64738a;--border:#dbe2ed}
-.app button.primary{font-weight:600;background:#2766f2;color:white;border:1px solid #245deb}
-.app button.primary:hover:not(:disabled){background:#1d55d1;color:white;border-color:#1d55d1}
-.app button.primary:disabled{background:color-mix(in srgb,#2766f2 22%,var(--side));border-color:transparent;color:var(--secondary);opacity:1}
+.app button.primary{font-weight:600;background:var(--hl-color-action);color:var(--hl-color-on-action);border:1px solid var(--hl-color-action)}
+.app button.primary:hover:not(:disabled){background:var(--hl-color-action-hover);color:var(--hl-color-on-action);border-color:var(--hl-color-action-hover)}
+.app button.primary:disabled{background:color-mix(in srgb,var(--hl-color-action) 22%,var(--side));border-color:transparent;color:var(--hl-color-text-secondary);opacity:1}
 main{position:relative;min-width:0}
 .navitems,.workspace-actions{display:grid;gap:3px;padding:8px 12px}
 .navitems button,.workspace-actions button{justify-content:flex-start;height:34px;border-radius:7px;padding:0 12px;margin:0;font-size:13px}
@@ -14,10 +12,11 @@ main{position:relative;min-width:0}
 .legend{gap:12px;font-size:12px;margin:0 0 8px}
 .legend i{width:8px;height:8px;border-radius:2px;background:currentColor}
 .legend button[aria-pressed=true]{color:var(--mint)}
-.timeline .bars .INFO{background:#6799f8}
-.timeline .bars .WARN{background:#f9bb50}
-.timeline .bars .ERROR,.timeline .bars .FATAL{background:#f36a71}
-.timeline .bars .DEBUG{background:#adb8ce}
+.timeline .bars .INFO{background:var(--hl-color-log-info)}
+.timeline .bars .WARN{background:var(--hl-color-log-warn)}
+.timeline .bars .ERROR{background:var(--hl-color-log-error)}
+.timeline .bars .FATAL{background:var(--hl-color-log-fatal)}
+.timeline .bars .DEBUG{background:var(--hl-color-log-debug)}
 .app.focused main>.timeline{display:none}
 .event{position:relative}
 .event .flag{position:absolute;left:6px;border:5px solid var(--amber);border-bottom-color:transparent;height:14px}
@@ -143,8 +142,13 @@ dialog.tools.wide-panel[open]{display:flex;align-items:stretch;flex-direction:co
 .pattern[aria-pressed=true],.wide-panel .btn[aria-pressed=true]{border-color:var(--mint);color:var(--mint)}
 .pattern b{font-size:13px;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pattern progress{width:100%;height:5px;accent-color:var(--red)}
-.trend{height:95px;display:flex;gap:4px;align-items:flex-end;margin:18px 0 6px;border-bottom:1px solid var(--edge)}
-.trend i{flex:1;background:var(--red);opacity:.7;border-radius:3px 3px 0 0}
+.trend{height:95px;display:flex;gap:4px;align-items:flex-end;margin:18px 0 6px;border-bottom:1px solid var(--hl-color-edge)}
+.trend button{flex:1;align-items:flex-end;height:100%;padding:0;border-radius:0}
+.trend button:hover{background:var(--hl-color-hover)}
+.trend i{display:block;width:100%;height:100%;background:var(--hl-color-diff-removed);opacity:.72;border-radius:3px 3px 0 0}
+.trend button:focus-visible{outline:var(--hl-focus-width) solid var(--hl-color-focus);outline-offset:-2px}
+.trend-caption{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.trend-caption button{padding:3px 6px;border:1px solid var(--hl-color-border);border-radius:var(--hl-radius-xs);color:var(--hl-color-action-text);font-size:var(--hl-font-size-xs)}
 .members{padding:20px}
 .members details{padding:12px 0;border-bottom:1px solid var(--edge)}
 .members summary{cursor:pointer;font:12px var(--mono);color:var(--secondary)}

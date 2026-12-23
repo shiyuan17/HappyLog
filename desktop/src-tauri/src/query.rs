@@ -1321,15 +1321,15 @@ impl Output {
                 };
                 let end = row["stamp"].as_i64();
                 let ms = row["ms"].as_f64();
-                let begin = end.map(|stamp| {
-                    stamp.saturating_sub((ms.unwrap_or_default() * 1000.).round() as i64)
-                });
+                let begin = end
+                    .zip(ms)
+                    .map(|(stamp, ms)| stamp.saturating_sub((ms * 1000.).round() as i64));
                 let clean = crate::privacy::public(row.clone());
                 let safe = |keys: &[&str]| {
                     keys.iter()
                         .find_map(|key| clean["fields"][*key].as_str().filter(|s| !s.is_empty()))
                 };
-                nodes.push(json!({"id":row["id"],"line":row["line"],"span":safe(&["span","spanId","span_id"]),"parent":safe(&["parent","parentSpanId","parent_span_id"]),"service":clean["service"],"level":clean["level"],"message":clean["message"],"kind":clean["fields"]["kind"],"ms":ms,"start":begin,"stamp":end,"finish":end}));
+                nodes.push(json!({"id":row["id"],"line":row["line"],"span":safe(&["span","spanId","span_id"]),"parent":safe(&["parent","parentSpanId","parent_span_id"]),"service":clean["service"],"level":clean["level"],"message":clean["message"],"kind":clean["fields"]["kind"],"ms":ms,"start":begin,"start_inferred":begin.is_some()&&ms.is_some(),"stamp":end,"finish":end}));
                 insert.execute(params![
                     field(&["span", "spanId", "span_id"]),
                     ms,
@@ -1342,15 +1342,16 @@ impl Output {
         drop(insert);
         self.db
             .execute_batch("CREATE INDEX span_id ON spans(span);COMMIT")?;
-        let (from, until): (Option<i64>, Option<i64>) =
-            self.db
-                .query_row("SELECT min(start),max(finish) FROM spans", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-        self.summary["tree_truncated"] = json!(nodes.len() > 2000);
-        self.summary["tree"] = crate::waterfall::tree(nodes);
-        self.summary["from"] = json!(from);
-        self.summary["until"] = json!(until);
+        let analysis = crate::waterfall::profile(nodes);
+        self.summary["tree_truncated"] = analysis["tree_truncated"].clone();
+        self.summary["tree"] = analysis["tree"].clone();
+        self.summary["from"] = analysis["from"].clone();
+        self.summary["until"] = analysis["until"].clone();
+        self.summary["trace_analysis"] = json!({
+            "elapsed_ms": analysis["trace_elapsed_ms"],
+            "coverage": analysis["coverage"],
+            "quality": analysis["quality"]
+        });
         self.summary["profile"] = json!(true);
         let mut sql=self.db.prepare("SELECT statement,count(*),sum(ms) FROM spans WHERE statement IS NOT NULL GROUP BY statement HAVING count(*)>1 ORDER BY sum(ms) DESC LIMIT 20")?;
         let repeated=sql.query_map([],|row|Ok(json!({"sql":row.get::<_,String>(0)?,"count":row.get::<_,usize>(1)?,"ms":row.get::<_,Option<f64>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;

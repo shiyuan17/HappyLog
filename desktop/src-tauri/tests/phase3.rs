@@ -93,6 +93,53 @@ fn incremental_matches_rebuild_with_filters_facets_and_hit_index() {
 }
 
 #[test]
+fn metrics_are_bounded_complete_and_rank_slow_requests_independently() {
+    let mut rows = (1..=100)
+        .map(|index| {
+            json!({
+                "time":"2026-01-01T00:00:01Z","service":"common","kind":"http","method":"GET",
+                "route":"/orders/{id}","status":if index <= 3 { 500 } else { 200 },"duration_ms":10
+            }).to_string()
+        })
+        .collect::<Vec<_>>();
+    rows.push(json!({"time":"2026-01-01T00:00:01Z","service":"rare-slow","kind":"sql","status":200,"duration_ms":5000,"sql":"SELECT slow"}).to_string());
+    rows.push(json!({"time":"2026-01-01T00:00:01Z","service":"common","kind":"http","method":"GET","route":"/orders/{id}"}).to_string());
+    let data = rows.join("\n");
+    let (_dir, mut library) = fixtures(&[("metrics.jsonl", &data)]);
+    run(&mut library, 93, json!({}));
+    let metrics = library.query_metrics(93, "duration", None, 1).unwrap();
+    assert_eq!(metrics["groups"][0]["label"], "rare-slow");
+    assert_eq!(metrics["groups"][0]["count"], 1);
+    assert_eq!(metrics["groups"][0]["p95"], 5000.);
+    assert_eq!(metrics["slowest"][0]["service"], "rare-slow");
+    assert_eq!(metrics["slowest"][0]["value"], 5000.);
+    assert_eq!(metrics["sample"]["matched"], 102);
+    assert_eq!(metrics["sample"]["valid"], 101);
+    assert_eq!(metrics["sample"]["missing"], 1);
+    assert_eq!(metrics["sample"]["incomplete"], true);
+    assert_eq!(metrics["histogram"]["buckets"][2]["count"], 100);
+    assert_eq!(metrics["histogram"]["buckets"][10]["count"], 1);
+    assert_eq!(metrics["heatmap"]["cells"][0][0], 100);
+    assert_eq!(metrics["heatmap"]["cells"][0][3], 1);
+    assert_eq!(metrics["operations"]["http"][0]["label"], "GET /orders/{id}");
+    assert_eq!(metrics["operations"]["sql"][0]["label"], "SELECT slow");
+    assert_eq!(metrics["outcomes"]["total"]["total"], 102);
+    assert_eq!(metrics["outcomes"]["total"]["known"], 101);
+    assert_eq!(metrics["outcomes"]["total"]["failed"], 3);
+
+    let empty = "{\"time\":\"2026-01-01T00:00:01Z\",\"service\":\"empty\",\"level\":\"INFO\",\"message\":\"no duration\"}\n";
+    let (_dir, mut library) = fixtures(&[("empty.jsonl", empty)]);
+    run(&mut library, 94, json!({}));
+    let metrics = library.query_metrics(94, "duration", None, 10).unwrap();
+    assert_eq!(metrics["sample"]["valid"], 0);
+    assert_eq!(metrics["bins"][0]["avg"], Value::Null);
+    assert_eq!(metrics["groups"], json!([]));
+    assert_eq!(metrics["slowest"], json!([]));
+    assert!(metrics["operations"]["http"].as_array().unwrap().is_empty());
+    assert_eq!(metrics["outcomes"]["bins"][0]["failure_rate"], 0.);
+}
+
+#[test]
 fn pipeline_facets_and_metrics() {
     let data=(1..=40).map(|index|{
     let row=json!({"time":"2026-01-01T00:00:01Z","status":200,"duration_ms":index,"service":if index>30{"other"}else{"app"},"request":{"id":format!("Id-{index:02}")},"token":"topsecret","bytes":index});
@@ -135,8 +182,11 @@ fn pipeline_facets_and_metrics() {
         json!([bin["p50"], bin["p95"], bin["p99"]]),
         json!([20., 38., 40.])
     );
-    assert_eq!(metrics["groups"][0]["count"], 30);
-    assert_eq!(metrics["groups"][0]["label"], "app");
+    assert_eq!(metrics["groups"][0]["count"], 10);
+    assert_eq!(metrics["groups"][0]["label"], "other");
+    assert_eq!(metrics["groups"][0]["p95"], 40.);
+    assert_eq!(metrics["groups_total"], 2);
+    assert_eq!(metrics["slowest"][0]["value"], 40.);
     let global = run(
         &mut library,
         11,
@@ -194,6 +244,61 @@ fn trace_tree_across_pages() {
     assert_eq!(node("orphan")["orphan"], true);
     assert_eq!(node("a")["cycle"], true);
     assert!(!summary.to_string().contains("secret123"));
+}
+
+#[test]
+fn gateway_database_interval_union_regression() {
+    let gateway = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/gateway.jsonl")).unwrap();
+    let database = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/database.log")).unwrap();
+    let (_dir, mut library) = fixtures(&[("gateway.jsonl", &gateway), ("database.log", &database)]);
+    let summary = run(&mut library, 91, json!({"related":"A002"}));
+    let tree = summary["tree"].as_array().unwrap();
+    assert_eq!(tree.len(), 3);
+    let root = tree.iter().find(|node| node["span"] == "R1").unwrap();
+    assert_eq!(root["record_type"], "span");
+    assert_eq!(root["ms"], 5000.);
+    assert_eq!(root["child_union_ms"], 4200.);
+    assert_eq!(root["self_ms"], 800.);
+    assert_eq!(root["start_source"], "inferred");
+    assert_eq!(summary["trace_analysis"]["elapsed_ms"], 5000.);
+    let coverage = summary["trace_analysis"]["coverage"].as_array().unwrap();
+    let report = coverage.iter().find(|row| row["service"] == "report").unwrap();
+    let db = coverage.iter().find(|row| row["service"] == "db").unwrap();
+    assert_eq!(report["union_ms"], 5000.);
+    assert_eq!(report["coverage_pct"], 100.);
+    assert_eq!(db["union_ms"], 4200.);
+    assert_eq!(db["coverage_pct"], 84.);
+    assert_eq!(db["total_ms"], 6600.);
+    assert_eq!(summary["trace_analysis"]["quality"]["inferred_start"], 3);
+    assert_eq!(summary["trace_analysis"]["quality"]["clock_skew"], 0);
+}
+
+#[test]
+fn trace_profile_separates_points_annotations_and_incomplete_spans() {
+    let rows = [
+        json!({"time":"2026-01-01T00:00:10Z","trace":"quality","span":"root","kind":"http","duration_ms":10000,"service":"api","message":"root"}),
+        json!({"time":"2026-01-01T00:00:10Z","trace":"quality","span":"note","kind":"annotation","service":"api","message":"deploy"}),
+        json!({"time":"2026-01-01T00:00:10Z","trace":"quality","span":"orphan","parent":"missing","kind":"sql","duration_ms":2000,"service":"db","message":"orphan"}),
+        json!({"time":"2026-01-01T00:00:10Z","trace":"quality","span":"untimed","parent":"root","kind":"sql","service":"db","message":"untimed"}),
+        json!({"time":"2026-01-01T00:00:10Z","trace":"quality","message":"point","service":"api"}),
+    ].into_iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");
+    let (_dir, mut library) = fixtures(&[("quality.jsonl", &rows)]);
+    let summary = run(&mut library, 92, json!({"related":"quality"}));
+    let tree = summary["tree"].as_array().unwrap();
+    let node = |span: &str| tree.iter().find(|node| node["span"] == span).unwrap();
+    assert_eq!(node("root")["record_type"], "span");
+    assert_eq!(node("note")["record_type"], "annotation");
+    assert_eq!(node("untimed")["record_type"], "span");
+    assert_eq!(node("untimed")["missing_duration"], true);
+    assert_eq!(node("root")["self_coverage_complete"], false);
+    assert_eq!(node("root")["self_ms"], 10000.);
+    let quality = &summary["trace_analysis"]["quality"];
+    assert_eq!(quality["timed"], 2);
+    assert_eq!(quality["events"], 1);
+    assert_eq!(quality["annotations"], 1);
+    assert_eq!(quality["missing_duration"], 1);
+    assert_eq!(quality["orphan"], 1);
+    assert_eq!(quality["untimed_children"], 1);
 }
 
 #[test]
