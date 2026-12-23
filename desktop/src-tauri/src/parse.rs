@@ -38,7 +38,7 @@ pub struct Event {
     pub message: String,
     pub ms: Option<f64>,
     pub issue: String,
-    #[serde(skip)]
+    #[serde(rename = "stamp")]
     pub order: Option<i64>,
 }
 

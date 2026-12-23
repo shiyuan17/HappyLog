@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{File, Metadata},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
 };
 
@@ -389,10 +389,79 @@ impl Default for Library {
         }
     }
 }
+fn log_extension(path: &Path) -> String {
+    let suffix = path.extension().unwrap_or_default().to_string_lossy();
+    if !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Path::new(path.file_stem().unwrap_or_default())
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+    }
+    suffix.to_ascii_lowercase()
+}
+
+#[derive(Default)]
+pub struct LogPaths {
+    files: Vec<PathBuf>,
+    warnings: Vec<String>,
+}
+
+impl LogPaths {
+    pub fn scan(paths: Vec<PathBuf>) -> Self {
+        let mut result = Self::default();
+        for path in paths {
+            if !path.is_dir() {
+                result.files.push(path);
+                continue;
+            }
+            let from = result.files.len();
+            let mut pending = vec![path.clone()];
+            while let Some(dir) = pending.pop() {
+                let entries = match dir.read_dir() {
+                    Ok(entries) => entries,
+                    Err(error) => {
+                        result.warnings.push(format!("{} · {error}", dir.display()));
+                        continue;
+                    }
+                };
+                for entry in entries {
+                    match entry.and_then(|item| Ok((item.path(), item.file_type()?))) {
+                        Ok((child, kind)) if kind.is_dir() => pending.push(child),
+                        Ok((child, kind)) if kind.is_file() => {
+                            if matches!(
+                                log_extension(&child).as_str(),
+                                "txt" | "log" | "json" | "jsonl" | "ndjson" | "xml" | "evtx"
+                            ) {
+                                result.files.push(child);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => result.warnings.push(format!("{} · {error}", dir.display())),
+                    }
+                }
+            }
+            if from == result.files.len() {
+                result.warnings.push(format!(
+                    "{} · 未找到支持的日志文件（含子文件夹）",
+                    path.display()
+                ));
+            }
+            result.files[from..].sort();
+        }
+        result
+    }
+}
+
 impl Library {
     pub fn add(&mut self, paths: Vec<PathBuf>) -> Vec<u32> {
+        self.add_scanned(LogPaths::scan(paths))
+    }
+
+    pub fn add_scanned(&mut self, paths: LogPaths) -> Vec<u32> {
+        self.warnings.extend(paths.warnings);
         let mut added = Vec::new();
-        for path in paths {
+        for path in paths.files {
             let open = || -> Result<PathBuf> { path.canonicalize().map_err(|e| e.to_string()) };
             match open().and_then(|canonical| {
                 if let Some(existing) = self.sources.iter().find(|s| s.path == canonical) {
@@ -400,10 +469,7 @@ impl Library {
                 }
                 self.serial += 1;
                 let mut rule = Rule::default();
-                if matches!(
-                    canonical.extension().and_then(|s| s.to_str()),
-                    Some("jsonl" | "ndjson")
-                ) {
+                if matches!(log_extension(&canonical).as_str(), "jsonl" | "ndjson") {
                     rule.format = "jsonl".into()
                 }
                 let s = Arc::new(Source::open(self.serial, canonical, rule)?);
@@ -444,7 +510,9 @@ impl Library {
         let old = &self.sources[n];
         match action {
             "remove" => {
-                self.queries.iter_mut().for_each(query::Queries::clear);
+                for query in &mut self.queries {
+                    query.invalidate_source(id);
+                }
                 old.ctl.cancel.store(true, Relaxed);
                 self.sources.remove(n);
             }

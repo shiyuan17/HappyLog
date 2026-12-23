@@ -13,6 +13,23 @@ use std::{
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+pub struct Keyword {
+    text: String,
+    field: String,
+    regex: bool,
+    sensitive: bool,
+}
+
+fn pattern(text: &str, regex: bool, sensitive: bool) -> Result<regex::Regex> {
+    let term = if regex { text.to_owned() } else { regex::escape(text) };
+    RegexBuilder::new(&term)
+        .case_insensitive(!sensitive)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 pub struct Query {
     pub analysis: Option<crate::analysis::Settings>,
     pub related: Option<String>,
@@ -22,6 +39,7 @@ pub struct Query {
     pub regex: bool,
     pub sensitive: bool,
     pub find: bool,
+    pub within: Vec<Keyword>,
     pub expression: String,
     pub include: BTreeMap<String, Vec<String>>,
     pub exclude: BTreeMap<String, Vec<String>>,
@@ -33,6 +51,20 @@ pub struct Query {
 }
 
 impl Query {
+    pub(crate) fn condition(&self) -> Result<impl Fn(&Event) -> bool + use<>> {
+        let condition = filter::compile(&self.expression)?;
+        let mut keywords = Vec::new();
+        for term in &self.within {
+            let matcher = pattern(&term.text, term.regex, term.sensitive)?;
+            keywords.push((term.field.clone(), matcher));
+        }
+        Ok(move |event: &Event| {
+            condition(event) && keywords.iter().all(|(field, matcher)| {
+                filter::any_value(event, field, |value| matcher.is_match(value))
+            })
+        })
+    }
+
     pub(crate) fn accepts(
         &self,
         event: &Event,
@@ -82,6 +114,7 @@ fn key(event: &Event, field: &str) -> Key {
 
 #[derive(Default)]
 struct Job {
+    ids: Vec<u32>,
     cancelled: Arc<AtomicBool>,
     progress: Mutex<Value>,
     result: Mutex<Option<Result<Output>>>,
@@ -98,6 +131,25 @@ pub(crate) struct Queries {
     pub(crate) current: Option<(u64, Arc<Mutex<Output>>)>,
 }
 impl Queries {
+    pub fn invalidate_source(&mut self, id: u32) {
+        if let Some((_, job)) = &self.pending
+            && job.ids.contains(&id)
+        {
+            job.cancelled.store(true, Relaxed);
+            self.pending = None;
+        }
+        if self.current.as_ref().is_some_and(|(_, output)| {
+            output
+                .lock()
+                .unwrap()
+                .sources
+                .iter()
+                .any(|source| source.id == id)
+        }) {
+            self.current = None;
+        }
+    }
+
     pub fn clear(&mut self) {
         if let Some((_, job)) = self.pending.take() {
             job.cancelled.store(true, Relaxed)
@@ -138,7 +190,10 @@ impl Library {
         if sources.is_empty() {
             return Err("未选择来源".into());
         }
-        let job = Arc::new(Job::default());
+        let job = Arc::new(Job {
+            ids: query.ids.clone(),
+            ..Default::default()
+        });
         if let Some((_, old)) = self.queries[slot].pending.replace((token, job.clone())) {
             old.cancelled.store(true, Relaxed)
         }
@@ -217,11 +272,36 @@ impl Library {
             .filter_map(|queries| queries.current.as_ref())
             .find(|(active, _)| *active == token)
             .ok_or("结果已更新")?;
-        output
-            .lock()
-            .unwrap()
-            .page(start, hit)
-            .map_err(|error| error.to_string())
+        let output = output.lock().unwrap();
+        let page = output.page(start, hit).map_err(|error| error.to_string())?;
+        let mut page = crate::masked(page);
+        if let Some(regex) = &output.pattern {
+            let marks = |text: &str| {
+                regex.find_iter(text)
+                    .filter(|part| !part.is_empty())
+                    .take(200)
+                    .map(|part| [part.start(), part.end()])
+                    .collect::<Vec<_>>()
+            };
+            for row in page["rows"].as_array_mut().unwrap() {
+                if row["matched"] != true {
+                    continue;
+                }
+                row["marks"] = json!(marks(row["raw"].as_str().unwrap()));
+                if row["message"] != row["raw"] {
+                    row["messageMarks"] = json!(marks(row["message"].as_str().unwrap()));
+                }
+                let mut fields = json!({});
+                for (name, value) in row["fields"].as_object().unwrap().iter().take(40) {
+                    let ranges = marks(value.as_str().unwrap());
+                    if !ranges.is_empty() {
+                        fields[name] = json!(ranges);
+                    }
+                }
+                row["fieldMarks"] = fields;
+            }
+        }
+        Ok(page)
     }
 }
 
@@ -231,22 +311,11 @@ impl Job {
         self.execute(query, sources)
             .map_err(|error| error.to_string())
     }
-    fn execute(&self, query: Query, sources: Vec<Arc<Source>>) -> Fallible<Output> {
-        let condition = filter::compile(&query.expression)?;
-        let pattern = if query.text.is_empty() {
-            None
-        } else {
-            let text = if query.regex {
-                query.text.clone()
-            } else {
-                regex::escape(&query.text)
-            };
-            Some(
-                RegexBuilder::new(&text)
-                    .case_insensitive(!query.sensitive)
-                    .build()?,
-            )
-        };
+    fn execute(&self, mut query: Query, sources: Vec<Arc<Source>>) -> Fallible<Output> {
+        let condition = query.condition()?;
+        let pattern = (!query.text.is_empty())
+            .then(|| pattern(&query.text, query.regex, query.sensitive))
+            .transpose()?;
         let db = Connection::open("")?;
         let cancel = self.cancelled.clone();
         db.progress_handler(2048, Some(move || cancel.load(Relaxed)));
@@ -260,7 +329,7 @@ impl Job {
         };
         db.pragma_update(None, "cache_size", -budget)?;
         db.execute_batch("PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;
-            CREATE TABLE matches(source, line, offset, stamp, level, service, status, hit, first_key, second_key);")?;
+            CREATE TABLE matches(source, line, offset, stamp, level, service, status, kind, type, hit, first_key, second_key);")?;
         let total: u64 = sources.iter().map(|source| source.size()).sum();
         let mut read = 0;
         let mut count = 0u64;
@@ -268,7 +337,13 @@ impl Job {
         let mut processed = 0u64;
         let mut leaders = Vec::<(f64, u32, u64)>::new();
         let mut errors = vec![];
-        let mut insert = db.prepare("INSERT INTO matches VALUES (?,?,?,?,?,?,?,?,?,?)")?;
+        let mut insert = db.prepare("INSERT INTO matches VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")?;
+        let included = query.include.remove("level");
+        let excluded = query.exclude.remove("level");
+        let mut levels = BTreeMap::<String, u64>::new();
+        let mut level_total = 0u64;
+        let (mut service, mut trace, mut duration) = (false, false, false);
+        let (mut kind, mut event_type) = (false, false);
         let analysis = query
             .analysis
             .as_ref()
@@ -286,13 +361,28 @@ impl Job {
                 if analysis.is_none() && !query.find && query.field.is_empty() && pattern.is_some() && !raw_hit{return true}
                 let event=source.parse(mark,end,raw,bad);
                 let hit=raw_hit||pattern.as_ref().is_some_and(|regex|!query.field.is_empty()&&filter::any_value(&event,&query.field,|value|regex.is_match(value)));
-                let accepted=query.accepts(&event,hit,&condition);
+                let eligible=query.accepts(&event,hit,&condition);
+                if eligible && analysis.is_none() {
+                    level_total+=1;
+                    if let Some(total)=levels.get_mut(&event.level) {
+                        *total+=1;
+                    } else if !event.level.is_empty() && levels.len()<25 {
+                        levels.insert(event.level.clone(),1);
+                    }
+                }
+                let selected=|values:&Vec<String>| !event.level.is_empty() && values.contains(&event.level);
+                let accepted=eligible && included.as_ref().is_none_or(selected) && !excluded.as_ref().is_some_and(selected);
                 if let Some(collector)=&analysis{
                     if let Err(error)=collector.record(&db,index,source,&event,accepted){failure=Some(error);return false}
                     count+=u64::from(accepted);
                     return true
                 }
                 if !accepted{return true}
+                service=service || !event.service.trim().is_empty();
+                trace=trace || !event.trace.trim().is_empty();
+                duration|=event.ms.is_some();
+                kind=kind || event.fields.contains_key("kind");
+                event_type=event_type || event.fields.contains_key("type");
                 if query.sort=="duration" && query.desc && let Some(ms)=event.ms {
                     let rank=leaders.partition_point(|leader|leader.0>=ms);
                     if rank<3 {
@@ -301,7 +391,7 @@ impl Job {
                     }
                 }
                 let secondary=if query.second.is_empty() && !query.sort.is_empty() && query.sort!="time"{"time"}else{&query.second};
-                if let Err(error)=insert.execute(params![index,mark.line,mark.offset,event.order,event.level,event.service,event.fields.get("status"),hit,key(&event,&query.sort),key(&event,secondary)]){
+                if let Err(error)=insert.execute(params![index,mark.line,mark.offset,event.order,event.level,event.service,event.fields.get("status"),event.fields.get("kind"),event.fields.get("type"),hit,key(&event,&query.sort),key(&event,secondary)]){
                     failure=Some(error);
                     return false
                 }
@@ -353,7 +443,10 @@ impl Job {
             db.execute_batch("CREATE TABLE found(position);INSERT INTO found SELECT rowid FROM ranked WHERE hit=1 ORDER BY rowid;")?;
         }
         let mut facets = BTreeMap::new();
-        for field in ["level", "service", "status"] {
+        for field in ["level", "service", "status", "kind", "type"] {
+            if (field == "kind" && !kind) || (field == "type" && !event_type) {
+                continue;
+            }
             let mut stmt=db.prepare(&format!("SELECT {field},count(*) FROM matches WHERE {field}<>'' GROUP BY {field} ORDER BY count(*) DESC,{field} LIMIT 25"))?;
             let values = stmt
                 .query_map([], |row| {
@@ -384,7 +477,8 @@ impl Job {
             }
         }
         db.execute_batch("DROP TABLE matches; COMMIT;")?;
-        let summary = json!({"count":count,"hits":hits,"facets":facets,"origin":origin,"width":width,"bins":bins,"missing":missing,"errors":errors});
+        let summary = json!({"count":count,"hits":hits,"facets":facets,"origin":origin,"width":width,"bins":bins,"missing":missing,"errors":errors,
+            "levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
         Ok(Output {
             db,
             sources,
@@ -469,20 +563,8 @@ impl Output {
                     return false;
                 }
                 let event = source.parse(pos, end, raw, bad);
-                let stamp = event.order;
                 let mut data = json!(event);
                 data["matched"] = json!(matched);
-                data["stamp"] = json!(stamp);
-                if matched && let Some(regex) = &self.pattern {
-                    data["marks"] = json!(
-                        regex
-                            .find_iter(raw)
-                            .filter(|part| !part.is_empty())
-                            .take(200)
-                            .map(|part| [part.start(), part.end()])
-                            .collect::<Vec<_>>()
-                    );
-                }
                 rows.push(data);
                 positions
                     .get(rows.len())

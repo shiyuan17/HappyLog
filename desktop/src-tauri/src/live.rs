@@ -317,7 +317,7 @@ impl Source {
 }
 impl Library {
     pub fn pending_matches(&self, query: crate::Query) -> Result<Value> {
-        let condition = crate::filter::compile(&query.expression)?;
+        let condition = query.condition()?;
         let term = if query.regex {
             query.text.clone()
         } else {

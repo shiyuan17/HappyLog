@@ -25,6 +25,35 @@ impl Drop for Temp {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[test]
+fn folders_are_recursive_and_skip_unrelated_files() {
+    let dir = Temp::new("folders");
+    let log = dir.write("日志/服务/app.LOG", "INFO ok\n");
+    dir.write("日志/备份/app.log.1", "ERROR old\n");
+    dir.write("日志/网关.NDJSON", "{\"level\":\"WARN\"}\n");
+    dir.write("日志/图片.png", [0, 1]);
+    dir.write("日志/压缩.log.gz", [0, 1]);
+    let root = dir.0.join("日志");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
+    let mut lib = Library::default();
+    lib.add(vec![root.clone(), log, root]);
+    let status = loaded(&mut lib);
+    assert_eq!(status["warnings"], json!([]));
+    let files = status["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().all(|file| file["count"] == 1));
+    assert!(files.iter().any(|file| file["rule"]["format"] == "jsonl"));
+    fs::create_dir(dir.0.join("empty")).unwrap();
+    lib.add(vec![dir.0.join("empty")]);
+    assert!(
+        lib.status()["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("未找到")
+    );
+}
+
 fn loaded(lib: &mut Library) -> Value {
     let t = Instant::now();
     loop {

@@ -13,6 +13,7 @@ fn wait(library: &mut Library) {
 fn selection() -> ExportRequest {
     ExportRequest {
         ids: vec![1],
+        filtered: false,
         token: None,
         selected: None,
         partial: false,
@@ -82,6 +83,29 @@ fn export_sorted_selection_cancel_and_replace() {
         }
         thread::sleep(Duration::from_millis(2))
     }
+    assert!(
+        library
+            .export_plan(ExportRequest {
+                filtered: true,
+                ..selection()
+            })
+            .is_err()
+    );
+    assert!(
+        library
+            .export_plan(ExportRequest {
+                ids: vec![2],
+                token: Some(1),
+                ..selection()
+            })
+            .is_err()
+    );
+    library.add(vec!["../examples/gateway.jsonl".into()]);
+    library.update(2, "remove", None).unwrap();
+    assert_eq!(
+        library.query_page(1, 0, None).unwrap()["rows"][0]["line"],
+        140
+    );
     let plan = library
         .export_plan(ExportRequest {
             token: Some(1),

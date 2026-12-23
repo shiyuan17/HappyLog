@@ -16,6 +16,7 @@ use std::{
 #[derive(Deserialize)]
 pub struct ExportRequest {
     pub ids: Vec<u32>,
+    pub filtered: bool,
     pub token: Option<u64>,
     pub selected: Option<[u64; 2]>,
     pub partial: bool,
@@ -52,6 +53,9 @@ impl Library {
         json!({"documents":documents,"indexes":indexes,"queries":queries})
     }
     pub fn export_plan(&self, request: ExportRequest) -> Result<ExportPlan> {
+        if request.filtered && request.token.is_none() {
+            return Err("当前筛选尚无有效结果，请重新查询".into());
+        }
         let output = if let Some(token) = request.token {
             let (_, output) = self.queries[0]
                 .current
@@ -66,6 +70,14 @@ impl Library {
         let mut total = 0;
         if let Some(output) = &output {
             let result = output.lock().unwrap();
+            if result
+                .sources
+                .iter()
+                .map(|source| source.id)
+                .ne(request.ids.iter().copied())
+            {
+                return Err("来源范围已改变，请重新查询".into());
+            }
             if request.selected.is_none()
                 && !request.partial
                 && result.summary["errors"]

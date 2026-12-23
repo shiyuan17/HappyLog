@@ -26,6 +26,43 @@ fn run(library: &mut Library, token: u64, mut options: Value) -> Result<Value, S
     }
 }
 #[test]
+fn level_counts_columns_and_highlights() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.jsonl");
+    let last = dir.path().join("last.jsonl");
+    let line = "{\"level\":\"INFO\",\"message\":\"文Document document\",\"type\":\"api\"}\n";
+    fs::write(&first, line.repeat(64)).unwrap();
+    fs::write(&last, "{\"level\":\"DEBUG\",\"message\":\"Document\",\"trace\":\"abc\"}\n").unwrap();
+    let mut library = Library::default();
+    library.add(vec![first, last]);
+    let summary = run(&mut library, 1, json!({})).unwrap();
+    assert_eq!(summary["columns"], json!({"service":false,"trace":true,"duration":false}));
+    let summary = run(&mut library, 2, json!({"include":{"level":["INFO"]},"text":"document"})).unwrap();
+    assert_eq!(summary["count"], 64);
+    assert_eq!(summary["columns"]["trace"], false);
+    assert_eq!(summary["levels"], json!({"INFO":64,"DEBUG":1}));
+    assert_eq!(summary["facets"]["type"][0], json!(["api",64]));
+    let row = &library.query_page(2, 0, None).unwrap()["rows"][0];
+    assert_eq!(row["messageMarks"], json!([[3,11],[12,20]]));
+    assert_eq!(row["fieldMarks"]["message"], row["messageMarks"]);
+    let summary = run(&mut library, 3, json!({"include":{"type":["api"]},"exclude":{"level":["INFO"]}})).unwrap();
+    assert_eq!(summary["count"], 0);
+    assert_eq!(summary["levels"], json!({"INFO":64}));
+}
+#[test]
+fn find_inside_filtered_results() {
+    let mut library = sample();
+    let mut query = json!({"within":[{"field":"trace","text":"^A002$","regex":true}],
+        "text":"reports","find":true,"include":{"service":["db"]}});
+    let summary = run(&mut library, 1, query.clone()).unwrap();
+    assert_eq!(summary["count"], 2);
+    assert_eq!(summary["hits"], 1);
+    let page = library.query_page(1, 0, Some(0)).unwrap();
+    assert_eq!(page["rows"][page["focus"].as_u64().unwrap() as usize]["end"], 2);
+    query["find"] = json!(false);
+    assert_eq!(run(&mut library, 2, query).unwrap()["count"], 1);
+}
+#[test]
 fn find_filter_and_errors() {
     let mut library = sample();
     let summary = run(&mut library, 1, json!({"text":"from","find":true})).unwrap();

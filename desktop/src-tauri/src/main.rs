@@ -155,11 +155,26 @@ async fn query_page(
     start: usize,
     hit: Option<usize>,
 ) -> Result<Value, String> {
-    state
-        .lock()
-        .unwrap()
-        .query_page(token, start, hit)
-        .map(masked)
+    state.lock().unwrap().query_page(token, start, hit)
+}
+
+fn import_paths(app: AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
+    let scanned = happylog::LogPaths::scan(paths);
+    app.state::<Store>().lock().unwrap().add_scanned(scanned)
+}
+
+#[tauri::command]
+async fn choose_folder(app: AppHandle) -> Result<Vec<u32>, String> {
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("打开日志文件夹（含子文件夹）")
+        .pick_folder()
+        .await
+    else {
+        return Ok(vec![]);
+    };
+    tauri::async_runtime::spawn_blocking(move || import_paths(app, vec![folder.path().to_owned()]))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -246,13 +261,16 @@ fn main() {
         .manage(Transfer::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-                window.state::<Store>().lock().unwrap().add(paths.clone());
+                let app = window.app_handle().clone();
+                let paths = paths.clone();
+                tauri::async_runtime::spawn_blocking(move || import_paths(app, paths));
             }
         });
     #[cfg(feature = "verify")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
             choose,
+            choose_folder,
             sample,
             status,
             change,
@@ -279,6 +297,7 @@ fn main() {
     #[cfg(not(feature = "verify"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         choose,
+        choose_folder,
         sample,
         status,
         change,
