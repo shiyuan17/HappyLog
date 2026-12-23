@@ -50,7 +50,12 @@ impl Library {
             .filter_map(|slot| slot.current.as_ref())
             .map(|(_, output)| output.lock().unwrap().disk_bytes())
             .sum();
-        json!({"documents":documents,"indexes":indexes,"queries":queries})
+        let estimated = self
+            .sources
+            .iter()
+            .map(|source| source.size() / 4)
+            .sum::<u64>();
+        json!({"documents":documents,"indexes":indexes,"queries":queries,"estimated":estimated})
     }
     pub fn export_plan(&self, request: ExportRequest) -> Result<ExportPlan> {
         if request.filtered && request.token.is_none() {
@@ -95,7 +100,10 @@ impl Library {
                 .filter(|source| request.ids.contains(&source.id))
             {
                 let progress = source.progress.lock().unwrap();
-                if !progress.done && !request.partial && request.selected.is_none() {
+                if (!progress.done || progress.error.is_some())
+                    && !request.partial
+                    && request.selected.is_none()
+                {
                     return Err("索引未完成，请等待或仅导出已处理部分".into());
                 }
                 if progress.count == 0 {

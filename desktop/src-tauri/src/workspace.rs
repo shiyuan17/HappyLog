@@ -1,0 +1,206 @@
+use crate::{Library, Result, Rule, Source};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Deserialize, Serialize)]
+struct Workspace {
+    version: u32,
+    files: Vec<Origin>,
+    view: Value,
+}
+#[derive(Deserialize, Serialize)]
+struct Origin {
+    id: u32,
+    path: PathBuf,
+    rule: Rule,
+    identity: Value,
+}
+
+fn identity(info: &fs::Metadata) -> Value {
+    #[cfg(unix)]
+    let key = {
+        use std::os::unix::fs::MetadataExt;
+        json!([info.dev(), info.ino()])
+    };
+    #[cfg(not(unix))]
+    let key = json!(info.created().ok());
+    json!([key, info.len(), info.modified().ok()])
+}
+
+fn valid_position(key: &str) -> bool {
+    key.split_once('-')
+        .is_some_and(|(source, line)| source.parse::<u32>().is_ok() && line.parse::<u64>().is_ok())
+}
+
+fn validate_query(value: &Value) -> Result<()> {
+    let query =
+        serde_json::from_value::<crate::Query>(value.clone()).map_err(|error| error.to_string())?;
+    if query.cluster.is_some() || query.analysis.is_some() || query.related.is_some() || query.find
+    {
+        return Err("无效的工作区列表查询".into());
+    }
+    if let Some(term) = value.get("locate").filter(|term| !term.is_null()) {
+        serde_json::from_value::<crate::query::Keyword>(term.clone())
+            .map_err(|error| error.to_string())?;
+    }
+    let _condition = query.condition()?;
+    Ok(())
+}
+
+impl Library {
+    pub fn workspace_path(&self) -> Option<PathBuf> {
+        self.workspace.clone()
+    }
+
+    pub fn save_workspace(&mut self, path: &Path, view: Value) -> Result<()> {
+        if path
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("happylog"))
+        {
+            return Err("请使用 .happylog 扩展名".into());
+        }
+        let mut files = Vec::new();
+        let target = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        for source in &self.sources {
+            if source.path == target {
+                return Err("不可覆盖日志来源".into());
+            }
+            let Some(meta) = source.meta.as_ref() else {
+                continue;
+            };
+            source.check()?;
+            files.push(Origin {
+                id: source.id,
+                path: source.path.clone(),
+                rule: source.parser.rule.clone(),
+                identity: identity(meta),
+            });
+        }
+        if files.is_empty() {
+            return Err("没有可保存的静态文件".into());
+        }
+        let data = Workspace {
+            version: 1,
+            files,
+            view,
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
+            .map_err(|error| error.to_string())?;
+        serde_json::to_writer(&mut temp, &data).map_err(|error| error.to_string())?;
+        temp.flush()
+            .and_then(|_| temp.as_file().sync_all())
+            .map_err(|error| error.to_string())?;
+        temp.persist(path).map_err(|error| error.to_string())?;
+        self.workspace = Some(path.to_owned());
+        Ok(())
+    }
+    pub fn open_workspace(&mut self, path: &Path) -> Result<Value> {
+        if self.sources.iter().any(|source| source.snapshot.is_some()) {
+            return Err("请先停止录制并移除实时来源".into());
+        }
+        let data: Workspace =
+            serde_json::from_reader(fs::File::open(path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        if data.version != 1 || !data.view.is_object() {
+            return Err("无法识别工作区版本或布局".into());
+        }
+        let view = &data.view;
+        if view
+            .get("mode")
+            .is_some_and(|mode| mode.as_u64().is_none_or(|number| number > 2))
+            || view.get("start").is_some_and(|start| {
+                start
+                    .as_u64()
+                    .is_none_or(|number| number % crate::PAGE as u64 != 0)
+            })
+            || view.get("selected").is_some_and(|key| {
+                key.as_str()
+                    .is_none_or(|key| !key.is_empty() && !valid_position(key))
+            })
+            || view.get("marks").is_some_and(|marks| {
+                marks.as_object().is_none_or(|entries| {
+                    entries
+                        .iter()
+                        .any(|(key, note)| !valid_position(key) || !note.is_string())
+                })
+            })
+        {
+            return Err("工作区书签或阅读位置无效".into());
+        }
+        if let Some(layout) = view.get("layout")
+            && (!["order", "hidden"].iter().all(|key| {
+                layout[*key]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().all(Value::is_string))
+            }) || layout["widths"].as_object().is_none_or(|widths| {
+                widths
+                    .values()
+                    .any(|width| !(width.is_number() || width.is_string()))
+            }))
+        {
+            return Err("工作区列设置无效".into());
+        }
+        if let Some(current) = view.get("query") {
+            validate_query(current)?;
+        }
+        if let Some(saved) = view.get("saved") {
+            for entry in saved.as_array().ok_or("查询列表无效")? {
+                entry["name"].as_str().ok_or("查询名无效")?;
+                validate_query(&entry["query"])?;
+            }
+        }
+        let mut next = Self {
+            workspace: Some(path.to_owned()),
+            ..Self::default()
+        };
+        for entry in data.files {
+            if entry.id == u32::MAX {
+                return Err("无效的来源编号".into());
+            }
+            next.serial = next.serial.max(entry.id);
+            let origin = entry.path.clone();
+            let loaded = (|| -> Result<Source> {
+                if entry.id == 0 || next.find(entry.id).is_ok() {
+                    return Err("无效的来源编号".into());
+                }
+                let meta = fs::metadata(&origin).map_err(|error| error.to_string())?;
+                if !meta.is_file() || entry.identity != identity(&meta) {
+                    return Err("文件已替换或内容已变化，跳过旧定位".into());
+                }
+                let source = Source::open(entry.id, entry.path, entry.rule)?;
+                if source.meta.as_ref().map(identity) != Some(entry.identity) {
+                    return Err("来源在打开期间发生变化".into());
+                }
+                Ok(source)
+            })();
+            match loaded {
+                Ok(source) => {
+                    next.sources.push(Arc::new(source));
+                }
+                Err(error) => next
+                    .warnings
+                    .push(format!("{} · {error}", origin.display())),
+            }
+        }
+        if next.sources.is_empty() {
+            return Err(format!("无可用文件。{}", next.warnings.join("\n")));
+        }
+        for source in &self.sources {
+            source
+                .ctl
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed)
+        }
+        for index in 0..next.sources.len() {
+            next.launch(index)
+        }
+        *self = next;
+        Ok(json!({"view":data.view,"status":self.status()}))
+    }
+}

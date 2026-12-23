@@ -71,7 +71,7 @@ fn interval(source: &Source, event: &Event) -> Option<f64> {
 }
 static ACCESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""([A-Z]+) (\S+) HTTP/\S+" (\d{3})"#).unwrap());
-static STACK: LazyLock<Regex> =
+pub(crate) static STACK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(?:[\w.$]+(?:Exception|Error):|\s+at \S+\()").unwrap());
 static LITERAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"'(?:''|[^'])*'|\b\d+(?:\.\d+)?\b").unwrap());

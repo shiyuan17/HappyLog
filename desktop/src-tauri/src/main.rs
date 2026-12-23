@@ -178,6 +178,35 @@ async fn choose_folder(app: AppHandle) -> Result<Vec<u32>, String> {
 }
 
 #[tauri::command]
+async fn workspace(
+    state: State<'_, Store>,
+    action: String,
+    view: Option<Value>,
+) -> Result<Option<Value>, String> {
+    let picker = rfd::AsyncFileDialog::new().add_filter("HappyLog 工作区", &["happylog"]);
+    if action == "open" {
+        let Some(file) = picker.pick_file().await else {
+            return Ok(None);
+        };
+        return state.lock().unwrap().open_workspace(file.path()).map(Some);
+    }
+    let current = state.lock().unwrap().workspace_path();
+    let path = match current {
+        Some(path) if action == "save" => path,
+        _ => {
+            let Some(file) = picker.set_file_name("排障.happylog").save_file().await else {
+                return Ok(None);
+            };
+            file.path().to_owned()
+        }
+    };
+    state
+        .lock()
+        .unwrap()
+        .save_workspace(&path, view.ok_or("缺少布局")?)?;
+    Ok(Some(Value::Bool(true)))
+}
+#[tauri::command]
 async fn choose(state: State<'_, Store>) -> Result<Vec<u32>, String> {
     let Some(files) = rfd::AsyncFileDialog::new()
         .set_title("打开日志")
@@ -230,8 +259,30 @@ async fn view(
         .map(masked)
 }
 #[tauri::command]
-async fn context(state: State<'_, Store>, id: u32, line: u64) -> Result<Value, String> {
-    state.lock().unwrap().context(id, line).map(masked)
+fn cluster_page(
+    state: State<Store>,
+    token: u64,
+    start: usize,
+    group: Option<usize>,
+) -> Result<Value, String> {
+    state.lock().unwrap().cluster_page(token, start, group)
+}
+#[tauri::command]
+fn locate(state: State<Store>, token: u64, target: Value) -> Result<usize, String> {
+    state.lock().unwrap().locate(token, target)
+}
+#[tauri::command]
+async fn context(
+    state: State<'_, Store>,
+    id: u32,
+    line: u64,
+    radius: Option<usize>,
+) -> Result<Value, String> {
+    state
+        .lock()
+        .unwrap()
+        .context_radius(id, line, radius.unwrap_or(3))
+        .map(masked)
 }
 #[cfg(feature = "verify")]
 #[tauri::command]
@@ -277,6 +328,9 @@ fn main() {
             preview,
             view,
             context,
+            locate,
+            workspace,
+            cluster_page,
             report,
             prepare_export,
             export_progress,
@@ -304,6 +358,9 @@ fn main() {
         preview,
         view,
         context,
+        locate,
+        workspace,
+        cluster_page,
         prepare_export,
         export_progress,
         write_export,

@@ -21,7 +21,11 @@ pub struct Keyword {
 }
 
 fn pattern(text: &str, regex: bool, sensitive: bool) -> Result<regex::Regex> {
-    let term = if regex { text.to_owned() } else { regex::escape(text) };
+    let term = if regex {
+        text.to_owned()
+    } else {
+        regex::escape(text)
+    };
     RegexBuilder::new(&term)
         .case_insensitive(!sensitive)
         .build()
@@ -32,8 +36,10 @@ fn pattern(text: &str, regex: bool, sensitive: bool) -> Result<regex::Regex> {
 #[serde(default)]
 pub struct Query {
     pub analysis: Option<crate::analysis::Settings>,
+    pub cluster: Option<bool>,
     pub related: Option<String>,
     pub ids: Vec<u32>,
+    pub pins: Option<std::collections::BTreeSet<(u32, u64)>>,
     pub text: String,
     pub field: String,
     pub regex: bool,
@@ -52,6 +58,7 @@ pub struct Query {
 
 impl Query {
     pub(crate) fn condition(&self) -> Result<impl Fn(&Event) -> bool + use<>> {
+        let pins = self.pins.clone();
         let condition = filter::compile(&self.expression)?;
         let mut keywords = Vec::new();
         for term in &self.within {
@@ -59,9 +66,12 @@ impl Query {
             keywords.push((term.field.clone(), matcher));
         }
         Ok(move |event: &Event| {
-            condition(event) && keywords.iter().all(|(field, matcher)| {
-                filter::any_value(event, field, |value| matcher.is_match(value))
-            })
+            pins.as_ref()
+                .is_none_or(|positions| positions.contains(&(event.id, event.line)))
+                && condition(event)
+                && keywords.iter().all(|(field, matcher)| {
+                    filter::any_value(event, field, |value| matcher.is_match(value))
+                })
         })
     }
 
@@ -100,7 +110,8 @@ fn key(event: &Event, field: &str) -> Key {
             .position(|level| *level == event.level)
             .map(|rank| rank as i64)
             .into(),
-        "service" | "trace" | "message" => {
+        "" => Key::Null,
+        _ => {
             let mut result = Key::Null;
             filter::any_value(event, field, |value| {
                 result = Key::Text(value.to_owned());
@@ -108,19 +119,20 @@ fn key(event: &Event, field: &str) -> Key {
             });
             result
         }
-        _ => Key::Null,
     }
 }
 
 #[derive(Default)]
 struct Job {
+    cache: Option<Arc<tempfile::NamedTempFile>>,
     ids: Vec<u32>,
     cancelled: Arc<AtomicBool>,
     progress: Mutex<Value>,
     result: Mutex<Option<Result<Output>>>,
 }
 pub(crate) struct Output {
-    db: Connection,
+    pub(crate) db: Connection,
+    cache: Option<Arc<tempfile::NamedTempFile>>,
     pub(crate) sources: Vec<Arc<Source>>,
     pub(crate) summary: Value,
     pattern: Option<regex::Regex>,
@@ -176,7 +188,7 @@ impl Library {
                 ..Query::default()
             };
             2
-        } else if query.analysis.is_some() {
+        } else if query.analysis.is_some() || query.cluster.is_some() {
             1
         } else {
             0
@@ -190,41 +202,116 @@ impl Library {
         if sources.is_empty() {
             return Err("未选择来源".into());
         }
+        let cache = self.queries[0].current.as_ref().and_then(|(_, result)| {
+            let output = result.try_lock().ok()?;
+            if sources.len() != output.sources.len()
+                || !sources
+                    .iter()
+                    .zip(&output.sources)
+                    .all(|(left, right)| Arc::ptr_eq(left, right))
+            {
+                return None;
+            }
+            output.cache.clone()
+        });
         let job = Arc::new(Job {
+            cache,
             ids: query.ids.clone(),
+            progress: Mutex::new(json!({})),
             ..Default::default()
         });
         if let Some((_, old)) = self.queries[slot].pending.replace((token, job.clone())) {
             old.cancelled.store(true, Relaxed)
         }
-        if slot == 2
-            && let Some((_, analysis)) = &self.queries[1].current
-            && let Ok(analysis) = analysis.lock()
-            && analysis.sources.len() == sources.len()
-            && analysis
-                .sources
-                .iter()
-                .zip(&sources)
-                .all(|(left, right)| Arc::ptr_eq(left, right))
-            && analysis.summary["errors"] == json!([])
-        {
-            match analysis.linked(&query.include["trace"][0]) {
-                Ok(None) => {}
-                Ok(Some(output)) => {
-                    *job.result.lock().unwrap() = Some(Ok(output));
-                    return Ok(());
-                }
-                Err(error) => {
-                    *job.result.lock().unwrap() = Some(Err(error.to_string()));
-                    return Ok(());
-                }
-            }
-        }
+        let existing = self.queries[1]
+            .current
+            .as_ref()
+            .map(|(_, output)| output.clone());
         std::thread::spawn(move || {
-            let result = job.run(query, sources);
+            let result = (|| -> Result<Output> {
+                let mut linked = None;
+                if slot == 2
+                    && let Some(existing) = existing
+                    && let Ok(analysis) = existing.lock()
+                    && analysis.sources.len() == sources.len()
+                    && analysis
+                        .sources
+                        .iter()
+                        .zip(&sources)
+                        .all(|(left, right)| Arc::ptr_eq(left, right))
+                    && analysis.summary.get("stats").is_some()
+                    && analysis.summary["errors"] == json!([])
+                {
+                    linked = analysis
+                        .linked(&query.include["trace"][0])
+                        .map_err(|error| error.to_string())?;
+                }
+                let mut output = match linked {
+                    Some(output) => output,
+                    None => job.run(query, sources)?,
+                };
+                if slot == 2 {
+                    output
+                        .trace_profile(&job)
+                        .map_err(|error| error.to_string())?
+                }
+                Ok(output)
+            })();
             *job.result.lock().unwrap() = Some(result);
         });
         Ok(())
+    }
+    pub fn locate(&self, token: u64, target: Value) -> Result<usize> {
+        let (active, result) = self.queries[0].current.as_ref().ok_or("请先生成查询结果")?;
+        if *active != token {
+            return Err("结果已更新".into());
+        }
+        let output = result.lock().unwrap();
+        let kind = target["kind"].as_str().unwrap_or_default();
+        let value = target["position"].as_i64().unwrap_or(-1) + 1;
+        let destination = match kind {
+            "line" => {
+                let index = output
+                    .sources
+                    .iter()
+                    .position(|source| target["id"] == source.id)
+                    .ok_or("来源已关闭")?;
+                let line = target["line"].as_u64().ok_or("无效行号")?;
+                output.db.query_row(
+                    "SELECT rowid FROM ranked WHERE source=? AND line<=? AND end_line>=? LIMIT 1",
+                    params![index, line, line],
+                    |row| row.get::<_, usize>(0),
+                )
+            }
+            "time" => output.db.query_row(
+                "SELECT rowid FROM ranked WHERE stamp>=? ORDER BY stamp,rowid LIMIT 1",
+                [target["stamp"].as_i64().ok_or("无效时间")?],
+                |row| row.get(0),
+            ),
+            "next" | "previous" => {
+                let (comparison, order) = if kind == "next" {
+                    (">", "ASC")
+                } else {
+                    ("<", "DESC")
+                };
+                output.db.query_row(
+                    &format!("SELECT coalesce((SELECT rowid FROM ranked WHERE fault AND rowid{comparison}? ORDER BY rowid {order} LIMIT 1),(SELECT rowid FROM ranked WHERE fault ORDER BY rowid {order} LIMIT 1))"),
+                    [value],
+                    |row| row.get(0),
+                )
+            }
+            "position" if value > 0 => {
+                output
+                    .db
+                    .query_row("SELECT rowid FROM ranked WHERE rowid=?", [value], |row| {
+                        row.get(0)
+                    })
+            }
+            _ => return Err("无效定位".into()),
+        };
+        destination
+            .map(|index| index - 1)
+            .map_err(|_| "当前结果中未找到目标".into())
     }
     pub fn cancel_query(&mut self, token: u64) {
         for queries in &mut self.queries {
@@ -260,7 +347,16 @@ impl Library {
             return Ok(json!({"progress":*job.progress.lock().unwrap()}));
         };
         queries.pending = None;
-        let output = result?;
+        let output = result.map_err(|message| {
+            if message.contains("disk is full")
+                || message.contains("No space left")
+                || message.contains("os error 28")
+            {
+                "临时空间不足，请清除查询缓存后重试。原始日志仍可读取。".to_owned()
+            } else {
+                message
+            }
+        })?;
         let summary = output.summary.clone();
         queries.current = Some((token, Arc::new(Mutex::new(output))));
         Ok(json!({"summary":summary}))
@@ -277,7 +373,8 @@ impl Library {
         let mut page = crate::masked(page);
         if let Some(regex) = &output.pattern {
             let marks = |text: &str| {
-                regex.find_iter(text)
+                regex
+                    .find_iter(text)
                     .filter(|part| !part.is_empty())
                     .take(200)
                     .map(|part| [part.start(), part.end()])
@@ -316,7 +413,54 @@ impl Job {
         let pattern = (!query.text.is_empty())
             .then(|| pattern(&query.text, query.regex, query.sensitive))
             .transpose()?;
-        let db = Connection::open("")?;
+        let eligible = query.analysis.is_none()
+            && query.cluster.is_none()
+            && query.text.is_empty()
+            && query.within.is_empty()
+            && query.expression.is_empty()
+            && query.pins.is_none()
+            && !query.find
+            && query
+                .include
+                .keys()
+                .chain(query.exclude.keys())
+                .all(|field| {
+                    matches!(
+                        field.as_str(),
+                        "trace" | "level" | "service" | "status" | "kind" | "type"
+                    )
+                })
+            && [&query.sort, &query.second].iter().all(|field| {
+                matches!(
+                    field.as_str(),
+                    "" | "time" | "duration" | "level" | "service" | "trace"
+                )
+            });
+        let reuse = eligible && self.cache.is_some();
+        let build = eligible
+            && self.cache.is_none()
+            && query.include.is_empty()
+            && query.exclude.is_empty()
+            && query.range.is_none()
+            && sources.iter().all(|source| source.snapshot.is_none());
+        let mut cache = self.cache.clone();
+        let db = if build {
+            let file = Arc::new(tempfile::NamedTempFile::new()?);
+            let database = Connection::open(file.path())?;
+            cache = Some(file);
+            database
+        } else {
+            Connection::open("")?
+        };
+        if reuse {
+            for source in &sources {
+                source.check()?
+            }
+            db.execute(
+                "ATTACH DATABASE ? AS base",
+                [cache.as_ref().unwrap().path().to_string_lossy()],
+            )?;
+        }
         let cancel = self.cancelled.clone();
         db.progress_handler(2048, Some(move || cancel.load(Relaxed)));
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -329,7 +473,7 @@ impl Job {
         };
         db.pragma_update(None, "cache_size", -budget)?;
         db.execute_batch("PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;
-            CREATE TABLE matches(source, line, offset, stamp, level, service, status, kind, type, hit, first_key, second_key);")?;
+            CREATE TABLE matches(source, line, offset, stamp, level, service, status, kind, type, hit, first_key, second_key, end_line,trace,ms);")?;
         let total: u64 = sources.iter().map(|source| source.size()).sum();
         let mut read = 0;
         let mut count = 0u64;
@@ -337,7 +481,11 @@ impl Job {
         let mut processed = 0u64;
         let mut leaders = Vec::<(f64, u32, u64)>::new();
         let mut errors = vec![];
-        let mut insert = db.prepare("INSERT INTO matches VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")?;
+        if query.cluster.is_some() {
+            crate::clusters::init(&db)?
+        }
+        let mut insert =
+            db.prepare("INSERT INTO matches VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
         let included = query.include.remove("level");
         let excluded = query.exclude.remove("level");
         let mut levels = BTreeMap::<String, u64>::new();
@@ -349,14 +497,92 @@ impl Job {
             .as_ref()
             .map(|settings| crate::analysis::Collector::new(&db, settings))
             .transpose()?;
-        for (index, source) in sources.iter().enumerate() {
+        if reuse {
+            let mut predicates = vec!["1".to_owned()];
+            let mut values = Vec::<Key>::new();
+            if let Some([from, to]) = query.range {
+                predicates.push("stamp>=? AND stamp<?".to_owned());
+                values.extend([Key::from(from), Key::from(to)]);
+            }
+            for (filters, negate) in [(&query.include, false), (&query.exclude, true)] {
+                for (field, entries) in filters {
+                    let placeholders = vec!["?"; entries.len()].join(",");
+                    let predicate = if matches!(field.as_str(), "service" | "trace") {
+                        format!("({field}<>'' AND {field} IN ({placeholders}))")
+                    } else {
+                        format!("coalesce({field} IN ({placeholders}),0)")
+                    };
+                    predicates.push(format!("{}{predicate}", if negate { "NOT " } else { "" }));
+                    values.extend(entries.iter().cloned().map(Key::Text));
+                }
+            }
+            let condition = predicates.join(" AND ");
+            let sql =
+                format!("SELECT level,count(*) FROM base.matches WHERE {condition} GROUP BY level");
+            let mut statement = db.prepare(&sql)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(&values))?;
+            while let Some(row) = rows.next()? {
+                let level: String = row.get(0)?;
+                let quantity: u64 = row.get(1)?;
+                level_total += quantity;
+                if !level.is_empty() && levels.len() < 25 {
+                    levels.insert(level, quantity);
+                }
+            }
+            for (selection, negate) in [(included.as_ref(), false), (excluded.as_ref(), true)] {
+                if let Some(entries) = selection {
+                    predicates.push(format!(
+                        "{}(level<>'' AND level IN ({}))",
+                        if negate { "NOT " } else { "" },
+                        vec!["?"; entries.len()].join(",")
+                    ));
+                    values.extend(entries.iter().cloned().map(Key::Text));
+                }
+            }
+            let sort_key = |field: &str| match field {
+                "duration" => "ms",
+                "time" => "stamp",
+                "service" => "nullif(service,'')",
+                "trace" => "nullif(trace,'')",
+                "level" => {
+                    "CASE level WHEN 'TRACE' THEN 0 WHEN 'DEBUG' THEN 1 WHEN 'INFO' THEN 2 WHEN 'WARN' THEN 3 WHEN 'ERROR' THEN 4 WHEN 'FATAL' THEN 5 END"
+                }
+                _ => "NULL",
+            };
+            let secondary =
+                if query.second.is_empty() && !query.sort.is_empty() && query.sort != "time" {
+                    "time"
+                } else {
+                    &query.second
+                };
+            let sql = format!(
+                "INSERT INTO matches SELECT source,line,offset,stamp,level,service,status,kind,type,hit,{},{},end_line,trace,ms FROM base.matches WHERE {} ORDER BY rowid",
+                sort_key(&query.sort),
+                sort_key(secondary),
+                predicates.join(" AND ")
+            );
+            count = db.execute(&sql, rusqlite::params_from_iter(&values))? as u64;
+            (service,trace,duration,kind,event_type)=db.query_row("SELECT coalesce(max(trim(service)<>''),0),coalesce(max(trim(trace)<>''),0),count(ms)>0,count(kind)>0,count(type)>0 FROM matches",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
+            read = total;
+        }
+        for (index, source) in
+            sources
+                .iter()
+                .enumerate()
+                .take(if reuse { 0 } else { sources.len() })
+        {
             let mut failure = None;
             let result=source.walk(source.first(),false,|mark,end,raw,bad|{
                 if self.cancelled.load(Relaxed){return false}
                 if processed.is_multiple_of(4096){
-                    *self.progress.lock().unwrap()=json!({"read":read+mark.offset,"total":total,"count":count,"hits":hits,"file":index+1,"leaders":leaders});
+                    let bytes=if processed.is_multiple_of(65536){db.query_row("SELECT page_size*page_count FROM pragma_page_size,pragma_page_count",[],|row|row.get::<_,u64>(0)).unwrap_or_default()}else{0};
+                    *self.progress.lock().unwrap()=json!({"disk":bytes,"estimate":total/4,"read":read+mark.offset,"total":total,"count":count,"hits":hits,"file":index+1,"leaders":leaders});
                 }
                 processed+=1;
+                if bad&&raw.ends_with(crate::TRUNCATED){
+                    let warning=format!("{} · 超过 1 MiB 的记录已截短",source.path.display());
+                    if !errors.contains(&warning){errors.push(warning)}
+                }
                 let raw_hit=pattern.as_ref().is_some_and(|regex|query.field.is_empty()&&regex.is_match(raw));
                 if analysis.is_none() && !query.find && query.field.is_empty() && pattern.is_some() && !raw_hit{return true}
                 let event=source.parse(mark,end,raw,bad);
@@ -372,6 +598,13 @@ impl Job {
                 }
                 let selected=|values:&Vec<String>| !event.level.is_empty() && values.contains(&event.level);
                 let accepted=eligible && included.as_ref().is_none_or(selected) && !excluded.as_ref().is_some_and(selected);
+                if let Some(normalize)=query.cluster{
+                    if accepted && (matches!(event.level.as_str(),"ERROR"|"FATAL")||crate::analysis::STACK.is_match(&event.raw)){
+                        if let Err(error)=crate::clusters::record(&db,index,&event,normalize){failure=Some(error);return false}
+                        count+=1
+                    }
+                    return true
+                }
                 if let Some(collector)=&analysis{
                     if let Err(error)=collector.record(&db,index,source,&event,accepted){failure=Some(error);return false}
                     count+=u64::from(accepted);
@@ -391,7 +624,7 @@ impl Job {
                     }
                 }
                 let secondary=if query.second.is_empty() && !query.sort.is_empty() && query.sort!="time"{"time"}else{&query.second};
-                if let Err(error)=insert.execute(params![index,mark.line,mark.offset,event.order,event.level,event.service,event.fields.get("status"),event.fields.get("kind"),event.fields.get("type"),hit,key(&event,&query.sort),key(&event,secondary)]){
+                if let Err(error)=insert.execute(params![index,mark.line,mark.offset,event.order,event.level,event.service,event.fields.get("status"),event.fields.get("kind"),event.fields.get("type"),hit,key(&event,&query.sort),key(&event,secondary),end,event.trace,event.ms]){
                     failure=Some(error);
                     return false
                 }
@@ -411,6 +644,17 @@ impl Job {
             read += source.size();
         }
         drop(insert);
+        if query.cluster.is_some() {
+            let groups = crate::clusters::finish(&db)?;
+            let summary = json!({"count":count,"groups":groups,"errors":errors});
+            return Ok(Output {
+                db,
+                sources,
+                summary,
+                pattern: None,
+                cache: None,
+            });
+        }
         if let Some(collector) = analysis {
             *self.progress.lock().unwrap() =
                 json!({"read":read,"total":total,"count":count,"sorting":true});
@@ -422,6 +666,7 @@ impl Job {
                 sources,
                 summary,
                 pattern: None,
+                cache: None,
             });
         }
         *self.progress.lock().unwrap() = json!({"read":read,"total":total,"count":count,"hits":hits,"sorting":true,"leaders":leaders});
@@ -436,8 +681,9 @@ impl Job {
             )
         };
         db.execute_batch(&format!(
-            "CREATE TABLE ranked(source,line,offset,hit);
-            INSERT INTO ranked SELECT source,line,offset,hit FROM matches {order};"
+            "CREATE TABLE ranked(source,line,offset,hit,stamp,fault,end_line);
+            INSERT INTO ranked SELECT source,line,offset,hit,stamp,level IN ('ERROR','FATAL'),end_line FROM matches {order};
+            CREATE INDEX faults ON ranked(fault) WHERE fault;"
         ))?;
         if query.find && hits > 0 {
             db.execute_batch("CREATE TABLE found(position);INSERT INTO found SELECT rowid FROM ranked WHERE hit=1 ORDER BY rowid;")?;
@@ -476,18 +722,74 @@ impl Job {
                     .insert(row.get::<_, String>(1)?, row.get::<_, u64>(2)?);
             }
         }
-        db.execute_batch("DROP TABLE matches; COMMIT;")?;
-        let summary = json!({"count":count,"hits":hits,"facets":facets,"origin":origin,"width":width,"bins":bins,"missing":missing,"errors":errors,
+        if build && errors.is_empty() {
+            db.execute_batch("CREATE INDEX by_trace ON matches(trace) WHERE trace<>'';COMMIT;")?;
+        } else {
+            db.execute_batch("DROP TABLE matches;COMMIT;")?;
+            if build {
+                cache = None
+            }
+        }
+        if reuse {
+            db.execute_batch("DETACH DATABASE base;")?;
+        }
+        let summary = json!({"reused":reuse,"count":count,"hits":hits,"facets":facets,"origin":origin,"width":width,"bins":bins,"missing":missing,"errors":errors,
             "levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
         Ok(Output {
             db,
             sources,
             summary,
             pattern,
+            cache,
         })
     }
 }
 impl Output {
+    fn trace_profile(&mut self, job: &Job) -> Fallible<()> {
+        self.db.execute_batch("BEGIN;CREATE TABLE spans(span TEXT,ms REAL,start INTEGER,finish INTEGER,statement TEXT);")?;
+        let count = self.summary["count"].as_u64().unwrap_or_default() as usize;
+        let mut insert = self.db.prepare("INSERT INTO spans VALUES(?,?,?,?,?)")?;
+        for start in (0..count).step_by(PAGE) {
+            if job.cancelled.load(Relaxed) {
+                return Err("已取消".into());
+            }
+            let page = self.page(start, None)?;
+            for row in page["rows"].as_array().unwrap() {
+                let fields = &row["fields"];
+                let field = |keys: &[&str]| {
+                    keys.iter()
+                        .find_map(|key| fields[*key].as_str().filter(|text| !text.is_empty()))
+                };
+                let end = row["stamp"].as_i64();
+                let ms = row["ms"].as_f64();
+                let begin = end.map(|stamp| {
+                    stamp.saturating_sub((ms.unwrap_or_default() * 1000.).round() as i64)
+                });
+                insert.execute(params![
+                    field(&["span", "spanId", "span_id"]),
+                    ms,
+                    begin,
+                    end,
+                    field(&["sql", "statement", "db.statement"])
+                ])?;
+            }
+        }
+        drop(insert);
+        self.db
+            .execute_batch("CREATE INDEX span_id ON spans(span);COMMIT")?;
+        let (from, until): (Option<i64>, Option<i64>) =
+            self.db
+                .query_row("SELECT min(start),max(finish) FROM spans", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+        self.summary["from"] = json!(from);
+        self.summary["until"] = json!(until);
+        self.summary["profile"] = json!(true);
+        let mut sql=self.db.prepare("SELECT statement,count(*),sum(ms) FROM spans WHERE statement IS NOT NULL GROUP BY statement HAVING count(*)>1 ORDER BY sum(ms) DESC LIMIT 20")?;
+        let repeated=sql.query_map([],|row|Ok(json!({"sql":row.get::<_,String>(0)?,"count":row.get::<_,usize>(1)?,"ms":row.get::<_,Option<f64>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.summary["repeated"] = crate::masked(json!(repeated));
+        Ok(())
+    }
     fn linked(&self, trace: &str) -> Fallible<Option<Self>> {
         for source in &self.sources {
             source.check()?
@@ -514,16 +816,25 @@ impl Output {
             sources: self.sources.clone(),
             summary: json!({"count":count,"errors":[],"indexed":true}),
             pattern: None,
+            cache: None,
         }))
     }
     pub(crate) fn disk_bytes(&self) -> u64 {
-        self.db
-            .query_row(
-                "SELECT page_size*page_count FROM pragma_page_size,pragma_page_count",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or_default()
+        let retained = self
+            .cache
+            .as_ref()
+            .filter(|file| self.db.path() != file.path().to_str())
+            .and_then(|file| file.as_file().metadata().ok())
+            .map_or(0, |info| info.len());
+        retained
+            + self
+                .db
+                .query_row(
+                    "SELECT page_size*page_count FROM pragma_page_size,pragma_page_count",
+                    [],
+                    |row| row.get::<_, u64>(0),
+                )
+                .unwrap_or_default()
     }
     pub(crate) fn page(&self, mut start: usize, hit: Option<usize>) -> Fallible<Value> {
         let mut focus = None;
@@ -572,6 +883,25 @@ impl Output {
             })?;
             if rows.len() == before {
                 return Err("记录位置失效，请重新查询".into());
+            }
+        }
+        if self.summary["profile"] == true {
+            let mut find = self
+                .db
+                .prepare("SELECT min(ms),count(*) FROM spans WHERE span=?")?;
+            for row in &mut rows {
+                let fields = &row["fields"];
+                if let Some(parent) = ["parent", "parentSpanId", "parent_span_id"]
+                    .iter()
+                    .find_map(|name| fields[*name].as_str().filter(|text| !text.is_empty()))
+                {
+                    let (ms, count): (Option<f64>, usize) =
+                        find.query_row([parent], |record| Ok((record.get(0)?, record.get(1)?)))?;
+                    row["parents"] = json!(count);
+                    if count == 1 {
+                        row["parentMs"] = json!(ms)
+                    }
+                }
             }
         }
         if self.summary.get("stats").is_some() {

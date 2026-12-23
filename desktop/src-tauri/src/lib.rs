@@ -1,4 +1,5 @@
 mod analysis;
+mod clusters;
 mod document;
 mod export;
 pub use export::{ExportPlan, ExportRequest, ExportStatus};
@@ -8,6 +9,7 @@ mod filter;
 mod live;
 mod parse;
 mod query;
+mod workspace;
 use encoding_rs::{Encoding, GB18030, UTF_8, UTF_16BE, UTF_16LE};
 use happylog_probe::Control;
 use parse::Parser;
@@ -24,6 +26,7 @@ use std::{
 const STEP: usize = 256;
 const LIMIT: u64 = 1024 * 1024;
 const PAGE: usize = 64;
+const TRUNCATED: &str = "… [超过 1 MiB，仅显示前缀]";
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy)]
@@ -185,12 +188,14 @@ impl Source {
         let mut raw = String::new();
         let mut bad = false;
         let wide = self.encoding == UTF_16LE || self.encoding == UTF_16BE;
+        let mut truncated = false;
         let mut newline = "";
         while pos.offset < self.size() {
             if background && self.ctl.cancel.load(Relaxed) {
                 return Ok(());
             }
             data.clear();
+            let mut skipped = 0u64;
             loop {
                 let n = reader
                     .by_ref()
@@ -198,15 +203,36 @@ impl Source {
                     .read_until(b'\n', &mut data)
                     .map_err(|e| e.to_string())?;
                 if data.len() as u64 > LIMIT {
-                    if pos.line > mark.line {
-                        let (prefix, _) = self.encoding.decode_without_bom_handling(&data);
-                        if !self.parser.continuation(&prefix)
-                            && !accept(mark, pos.line - 1, &raw, bad)
-                        {
-                            return Ok(());
+                    let prefix = 8192;
+                    let mut bytes = data.len() as u64;
+                    if !wide {
+                        if !data.ends_with(b"\n") {
+                            bytes += reader
+                                .skip_until(b'\n')
+                                .map_err(|error| error.to_string())?
+                                as u64;
+                        }
+                    } else {
+                        let mut pair = [data[data.len() - 1], 0];
+                        reader
+                            .read_exact(&mut pair[1..])
+                            .map_err(|error| error.to_string())?;
+                        bytes += 1;
+                        let newline = if self.encoding == UTF_16LE {
+                            [10, 0]
+                        } else {
+                            [0, 10]
+                        };
+                        while pair != newline && pos.offset + bytes + 2 <= self.size() {
+                            reader
+                                .read_exact(&mut pair)
+                                .map_err(|error| error.to_string())?;
+                            bytes += 2;
                         }
                     }
-                    return Err(format!("第 {} 行超过 1 MiB，已停止读取", pos.line));
+                    skipped = bytes - prefix as u64;
+                    data.truncate(prefix);
+                    break;
                 }
                 if n == 0 {
                     return Err("文件在读取时被截断".into());
@@ -249,14 +275,24 @@ impl Source {
                 }
                 mark = pos;
                 raw.clear();
+                truncated = false;
                 bad = false;
             }
-            if join {
-                raw.push_str(newline)
-            }
-            raw.push_str(line);
-            if raw.len() > LIMIT as usize {
-                return Err(format!("第 {} 行起的记录超过 1 MiB", mark.line));
+            if !truncated {
+                if join {
+                    raw.push_str(newline)
+                }
+                raw.push_str(line);
+                if skipped > 0 || raw.len() > LIMIT as usize {
+                    let mut boundary = 8192.min(raw.len());
+                    while !raw.is_char_boundary(boundary) {
+                        boundary -= 1
+                    }
+                    raw.truncate(boundary);
+                    raw.push_str(TRUNCATED);
+                    truncated = true;
+                    bad = true;
+                }
             }
             bad |= malformed;
             newline = if decoded.ends_with("\r\n") {
@@ -265,7 +301,7 @@ impl Source {
                 "\n"
             };
             pos.line += 1;
-            pos.offset += data.len() as u64;
+            pos.offset += data.len() as u64 + skipped;
         }
         if pos.line > mark.line {
             accept(mark, pos.line - 1, &raw, bad);
@@ -277,7 +313,9 @@ impl Source {
         let mut event = self
             .parser
             .event(self.id, m.line, end, m.offset, raw.into());
-        if bad {
+        if bad && raw.ends_with(TRUNCATED) {
+            event.issue = TRUNCATED.into()
+        } else if bad {
             event.issue = "解码异常，请检查编码".into()
         }
         event
@@ -297,6 +335,12 @@ impl Source {
         let mut count = 0;
         let mut small = cache.then(Vec::new);
         let result = self.walk(self.first(), true, |m, e, s, b| {
+            if b && s.ends_with(TRUNCATED) {
+                self.progress.lock().unwrap().error = Some(format!(
+                    "第 {} 行起超过 1 MiB，仅显示前缀，已继续读取",
+                    m.line
+                ));
+            }
             if count % STEP == 0 || count == PAGE {
                 let mut p = self.progress.lock().unwrap();
                 if count % STEP == 0 {
@@ -355,6 +399,7 @@ impl Source {
 }
 
 pub struct Library {
+    workspace: Option<PathBuf>,
     streams: live::Streams,
     queries: [query::Queries; 3],
     sources: Vec<Arc<Source>>,
@@ -381,6 +426,7 @@ impl Default for Library {
         }
         Self {
             queries: Default::default(),
+            workspace: None,
             streams: Default::default(),
             sources: vec![],
             serial: 0,
@@ -595,6 +641,10 @@ impl Library {
         Ok(json!(rows))
     }
     pub fn context(&self, id: u32, line: u64) -> Result<Value> {
+        self.context_radius(id, line, 3)
+    }
+    pub fn context_radius(&self, id: u32, line: u64, radius: usize) -> Result<Value> {
+        let radius = radius.min(100);
         let s = &self.sources[self.find(id)?];
         let p = s.progress.lock().unwrap();
         let i = p
@@ -602,13 +652,15 @@ impl Library {
             .partition_point(|m| m.line <= line)
             .saturating_sub(1);
         let start = i * STEP;
-        let take = (p.count - start).min(STEP + 4);
+        let take = (p.count - start).min(STEP + radius + 1);
         drop(p);
-        let rows = s.page(start.saturating_sub(3), take + start.min(3))?;
+        let rows = s.page(start.saturating_sub(radius), take + start.min(radius))?;
         let n = rows
             .iter()
             .position(|e| e.line == line)
             .ok_or("记录已变化")?;
-        Ok(json!(&rows[n.saturating_sub(3)..(n + 4).min(rows.len())]))
+        Ok(json!(
+            &rows[n.saturating_sub(radius)..(n + radius + 1).min(rows.len())]
+        ))
     }
 }
