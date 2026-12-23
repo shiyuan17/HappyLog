@@ -740,7 +740,7 @@ impl Job {
             db.execute_batch("DETACH DATABASE base;")?;
         }
         let summary = json!({"reused":reuse,"count":count,"hits":hits,"facets":facets,"origin":origin,"width":width,"bins":bins,"missing":missing,"errors":errors,
-            "levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
+            "firstStamp":first,"lastStamp":last,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
         Ok(Output {
             db,
             sources,

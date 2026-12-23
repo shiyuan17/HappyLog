@@ -40,6 +40,8 @@ function tagsFor(applied,submit,toggle){
 }
 export function useSearch(files,revision,reset,warn,frozen){
   const [applied,setApplied]=useState(initial)
+  const [edits,setEdits]=useState(null)
+  const draft={...applied,...edits}
   const [history,setHistory]=useState([])
   const restore=useRef(null)
   const [previous,setPrevious]=useState(null)
@@ -73,16 +75,17 @@ export function useSearch(files,revision,reset,warn,frozen){
         if(response?.summary){
           const summary=normalizeSummary(response.summary)
           if(remember){
+            setEdits(current=>current===edits?null:current)
             setPrevious(applied)
             setHistory(old=>[options,...old.filter(entry=>JSON.stringify(entry)!==JSON.stringify(options))].slice(0,20))
           }
           setApplied(options);setProgress(null);setHit(0)
           if(remember)reset()
-            setResult({...summary,token,scope,generation,visible})
+          setResult({...summary,token,scope,generation,visible})
           setChoices(old=>Object.fromEntries(Object.entries(summary.facets).map(([field,entries])=>
             [field,Array.from(new Set([...entries.map(([value])=>value),...(old[field]||[])])).slice(0,25)])))
           if(summary.errors.length)warn(summary.errors.join('\n'))
-            return token
+          return token
         }
         setProgress(previous=>normalizeProgress(response?.progress,previous,query.find))
         await new Promise(resolve=>setTimeout(resolve,80))
@@ -92,7 +95,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     }
   }
   useEffect(()=>{
-    setResult(null);setError('');setPrevious(null);setChoices({})
+    setResult(null);setError('');setPrevious(null);setChoices({});setEdits(null)
     const restored=restore.current
     restore.current=null
     const options=restored??(applied.manual?applied:{...applied,sort:automatic})
@@ -115,7 +118,7 @@ export function useSearch(files,revision,reset,warn,frozen){
   }
   function toggle(group,field,value){
     if(field==='method')value=value.toUpperCase()
-    const options={...applied}
+    const options={...draft}
     for(const side of ['include','exclude']){
       const current=applied[side][field]||[]
       const next=group===side&&!current.includes(value)?[...current,value]:current.filter(item=>item!==value)
@@ -126,10 +129,10 @@ export function useSearch(files,revision,reset,warn,frozen){
     submit(options)
   }
   const chips=tagsFor(applied,submit,toggle)
-  return {applied,previous,history,restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,chips,
+  return {applied,draft,edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,chips,
     filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.some(file=>!file.live),
     behind:active?Math.max(0,visible-active.visible):0,
-    release:()=>{cancel(true);reset();setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
+    release:()=>{cancel(true);reset();setEdits(null);setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
     clear:()=>{cancel(true);reset();setPrevious(applied);setApplied({...initial,sort:automatic});setResult(null);setError('');if(small)submit({...initial,sort:automatic},false)}}
 }
 
@@ -151,7 +154,7 @@ function Facet({search,field,entries,counts,children}){
 const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
 const commonMethods=['GET','POST','PUT','DELETE']
 export function LevelFilter({search}){
-  const {applied,result,toggle,submit,progress}=search
+  const {draft:applied,result,toggle,submit,progress}=search
   const [open,setOpen]=useState(false)
   const root=useRef(null)
   useEffect(()=>{
@@ -216,6 +219,7 @@ function Advanced({draft,choices,apply,close,error}){
   const [expression,setExpression]=useState(draft.expression)
   const [include,setInclude]=useState(draft.include)
   const [exclude,setExclude]=useState(draft.exclude)
+  const [notice,setNotice]=useState('')
   function change(key,values){
     const next={...include}
     if(values.length)next[key]=values
@@ -225,8 +229,8 @@ function Advanced({draft,choices,apply,close,error}){
   }
   function reset(){
     setField('');setCustom(false);setExpression('')
-    const keep=group=>Object.fromEntries(Object.entries(group).filter(([key])=>!['service','trace','level','method'].includes(key)))
-    setInclude(keep(include));setExclude(keep(exclude))
+    setInclude({});setExclude({})
+    setNotice('已重置字段、级别、包含与排除条件及表达式，提交后生效。')
   }
   return <form className="advanced" aria-label="高级筛选条件" onSubmit={event=>{
     event.preventDefault()
@@ -263,7 +267,8 @@ function Advanced({draft,choices,apply,close,error}){
     <details open={!!draft.expression}><summary>自定义条件表达式</summary>
       <input aria-label="条件表达式" value={expression} onChange={event=>setExpression(event.target.value)} placeholder="service = report AND level IN (WARN, ERROR)"/>
     </details>
-    {error&&<small>{error}</small>}
+    {notice&&<span role="status">{notice}</span>}
+    {error&&!notice&&<small>{error}</small>}
     <div><button type="button" onClick={reset}>重置</button><button type="submit" className="btn primary push">应用筛选</button></div>
   </form>
 }
@@ -340,8 +345,7 @@ function QuickFilters({active,apply}){
 }
 export function SearchBar({search,jump}){
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
-  const [edits,setEdits]=useState(null)
-  const draft={...applied,...edits}
+  const {edits,setEdits,draft}=search
   const [chart,setChart]=useState(true)
   const [panel,setPanel]=useState('')
   const [find,setFind]=useState(null)
@@ -386,10 +390,7 @@ export function SearchBar({search,jump}){
   const update=patch=>setEdits({...edits,...patch})
   useEffect(()=>{if(applied===initial){setPanel('');setEdits(null);setFind(null)}},[applied])
   async function apply(patch){
-    if(await submit({...draft,...patch})){
-      setEdits(current=>current===edits?null:current)
-      setPanel('')
-    }
+    if(await submit({...draft,...patch}))setPanel('')
   }
   async function locate(direction){
     if(!term.text||progress)return
@@ -402,21 +403,21 @@ export function SearchBar({search,jump}){
   return <>
     <div className="search-wrap" ref={root}>
       <form className="search" onSubmit={event=>{event.preventDefault();apply({})}}>
-        <button type="submit" title="执行查询"><IconSearch/></button>
+        <button type="submit" title="执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)"><IconSearch/></button>
         {draft.field&&<button type="button" className="scope" title="清除字段限制" onClick={()=>update({field:''})}>{names[draft.field]||draft.field}<IconX/></button>}
         <input ref={main} type="search" aria-label="查询内容" placeholder="搜索日志内容，按回车筛选…" value={draft.text} onChange={event=>update({text:event.target.value})}/>
         {edits&&<small className="draft">回车应用</small>}
         <MatchOptions term={draft} update={update}/>
         <div className="quick-filter">
           <button type="button" title="快捷筛选" aria-label="快捷筛选" aria-expanded={quick} onClick={()=>setPanel(quick?'':'quick')}><IconBolt/><span>快捷筛选</span></button>
-          {quick&&<QuickFilters active={applied.expression} apply={expression=>{setPanel('');submit({...applied,expression})}}/>}
+          {quick&&<QuickFilters active={applied.expression} apply={expression=>apply({expression:applied.expression===expression?'':expression})}/>}
         </div>
         <button type="button" title="高级筛选" aria-label="高级筛选" aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>高级筛选</span></button>
         <button type="button" title="查找 (Ctrl/⌘ + F)" aria-label="查找" aria-expanded={!!term} onClick={term?closeFind:openFind}><IconFileSearch/><span>查找</span></button>
         <button title="时间范围" type="button" aria-pressed={timeOpen} onClick={()=>setPanel(timeOpen?'':'time')}><IconClock/></button>
         <button title="时间分布" type="button" aria-pressed={chart} onClick={()=>setChart(!chart)}><IconChartHistogram/></button>
       </form>
-      {advanced&&<Advanced draft={draft} choices={search.choices} apply={apply} close={()=>setPanel('')} error={error}/>}
+      {advanced&&<Advanced key={JSON.stringify([applied.include,applied.exclude,applied.expression])} draft={draft} choices={search.choices} apply={apply} close={()=>setPanel('')} error={error}/>}
       {term&&<form className="finder" aria-label="在结果中查找" onSubmit={event=>{event.preventDefault();locate(1)}}>
         <input autoFocus ref={finder} aria-label="查找内容" placeholder="在当前结果中查找" value={term.text}
           onChange={event=>setFind({...term,text:event.target.value})}
@@ -433,7 +434,7 @@ export function SearchBar({search,jump}){
         <button type="button" title="关闭查找" onClick={closeFind}><IconX/></button>
       </form>}
     </div>
-    {timeOpen&&<TimeRange apply={range=>{setPanel('');submit({...applied,range})}}/>}
+    {timeOpen&&<TimeRange applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/>}
     {error&&<details className="query-error" role="alert"><summary>{error.includes('regex')?'正则表达式无效，请检查括号及转义':/[\u4e00-\u9fff]/.test(error)?error:'查询失败，请检查条件和可用空间'} · 查看详情</summary><pre>{error}</pre></details>}
     {progress&&<div className="query-state">
       {progress.sorting?'正在排序和汇总':progress.total?'扫描 '+Math.floor(progress.read/progress.total*100)+'%':'准备查询'}
@@ -443,34 +444,43 @@ export function SearchBar({search,jump}){
       <button className="push" onClick={()=>cancel()}>取消查询</button>
     </div>}
     {(chips.length>0||previous||result?.errors.length>0)&&<div className="query-tags">
-      {result?.errors.length>0&&<strong>部分来源未完成</strong>}
+      {result?.errors.length>0&&<strong className="danger">部分来源未完成</strong>}
       {chips.map(([label,remove],index)=><button className="tag" title={label} key={index} onClick={remove}>{label}<IconX/></button>)}
       {previous&&<button className="push" title="撤销" onClick={()=>submit(previous)}><IconArrowBackUp/></button>}
       <button onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}>清空</button>
     </div>}
-    {chart&&result&&<Timeline search={search} key={result.token} result={result} apply={range=>submit({...applied,range})}/>}
+    {chart&&result&&<Timeline search={search} key={result.token} result={result} apply={range=>apply({range})}/>}
     {chart&&search.canGenerate&&!progress&&<div className="time-note"><button onClick={()=>submit(applied)}>生成时间图和字段统计</button> · 将扫描当前来源，可取消</div>}
   </>
 }
 
-function TimeRange({apply}){
+function TimeRange({apply,applied,result,close}){
   const [error,setError]=useState('')
+  const origin=result?.bins?.length?result.origin:null
+  const latest=result?.lastStamp??(origin!=null?origin+result.bins.length*result.width-1:null)
+  const until=latest==null?null:Math.ceil((latest+1)/1000)*1000
+  const local=value=>value==null?'':day(value)+'T'+clock(value)
+  const initialFrom=local(applied?.[0]??result?.firstStamp??origin)
+  const initialTo=local(applied?Math.ceil(applied[1]/1000)*1000:until)
   function submit(event){
     event.preventDefault()
     const fields=new FormData(event.currentTarget)
-    const range=['from','to'].map(name=>new Date(fields.get(name)).getTime()*1000)
+    const range=['from','to'].map((name,index)=>{
+      const value=new Date(fields.get(name)).getTime()*1000
+      return applied&&value===new Date(index?initialTo:initialFrom).getTime()*1000?applied[index]:value
+    })
     if(range[0]<range[1])apply(range)
     else setError('结束时间须晚于开始时间')
   }
   return <form className="range" onSubmit={submit}>
-    <label>本地起点 <input type="datetime-local" name="from" step="0.001" required/></label>
-    <label>终点（不含） <input type="datetime-local" name="to" step="0.001" required/></label>
+    <label>本地起点 <input type="datetime-local" name="from" step="0.001" defaultValue={initialFrom} required/></label>
+    <label>终点（不含） <input type="datetime-local" name="to" step="0.001" defaultValue={initialTo} required/></label>
     <button className="btn" type="submit">应用</button>
-    {[15,60].map(minutes=><button key={minutes} type="button" onClick={()=>{
-      const now=Date.now()*1000
-      apply([now-minutes*60000000,now])
-    }}>最近 {minutes} 分钟</button>)}
-    <strong>{error}</strong>
+    {latest!=null&&latest<Date.now()*1000-3600000000&&[15,60].map(minutes=>
+      <button key={minutes} type="button" onClick={()=>apply([until-minutes*60000000,until])}>日志末 {minutes} 分钟</button>)}
+    {[15,60].map(minutes=><button key={'now-'+minutes} type="button" onClick={()=>{const now=Date.now()*1000;apply([now-minutes*60000000,now])}}>最近 {minutes} 分钟</button>)}
+    <button type="button" onClick={close}>关闭</button>
+    <strong className="danger">{error}</strong>
   </form>
 }
 

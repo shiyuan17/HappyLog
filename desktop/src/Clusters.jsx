@@ -7,7 +7,7 @@ const invoke=window.__TAURI__.core.invoke
 const stamp=value=>value==null?'无时间':day(value)+' '+clock(value)
 function Groups({query,files}){
   const {token,summary,message}=useReport(query)
-  const [groups,setGroups]=useState([])
+  const [groups,setGroups]=useState(null)
   const [start,setStart]=useState(0)
   const [selected,select]=useState(null)
   const [skip,exclude]=useState([])
@@ -16,7 +16,7 @@ function Groups({query,files}){
   const [trend,plot]=useState([])
   const [error,warn]=useState('')
   const [context,open]=useState(null)
-  const visible=groups.filter(group=>!skip.some(entry=>entry.id===group.id))
+  const visible=(groups??[]).filter(group=>!skip.some(entry=>entry.id===group.id))
   const total=(summary?.count??0)-skip.reduce((sum,entry)=>sum+entry.total,0)
   const current=visible.find(group=>group.id===selected)||visible[0]
   useEffect(()=>{
@@ -41,7 +41,7 @@ function Groups({query,files}){
     }).catch(reason=>{if(active)warn(String(reason))})
     return ()=>{active=false}
   },[current,offset,token])
-  function move(value){page(0);select(null);setGroups([]);setStart(value)}
+  function move(value){page(0);select(null);setGroups(null);setStart(value)}
   return <>{message}{error&&<p role="alert">{error}</p>}
     {summary&&<div className="cluster-grid">
       <div className="patterns">
@@ -55,7 +55,7 @@ function Groups({query,files}){
           <b>{group.message}</b><progress value={group.total} max={total}/>
         </button>)}
       </div>
-      {!current?<p>当前页没有可见异常</p>:<div className="members" key={current.id}>
+      {!groups&&!error?<p role="status">分组加载中…</p>:!current?<p>当前页没有可见异常</p>:<div className="members" key={current.id}>
         <h2>{current.message}</h2>
         <div className="lineup"><b>{current.total} 次 · 异常占比 {(current.total*100/total).toFixed(1)}% · {current.traces} 个请求</b>
           <button className="push btn" onClick={()=>{exclude([...skip,{id:current.id,total:current.total}]);page(0)}}>排除此组</button>
@@ -66,6 +66,7 @@ function Groups({query,files}){
           <button className="push" disabled={!offset} onClick={()=>page(offset-64)}>上一页</button>
           <button disabled={offset+64>=current.total} onClick={()=>page(offset+64)}>下一页</button>
         </div>
+        {!members.length&&!error&&current.total>offset&&<p role="status">成员加载中…</p>}
         {members.map(row=><details key={row.id+'-'+row.line}><summary>{stamp(row.stamp)} · {files.find(file=>file.id===row.id)?.name} · 第 {row.line} 行　{row.trace}</summary>
           <pre>{row.raw}</pre><button className="btn" onClick={()=>open(row)}>查看原文与上下文</button></details>)}
         {context&&<SourceContext row={context} files={files} close={()=>open(null)}/>}

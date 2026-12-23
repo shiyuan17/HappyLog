@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
 };
-use tauri::{AppHandle, DragDropEvent, Manager, State, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
 type Store = Mutex<Library>;
 
@@ -82,10 +82,19 @@ async fn write_export(
         }
         slot.1.take().ok_or("请重新预览导出范围")?
     };
-    tauri::async_runtime::spawn_blocking(move || plan.save(file.path(), jsonl, original, &status))
-        .await
-        .map_err(|error| error.to_string())?
-        .map(Some)
+    let (plan, result) = tauri::async_runtime::spawn_blocking(move || {
+        let result = plan.save(file.path(), jsonl, original, &status);
+        (plan, result)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if result.is_err() {
+        let mut slot = transfer.plan.lock().unwrap();
+        if slot.0 == version {
+            slot.1 = Some(plan);
+        }
+    }
+    result.map(Some)
 }
 
 #[tauri::command]
@@ -188,7 +197,9 @@ async fn workspace(
         let Some(file) = picker.pick_file().await else {
             return Ok(None);
         };
-        return state.lock().unwrap().open_workspace(file.path()).map(Some);
+        let mut result = state.lock().unwrap().open_workspace(file.path())?;
+        result["name"] = file.file_name().into();
+        return Ok(Some(result));
     }
     let current = state.lock().unwrap().workspace_path();
     let path = match current {
@@ -204,7 +215,9 @@ async fn workspace(
         .lock()
         .unwrap()
         .save_workspace(&path, view.ok_or("缺少布局")?)?;
-    Ok(Some(Value::Bool(true)))
+    Ok(Some(
+        serde_json::json!({"name": path.file_name().unwrap_or_default().to_string_lossy()}),
+    ))
 }
 #[tauri::command]
 async fn choose(state: State<'_, Store>) -> Result<Vec<u32>, String> {
@@ -311,10 +324,23 @@ fn main() {
         .manage(Mutex::new(lib))
         .manage(Transfer::default())
         .on_window_event(|window, event| {
-            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-                let app = window.app_handle().clone();
-                let paths = paths.clone();
-                tauri::async_runtime::spawn_blocking(move || import_paths(app, paths));
+            if let WindowEvent::DragDrop(drag) = event {
+                let state = match drag {
+                    DragDropEvent::Enter { .. } => "enter",
+                    DragDropEvent::Over { .. } => "over",
+                    DragDropEvent::Leave => "leave",
+                    DragDropEvent::Drop { .. } => "drop",
+                    _ => return,
+                };
+                let _ = window.emit("happylog://drag", serde_json::json!({"state":state}));
+                if let DragDropEvent::Drop { paths, .. } = drag {
+                    let app = window.app_handle().clone();
+                    let paths = paths.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        import_paths(app.clone(), paths);
+                        let _ = app.emit("happylog://drag", serde_json::json!({"state":"done"}));
+                    });
+                }
             }
         });
     #[cfg(feature = "verify")]

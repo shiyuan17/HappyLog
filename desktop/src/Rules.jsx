@@ -1,24 +1,28 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {IconX, IconArrowBackUp} from '@tabler/icons-react'
 
+import {useDialog} from './Tools'
+
+const emptyRule={format:'',encoding:'',fields:{},start:'',pattern:'',unit:'',time_format:'',zone:''}
 const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时'}
 export default function Rules({files, initial, close, apply, previous}) {
-  const dialog = useRef()
+  const dialog=useDialog(close)
   const [file, setFile] = useState(initial)
-  const [rule, setRule] = useState(file.rule)
+  const [rule, setRule] = useState({...emptyRule,...file.rule})
   const drafts = useRef({})
   const [preview, setPreview] = useState(null)
   const [error, setError] = useState('')
   const [saving,setSaving] = useState(false)
-  useEffect(()=>{dialog.current.showModal()},[])
+  const [refreshing,setRefreshing] = useState(true)
+
   useEffect(()=>{
     let stale = false
     setError('')
-    setPreview(null)
+    setRefreshing(true)
     const timer = setTimeout(()=>{
       window.__TAURI__.core.invoke('preview',{id:file.id,rule})
-        .then(data=>{if(!stale) setPreview(data)})
-        .catch(err=>{if(!stale) setError(String(err))})
+        .then(data=>{if(!stale){setPreview(data);setRefreshing(false)}})
+        .catch(err=>{if(!stale){setError(String(err));setRefreshing(false)}})
     },180)
     return ()=>{clearTimeout(timer); stale=true}
   },[file,rule])
@@ -30,20 +34,20 @@ export default function Rules({files, initial, close, apply, previous}) {
     try { await apply(file,rule); close() }
     catch(e){setError(String(e)); setSaving(false)}
   }
-  return <dialog ref={dialog} onCancel={close} aria-label="解析规则">
+  return <dialog {...dialog} className="rules" aria-label="解析规则">
     <header><h2>解析规则</h2><button className="icon push" aria-label="关闭" onClick={close}><IconX/></button></header>
-    <section className="editor">
-      <label>日志来源<select value={file.id} onChange={e=>{
+    <section className="editor rules-editor">
+      <div className="configuration"><label>日志来源<select value={file.id} onChange={e=>{
         const next=files.find(f=>f.id===Number(e.target.value))
         drafts.current[file.id]=rule
-        setFile(next);setRule(drafts.current[next.id]||next.rule)
+        setPreview(null);setFile(next);setRule(drafts.current[next.id]||{...emptyRule,...next.rule})
       }}>{files.map(f=><option key={f.id} value={f.id}>{f.path}</option>)}</select></label>
       <div className="pair">
         <label>格式<select {...input('format')}>
           <option value="">自动识别</option><option value="text">文本 · 多行合并</option>
           <option value="lines">文本 · 每行一条</option><option value="jsonl">JSON Lines</option>
           <option value="array">JSON 数组</option><option value="xml">XML</option>
-          {file.rule.format==='evtx'&&<option value="evtx">Windows EVTX</option>}
+          {file.rule?.format==='evtx'&&<option value="evtx">Windows EVTX</option>}
         </select></label>
         <label>编码<select {...input('encoding')}>
           <option value="">自动识别 BOM</option><option value="utf8">UTF-8</option>
@@ -61,14 +65,15 @@ export default function Rules({files, initial, close, apply, previous}) {
         <label>无单位耗时<select {...input('unit')}><option value="">按字段推断</option>
           {['s','ms','us','ns'].map(v=><option key={v}>{v}</option>)}</select></label>
       </div>
-      <h3>试读预览 {preview && <small>前 {preview.length} 条 · {preview.filter(r=>r.issue).length} 条异常</small>}</h3>
+      </div><div className="trial"><h3>试读预览 {preview && <small>前 {preview.length} 条 · {preview.filter(r=>r.issue).length} 条异常</small>}</h3>
+      {refreshing&&<p role="status">{preview?'正在刷新预览…':'正在试读…'}</p>}
       {preview?.map(r=><article key={r.line}><b>第 {r.line} 行</b>　{r.level} {r.service} {r.trace} {r.ms!=null && r.ms+' ms'}
-        <p>{r.time} {r.message.slice(0,150)}</p>{r.issue && <strong>{r.issue}</strong>}
+        <p>{r.time} {r.message.slice(0,150)}</p>{r.issue && <strong className="danger">{r.issue}</strong>}
         <pre>{r.raw.slice(0,350)}{r.raw.length>350?'…':''}</pre></article>)}
-      {!preview && !error && '正在试读…'}
+      </div>
     </section>
     {error && <pre role="alert">{error}</pre>}
     <footer>{previous[file.id] && <button onClick={()=>setRule(previous[file.id])}><IconArrowBackUp/>上次规则</button>}
-      <button className="btn push" onClick={close}>取消</button><button className="btn primary" disabled={!preview||saving||!!error} onClick={submit}>应用并重新解析</button></footer>
+      <button onClick={()=>setRule({...emptyRule,format:file.rule?.format==='evtx'?'evtx':''})}><IconArrowBackUp/>恢复默认</button><button className="btn push" onClick={close}>取消</button><button className="btn primary" disabled={!preview||refreshing||saving||!!error} onClick={submit}>应用并重新解析</button></footer>
   </dialog>
 }

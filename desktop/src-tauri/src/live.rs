@@ -2,7 +2,7 @@ use crate::{Control, LIMIT, Library, Mark, Parser, Progress, Result, Rule, STEP,
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    fs::{File, Metadata, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
@@ -176,18 +176,6 @@ impl Drop for Streams {
     }
 }
 
-fn same(left: &Metadata, right: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (left.dev(), left.ino()) == (right.dev(), right.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        left.created().ok() == right.created().ok()
-    }
-}
-
 fn receive(mut reader: impl Read, buffer: Arc<Mutex<Buffer>>, parser: Parser) {
     let mut bytes = [0u8; 65536];
     loop {
@@ -228,6 +216,7 @@ fn tail(
 ) -> std::io::Result<()> {
     let mut bytes = [0u8; 65536];
     let mut position = file.stream_position()?;
+    let mut identity = same_file::Handle::from_file(file.try_clone()?)?;
     loop {
         {
             let state = buffer.lock().unwrap();
@@ -258,12 +247,13 @@ fn tail(
             state.ingest(&bytes[..count], &parser, false);
             continue;
         }
-        match path.metadata() {
-            Ok(next) if !same(&current, &next) => {
+        match same_file::Handle::from_path(&path) {
+            Ok(next) if identity != next => {
                 if file.metadata()?.len() > position {
                     continue;
                 }
                 if let Ok(replacement) = File::open(&path) {
+                    identity = same_file::Handle::from_file(replacement.try_clone()?)?;
                     let mut state = buffer.lock().unwrap();
                     state.ingest(&[], &parser, true);
                     state.break_event = true;

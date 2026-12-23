@@ -23,7 +23,7 @@ test('重新载入相同行数的文件会刷新原文',async({page})=>{
 test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await context.grantPermissions(['clipboard-read','clipboard-write'])
   await page.setViewportSize({width:1240,height:800})
-  const raw=readFileSync('examples/database.log','utf8').split('\n').slice(0,2).join('\n')
+  const raw=readFileSync('examples/database.log','utf8').split(/\r?\n/).slice(0,2).join('\n')
   await page.addInitScript(raw=>{
     const files=[]
     const event={id:1,line:1,end:2,raw,level:'INFO',message:raw.split('sql=')[1],fields:{service:'db',trace:'A002',sql:raw.split('sql=')[1]},trace:'A002',service:'db',ms:4200,time:'10:21:06.300'}
@@ -41,7 +41,7 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await page.locator('.select').click()
   await page.locator('.event').press('Enter')
   await page.getByText('复制原文').click()
-  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(raw)
+  expect((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll('\r\n','\n')).toBe(raw)
   if(await page.getByTitle('切换浅色').count())await page.getByTitle('切换浅色').click()
   await page.setViewportSize({width:440,height:540})
   await page.getByTitle('管理来源').click()
@@ -436,12 +436,13 @@ test('桌面工作区、书签、跳转和全局同请求',async({page})=>{
   await expect(page.getByText('保存工作区',{exact:true})).toHaveCount(0)
   await page.getByTitle('管理工作区').click()
   await page.getByText('保存工作区',{exact:true}).click()
-  await page.getByText('完成',{exact:true}).click()
+  await expect(page.locator('.toast')).toContainText('工作区已保存')
+  await expect(page.locator('dialog')).toHaveCount(0)
   await page.getByTitle('上一页',{exact:true}).click()
   await expect(page.locator('.event')).toHaveCount(64)
-  page.once('dialog',dialog=>dialog.accept())
   await page.getByTitle('管理工作区').click()
   await page.getByText('打开工作区',{exact:true}).click()
+  await page.getByText('继续',{exact:true}).click()
   await expect(page.locator('.event.selected')).toHaveAttribute('data-key','1-65')
   await expect(page.getByLabel('书签备注')).toHaveValue('超时')
   await page.getByTitle('同请求').click()
@@ -485,20 +486,35 @@ test('聚类样本回查、排除、恢复及窄窗口定位',async({page})=>{
       if(command==='status')return {files,warnings:[]}
       if(command==='view'||command==='context')return rows
       if(command==='poll_query')return {summary:{groups:2,count:2,errors:[]}}
+      if(command==='cluster_page'&&!args.group)await new Promise(resolve=>{window.finishGroups=resolve})
       if(command==='cluster_page')return args.group?[1,0]:rows.map((row,index)=>({
         id:row.line,service:'gateway',message:row.message,total:1,traces:1,start:index,first:1780000000000000,last:1780000001000000
       }))
-      if(command==='query_page')return {rows:rows.slice(args.start)}
+      if(command==='query_page'){
+        if(!window.finishMembers)await new Promise(resolve=>{window.finishMembers=resolve})
+        return {rows:rows.slice(args.start)}
+      }
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
   await page.getByText('异常聚类',{exact:true}).click()
+  await expect(page.getByText('分组加载中…')).toBeVisible()
+  await page.evaluate(()=>window.finishGroups())
+  await expect(page.getByText('成员加载中…')).toBeVisible()
+  await page.evaluate(()=>window.finishMembers())
   await page.locator('.pattern').last().click()
   await page.locator('.members summary').click()
   await expect(page.locator('.members pre')).toHaveText('E504 timeout')
   await page.screenshot({path:'test-results/cluster.png'})
   await page.getByText('查看原文与上下文').click()
   await expect(page.locator('.evidence .selected')).toContainText('E504 timeout')
+  await page.getByTitle('放大预览').click()
+  await expect(page.getByLabel('预览缩放')).toHaveText('110%')
+  await page.getByTitle('全屏显示').click()
+  await page.getByTitle('退出全屏').click()
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}}))
+  await page.getByText('复制上下文').click()
+  expect(await page.evaluate(()=>window.copied)).toBe('E502 timeout\nE504 timeout')
   await page.keyboard.press('Escape')
   await expect(page.locator('.members h2')).toHaveText('E504')
   await page.getByText('排除此组').click()

@@ -1,70 +1,114 @@
-import React,{useEffect,useRef,useState} from 'react'
-import {IconX,IconChevronUp,IconChevronDown,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {IconX,IconCopy,IconChevronUp,IconChevronDown,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
 import {FormattedPreview,formatHint} from './FormattedPreview'
 
-export function Panel({title,close,children,wide=false,className=''}){
-  const ref=useRef()
-  useEffect(()=>{
+export function useDialog(close){
+  const ref=useRef(null)
+  useLayoutEffect(()=>{
     const dialog=ref.current
     const trigger=document.activeElement
     dialog.showModal()
     return ()=>{dialog.close();trigger?.focus({preventScroll:true})}
   },[])
-  return <dialog ref={ref} className={'tools'+(wide?' wide-panel':'')+(className?' '+className:'')} onCancel={event=>{event.stopPropagation();close()}} onClick={event=>{if(event.target===event.currentTarget)close()}}>
+  return {ref,onCancel:event=>{event.preventDefault();event.stopPropagation();close()},onClick:event=>{
+    if(event.target!==event.currentTarget)return
+    const box=ref.current.getBoundingClientRect()
+    if(event.clientX<box.left||event.clientX>=box.right||event.clientY<box.top||event.clientY>=box.bottom)close()
+  }}
+}
+
+export function Panel({title,close,children,wide=false,className=''}){
+  const dialog=useDialog(close)
+  return <dialog {...dialog} aria-label={title} className={'tools'+(wide?' wide-panel':'')+(className?' '+className:'')}>
     <header><h2>{title}</h2><button className="push icon" title="关闭" onClick={close}><IconX/></button></header>
     {children}
   </dialog>
 }
 export function SourceContext({row,files,close}){
-  const [radius,setRadius]=useState(10)
-  const [zoom,setZoom]=useState(1)
+  const inline=!close
+  const [radius,setRadius]=useState(inline?3:10)
+  const [zoom,setZoom]=useState(100)
   const [maximized,setMaximized]=useState(false)
-  const [rows,setRows]=useState([])
+  const [rows,setRows]=useState(null)
   const [error,setError]=useState('')
+  const [copy,setCopy]=useState('')
   const anchor=useRef(null)
+  const expand=useRef(null)
+  const wasMaximized=useRef(false)
+  useLayoutEffect(()=>{
+    if(inline&&wasMaximized.current&&!maximized)expand.current?.focus({preventScroll:true})
+    wasMaximized.current=maximized
+  },[inline,maximized])
+  const file=files.find(item=>item.id===row.id)
   useEffect(()=>{
     let active=true
-    setError('')
+    setRows(null);setError('');setCopy('')
     window.__TAURI__.core.invoke('context',{id:row.id,line:row.line,radius})
       .then(entries=>{if(active)setRows(entries)})
       .catch(reason=>{if(active)setError(String(reason))})
     return ()=>{active=false}
   },[row.id,row.line,radius])
-  useEffect(()=>{anchor.current?.scrollIntoView({block:'center'})},[rows])
-  const file=files.find(item=>item.id===row.id)
-  return <Panel wide className={'context-panel'+(maximized?' maximized':'')} title="原文与上下文" close={close}>
-    <div className="lineup context-toolbar">{file?.name} · 第 {row.line} 行
-      <select className="push" aria-label="原文范围" value={radius} onChange={event=>setRadius(Number(event.target.value))}>
+  useEffect(()=>{anchor.current?.scrollIntoView({block:'center'})},[rows,maximized])
+  useEffect(()=>{
+    if(!copy)return
+    const timer=setTimeout(()=>setCopy(''),1600)
+    return ()=>clearTimeout(timer)
+  },[copy])
+  async function copyContext(){
+    try{await navigator.clipboard.writeText(rows.map(item=>item.raw).join('\n'));setCopy('已复制')}
+    catch{setCopy('请手动复制')}
+  }
+  const expandTitle=maximized?'退出全屏':inline?'全屏查看上下文':'全屏显示'
+  const content=<>
+    <div className="lineup context-toolbar">
+      <select aria-label={inline?'上下文范围':'原文范围'} value={radius} onChange={event=>setRadius(Number(event.target.value))}>
         {[3,10,20,50,100].map(value=><option key={value} value={value}>前后各 {value} 条</option>)}
       </select>
-      <button className="icon" title="缩小预览" aria-label="缩小预览" onClick={()=>setZoom(value=>Math.max(.75,Number((value-.1).toFixed(2))))}><IconZoomOut/></button>
-      <output aria-label="预览缩放">{Math.round(zoom*100)}%</output>
-      <button className="icon" title="放大预览" aria-label="放大预览" onClick={()=>setZoom(value=>Math.min(2,Number((value+.1).toFixed(2))))}><IconZoomIn/></button>
-      <button className="icon" title="恢复预览大小" aria-label="恢复预览大小" onClick={()=>setZoom(1)}><IconRefresh/></button>
-      <button className="icon" title={maximized?'退出全屏':'全屏显示'} aria-label={maximized?'退出全屏':'全屏显示'} onClick={()=>setMaximized(value=>!value)}>{maximized?<IconMinimize/>:<IconMaximize/>}</button>
-      <button className="btn" onClick={close}>返回</button>
+      <button className="push" disabled={!rows?.length} onClick={copyContext}><IconCopy/>{copy||'复制上下文'}</button>
+      <button ref={expand} className="icon" title={expandTitle} aria-label={expandTitle} onClick={()=>setMaximized(!maximized)}>{maximized?<IconMinimize/>:<IconMaximize/>}</button>
+      {!inline&&<button className="btn" onClick={close}>返回</button>}
     </div>
-    <div className="evidence" style={{'--preview-scale':zoom}}>{error?<p role="alert">{error}</p>:rows.map(entry=>
-      <div key={entry.line} className={'near '+(entry.line===row.line?'selected':'')} ref={entry.line===row.line?anchor:null}>
-        <small>{entry.line}</small><FormattedPreview raw={entry.raw} hint={formatHint(file)}/>
-      </div>)}</div>
-  </Panel>
+    <div className="context-zoom">
+      <button title="缩小预览" disabled={zoom<=75} onClick={()=>setZoom(Math.max(75,zoom-10))}><IconZoomOut/></button>
+      <output aria-label="预览缩放">{zoom}%</output>
+      <button title="放大预览" disabled={zoom>=200} onClick={()=>setZoom(Math.min(200,zoom+10))}><IconZoomIn/></button>
+      <button title="恢复预览大小" onClick={()=>setZoom(100)}><IconRefresh/>重置</button>
+    </div>
+    <div className="evidence context-evidence" style={{'--preview-scale':zoom/100}}>
+      {error?<p role="alert">{error}</p>:!rows?<p role="status">加载中…</p>:!rows.length?'暂无上下文':rows.map(entry=>
+        <div key={entry.line} className={'near '+(entry.line===row.line?'selected':'')} ref={entry.line===row.line?anchor:null}>
+          <small>{entry.line}{entry.end>entry.line&&'–'+entry.end}</small><FormattedPreview raw={entry.raw} hint={formatHint(file)}/>
+        </div>)}
+    </div>
+  </>
+  const title=(inline?'上下文':'原文与上下文')+' · '+file?.name+' · 第 '+row.line+' 行'
+  if(!inline)return <Panel wide className={'context-panel'+(maximized?' maximized':'')} title={title} close={close}>{content}</Panel>
+  return <>
+    <div className="inline-context">{!maximized&&content}</div>
+    {maximized&&<Panel wide className="context-dialog context-panel maximized" title={title} close={()=>setMaximized(false)}>{content}</Panel>}
+  </>
 }
-export function Jump({files,close,locate}){
+export function Jump({files,count,close,locate}){
   const [kind,setKind]=useState('position')
-  return <Panel title="跳转定位" close={close}><form onSubmit={event=>{
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  return <Panel title="跳转定位" close={close}><form onSubmit={async event=>{
     event.preventDefault()
     const fields=new FormData(event.target)
     const value=fields.get('value')
-    close()
-    locate(kind==='time'?{kind,stamp:new Date(value).getTime()*1000}:kind==='line'?{kind,id:Number(fields.get('file')),line:Number(value)}:{kind,position:Number(value)-1})
+    if(kind==='position'&&Number(value)>count){setError('不在当前结果范围内');return}
+    setBusy(true);setError('')
+    const target=kind==='time'?{kind,stamp:new Date(value).getTime()*1000}:kind==='line'?{kind,id:Number(fields.get('file')),line:Number(value)}:{kind,position:Number(value)-1}
+    try{await locate(target);close()}catch(reason){setError(String(reason))}
+    finally{setBusy(false)}
   }}>
+    <small>当前结果范围：{count?'1 – '+count.toLocaleString():'暂无记录'}</small>
     <select value={kind} aria-label="定位方式" onChange={event=>setKind(event.target.value)}>
       <option value="position">结果序号</option><option value="line">原文件行号</option><option value="time">本地时间（含之后首条）</option>
     </select>
     {kind==='line'&&<select name="file">{files.map(file=><option key={file.id} value={file.id}>{file.name} · #{file.id}</option>)}</select>}
     {kind==='time'?<input required name="value" type="datetime-local" step=".001"/>:<input autoFocus required aria-label="定位数值" type="number" min="1" name="value"/>}
-    <button className="btn primary">跳转</button>
+    {error&&<small className="error-text" role="alert">{error}</small>}<button className="btn primary" disabled={busy||!count}>{busy?'正在定位…':'跳转'}</button>
   </form></Panel>
 }
 export const defaults=['time','level','service','trace','message','duration']

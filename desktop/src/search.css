@@ -94,7 +94,8 @@ main>.tabs{container-type:inline-size;gap:14px}
 .quick-duration input,.quick-duration select,.quick-levels button{border:1px solid var(--border);border-radius:5px;background:var(--panel);height:32px;padding:0 7px}
 .quick-duration input:focus,.quick-levels button[aria-pressed=true]{border-color:var(--mint)}
 .quick-editor [role=alert]{color:var(--red)}
-.search .quick-editor button.primary{background:var(--mint);color:var(--bg);padding:0 14px}
+.search .quick-editor button.primary{padding:0 14px}
+.advanced [role=status]{color:var(--secondary);font-size:12px}
 @container (max-width:680px){
  .quick-options{right:-80px}
 }
