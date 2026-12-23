@@ -39,6 +39,10 @@ async function launch(page,options={}){
     const invoke=async(command,args)=>{
       window.calls.push({command,args})
       if(command==='status')return {files,warnings:[]}
+      if(command==='change'&&args.rule){
+        const index=files.findIndex(file=>file.id===args.id)
+        files[index]={...files[index],rule:args.rule}
+      }
       if(command==='view')return rows.slice(args.start,args.start+64)
       if(command==='search'){queries.set(args.token,args.query);window.query=args.query}
       if(command==='poll_query'){
@@ -78,6 +82,117 @@ async function launch(page,options={}){
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event').first()).toBeVisible()
 }
+
+test('未命名会话纯阅读可直接关闭，书签或收藏触发保护',async({page})=>{
+  await launch(page,{sources:2})
+  const dirty=page.getByLabel('有未保存变更')
+  const closeBlocked=()=>page.evaluate(()=>{
+    let prevented=false
+    window.requestClose({preventDefault(){prevented=true}})
+    return prevented
+  })
+  await expect(dirty).toHaveCount(0)
+  await page.locator('.event').first().click()
+  await page.getByTitle('紧凑行高').click()
+  expect(await closeBlocked()).toBe(false)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByTitle('切换书签 (B)').click()
+  await expect(dirty).toBeVisible()
+  expect(await closeBlocked()).toBe(true)
+  await page.getByRole('dialog').getByText('取消').click()
+  await page.getByTitle('切换书签 (B)').click()
+  await expect(dirty).toHaveCount(0)
+  await page.getByText('已存查询与历史',{exact:true}).click()
+  await page.getByLabel('查询名称').fill('订单查询')
+  await page.getByText('收藏当前查询').click()
+  await page.keyboard.press('Escape')
+  await expect(dirty).toBeVisible()
+  expect(await closeBlocked()).toBe(true)
+  await expect(page.getByRole('dialog')).toContainText('未保存的变更')
+})
+
+test('未命名会话恢复默认列宽和初始解析规则后清除标记',async({page})=>{
+  await launch(page)
+  const dirty=page.getByLabel('有未保存变更')
+  await page.getByTitle('表格列',{exact:true}).click()
+  const width=page.getByLabel('service 宽度')
+  await width.fill('240')
+  await expect(dirty).toBeAttached()
+  await width.clear()
+  await expect(dirty).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  for(const pattern of ['first','second','']){
+    await page.getByTitle('解析规则').click()
+    await page.getByLabel('字段提取正则').fill(pattern)
+    await page.getByText('应用并重新解析').click()
+    await expect(page.locator('dialog.rules')).toHaveCount(0)
+    await expect(dirty).toHaveCount(pattern?1:0)
+  }
+})
+
+test('鼠标翻页不抢焦点、不自动选中首行',async({page})=>{
+  await launch(page)
+  const next=page.locator('main>footer').getByTitle('下一页')
+  await page.locator('.event').first().press('ArrowDown')
+  await expect(page.locator('.event.selected')).toHaveCount(1)
+  await next.click()
+  await expect(page.locator('.event').first()).toHaveAttribute('data-key','1-65')
+  await expect(next).toBeFocused()
+  await expect(page.locator('.event.selected,.details')).toHaveCount(0)
+  await page.locator('main>footer').getByTitle('上一页').click()
+  await expect(page.locator('.event').first()).toHaveAttribute('data-key','1-1')
+  await expect(page.locator('.event.selected,.details')).toHaveCount(0)
+})
+
+test('Windows 最窄详情标题单行显示，避开窗口控件',async({page})=>{
+  await page.setViewportSize({width:1240,height:800})
+  await launch(page,{windows:true})
+  await page.locator('.event').first().click()
+  const handle=page.getByLabel('调整详情宽度')
+  for(let step=0;step<7;step++)await handle.press('ArrowRight')
+  await expect(page.locator('.details')).toHaveCSS('width','320px')
+  const controls=await page.locator('.window-controls').boundingBox()
+  expect(controls.height).toBe(40)
+  const header=page.locator('.details>header')
+  const box=await header.boundingBox()
+  expect(box.y).toBeGreaterThanOrEqual(controls.y+controls.height)
+  expect(await header.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true)
+  const children=await header.locator(':scope > *').all()
+  expect(children).toHaveLength(4)
+  for(const child of children){
+    const rect=await child.boundingBox()
+    expect(rect.width).toBeGreaterThan(0)
+    expect(rect.x+rect.width).toBeLessThanOrEqual(box.x+box.width)
+    expect(rect.y+rect.height/2).toBeCloseTo(box.y+box.height/2,0)
+  }
+})
+
+test('全屏上下文缺少剪贴板 API 时在弹窗内复制并恢复焦点',async({page})=>{
+  await launch(page)
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:undefined})
+    document.execCommand=command=>{
+      const input=document.activeElement
+      if(command!=='copy'||!input.matches('dialog[open] textarea'))return false
+      window.copied=input.value.slice(input.selectionStart,input.selectionEnd)
+      return true
+    }
+  })
+  await page.locator('.event').first().click()
+  await page.getByText('上下文',{exact:true}).click()
+  await page.getByTitle('全屏查看上下文').click()
+  const dialog=page.getByRole('dialog')
+  const copy=dialog.locator('.context-toolbar .push')
+  await copy.click()
+  await expect(copy).toHaveText('已复制')
+  await expect(copy.locator('.tabler-icon-check')).toBeVisible()
+  await expect(copy).toBeFocused()
+  await expect(page.locator('textarea')).toHaveCount(0)
+  expect(await page.evaluate(()=>window.copied)).toBe([
+    '{"提示":"超时","详情":["超时",9007199254740993]}','<root><item>超时</item></root>',
+    '- ordinary **log**\n- more','# Title\n超时'
+  ].join('\n'))
+})
 
 test('划选不打开详情，方向键与翻页分别保留浏览、阅读模式',async({page})=>{
   await launch(page)

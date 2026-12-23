@@ -1,6 +1,6 @@
 import React, {useEffect,useRef,useState} from 'react'
 import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinus,IconTablePlus,IconMaximize} from '@tabler/icons-react'
-import {SourceContext} from './Tools'
+import {SourceContext,copyToClipboard} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
 import {FormattedPreview,formatHint} from './FormattedPreview'
@@ -112,14 +112,7 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
     return ()=>clearTimeout(timer)
   },[copy])
   async function copyText(text,target){
-    text=String(text??'')
-    let success=true
-    try {await navigator.clipboard.writeText(text)}
-    catch{
-      const el=document.createElement('textarea')
-      el.value=text;document.body.appendChild(el);el.select()
-      success=document.execCommand('copy');el.remove()
-    }
+    const success=await copyToClipboard(String(text??''))
     setCopy({target,success})
   }
   useEffect(()=>{

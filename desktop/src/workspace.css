@@ -97,8 +97,10 @@ dialog.tools{display:block;width:min(440px,96vw);max-height:85vh;height:auto;pad
  .app.reading main{padding-right:var(--detail-size)}
  .reading .details{position:absolute;right:0;top:0;bottom:0;width:var(--detail-size);height:auto;border-top:0;border-left:1px solid var(--edge);--pad:16px}
  .windows.reading main>header{padding-right:var(--pad)}
- .windows.reading .details>header{padding-right:126px;height:70px;flex-wrap:wrap;align-content:center;gap:4px}
- .windows.reading .details>header small{order:3;width:100%}
+ .windows.reading .window-controls{height:40px}
+ .windows.reading .details{padding-top:40px}
+ .windows.reading .details>header{gap:6px;flex-wrap:nowrap}
+ .windows.reading .details>header small{min-width:0;overflow:hidden;text-overflow:ellipsis}
  .reading .desktop-action,.reading .legend small{display:none}
  .reading main>header{gap:6px}
  .reading main>header .btn{padding:0 8px}
@@ -156,7 +158,6 @@ dialog.tools.wide-panel[open]{display:flex;align-items:stretch;flex-direction:co
 @media(max-width:1210px){.tabs .small-tools{display:flex}.tabs .navigation{display:none}}
 @media(max-width:700px){.cluster-grid{grid-template-columns:1fr;grid-template-rows:34% 66%}.members{padding:8px}}
 
-.details-resizer:hover{background:var(--active)}
 .shortcuts p{margin:12px 0}
 kbd{background:var(--side);border:1px solid var(--border);border-radius:4px;padding:2px 5px;font:12px var(--mono)}
 .rules .trial [role=status],.evidence [role=status],.members [role=status],.cluster-grid [role=status]{color:var(--muted);padding:10px}
@@ -169,6 +170,7 @@ kbd{background:var(--side);border:1px solid var(--border);border-radius:4px;padd
  .trial article pre{background:var(--side);padding:10px;border-radius:6px}
 }
 .details-resizer{position:absolute;z-index:3;touch-action:none}
+.details-resizer:hover{background:var(--active)}
 .details-resizer:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
 .details-resizer.vertical{left:-4px;top:0;bottom:0;width:8px;cursor:col-resize}
 .details-resizer.horizontal{left:0;right:0;top:-4px;height:8px;cursor:row-resize}

@@ -55,6 +55,14 @@ function normalizeLayout(value){
   const hidden=Array.isArray(value?.hidden)?value.hidden.filter(key=>typeof key==='string'):[]
   return {order:order.length?order:[...defaults],widths,hidden}
 }
+function customLayout({order,widths,hidden}){
+  return hidden.length>0||Object.values(widths).some(Boolean)||
+    order.length!==defaults.length||order.some((key,index)=>key!==defaults[index])
+}
+function ruleSignature({fields={},...options}={}){
+  const entries=values=>Object.entries(values).filter(([,value])=>value).sort()
+  return JSON.stringify([entries(options),entries(fields)])
+}
 function Brand(){return <div className="brand"><img src={logo} width="31" height="31" alt=""/>HappyLog</div>}
 function Toast({toast,close,undo}){
   if(!toast)return null
@@ -117,7 +125,10 @@ function App(){
   const size=useDetailSize(collapsed?0:sidebarWidth)
   const snapshot={layout,marks,saved,compact,collapsed,mode,sidebarWidth}
   const signatureView=fingerprint(files,snapshot)
-  const dirty=baseline?baseline!==signatureView:!!files.length
+  const initialRules=useRef(new Map())
+  const dirty=baseline?baseline!==signatureView:
+    Object.keys(marks).length>0||saved.length>0||customLayout(layout)||
+    files.some(file=>initialRules.current.has(file.id)&&initialRules.current.get(file.id)!==ruleSignature(file.rule))
   const dirtyRef=useRef(false)
   dirtyRef.current=dirty
   const [confirm,setConfirm]=useState(null)
@@ -274,7 +285,7 @@ function App(){
       }
       setLayout(loaded.layout);setCompact(loaded.compact);setCollapsed(loaded.collapsed);setMode(loaded.mode)
       setMarks(loaded.marks);setSaved(loaded.saved);updateSidebarWidth(loaded.sidebarWidth)
-      setBaseline(fingerprint(status.files,loaded));previous.current={}
+      setBaseline(fingerprint(status.files,loaded));previous.current={};initialRules.current.clear()
       search.restore({...initial,...state.query})
       restored.current=status.warnings.length?null:state
       setRevision(value=>value+1)
@@ -388,8 +399,14 @@ function App(){
     if(action!=='cancel')setNotifications(queue=>queue.filter(item=>!item.bookmark?.key.startsWith(f.id+'-')))
     if(action!=='cancel')setMarks(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!key.startsWith(f.id+'-'))))
     if(action!=='cancel'){
-      if(rule)previous.current[f.id]=f.rule
-      if(action==='remove')delete previous.current[f.id]
+      if(rule){
+        if(!initialRules.current.has(f.id))initialRules.current.set(f.id,ruleSignature(f.rule))
+        previous.current[f.id]=f.rule
+      }
+      if(action==='remove'){
+        delete previous.current[f.id]
+        initialRules.current.delete(f.id)
+      }
       if(action==='remove'&&source&&source!==f.id)return refresh()
       focusSource(action==='remove'&&source===f.id?null:source)
       setRows([])
@@ -397,10 +414,11 @@ function App(){
     }
     await refresh()
   }
-  function page(pos,index=0,openDetails=detailsOpen){
+  function page(pos,index=null,openDetails=detailsOpen){
     if(pos<0||pos>=count||pos===start||unavailable)return
     if(streams.length)hold()
-    pageFocus.current={start:pos,index,openDetails}
+    pageFocus.current=index==null?null:{start:pos,index,openDetails}
+    if(index==null&&!detailsOpen)clearPick()
     setJumping(0);setStart(pos)
     list.current.scrollTop=0
   }

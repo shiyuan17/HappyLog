@@ -1,5 +1,5 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {IconX,IconCopy,IconChevronUp,IconChevronDown,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
+import {IconX,IconCopy,IconCheck,IconChevronUp,IconChevronDown,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
 import {FormattedPreview,formatHint} from './FormattedPreview'
 
 export function useDialog(close){
@@ -24,6 +24,30 @@ export function Panel({title,close,children,wide=false,className=''}){
     {children}
   </dialog>
 }
+export async function copyToClipboard(text){
+  const trigger=document.activeElement
+  try{
+    await navigator.clipboard.writeText(text)
+    return true
+  }catch{
+    const input=document.createElement('textarea')
+    input.value=text
+    input.readOnly=true
+    input.style.cssText='position:fixed;top:0;left:0;opacity:0;pointer-events:none'
+    try{
+      const container=trigger?.closest('dialog[open]')??document.body
+      container.appendChild(input)
+      input.focus({preventScroll:true})
+      input.select()
+      return document.execCommand('copy')
+    }catch{return false}
+    finally{
+      input.remove()
+      trigger?.focus({preventScroll:true})
+    }
+  }
+}
+
 export function SourceContext({row,files,close}){
   const inline=!close
   const [radius,setRadius]=useState(inline?3:10)
@@ -55,8 +79,8 @@ export function SourceContext({row,files,close}){
     return ()=>clearTimeout(timer)
   },[copy])
   async function copyContext(){
-    try{await navigator.clipboard.writeText(rows.map(item=>item.raw).join('\n'));setCopy('已复制')}
-    catch{setCopy('请手动复制')}
+    const success=await copyToClipboard(rows.map(item=>item.raw).join('\n'))
+    setCopy(success?'已复制':'请手动复制')
   }
   const expandTitle=maximized?'退出全屏':inline?'全屏查看上下文':'全屏显示'
   const content=<>
@@ -64,7 +88,7 @@ export function SourceContext({row,files,close}){
       <select aria-label={inline?'上下文范围':'原文范围'} value={radius} onChange={event=>setRadius(Number(event.target.value))}>
         {[3,10,20,50,100].map(value=><option key={value} value={value}>前后各 {value} 条</option>)}
       </select>
-      <button className="push" disabled={!rows?.length} onClick={copyContext}><IconCopy/>{copy||'复制上下文'}</button>
+      <button className="push" disabled={!rows?.length} onClick={copyContext}>{copy==='已复制'?<IconCheck/>:<IconCopy/>}{copy||'复制上下文'}</button>
       <button ref={expand} className="icon" title={expandTitle} aria-label={expandTitle} onClick={()=>setMaximized(!maximized)}>{maximized?<IconMinimize/>:<IconMaximize/>}</button>
       {!inline&&<button className="btn" onClick={close}>返回</button>}
     </div>
