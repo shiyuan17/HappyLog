@@ -30,7 +30,7 @@ encoding_rs = "0.8"
 chardetng = "0.1"
 flate2 = "1"
 zstd = "0.13"
-zip = { version="4", default-features=false, features=["deflate"] }
+zip = { version="4", default-features=false, features= ["deflate"] }
 tar = "0.4"
 dirs = "6"
 glob = "0.3"
