@@ -2,7 +2,7 @@ use crate::{Control, LIMIT, Library, Mark, Parser, Progress, Result, Rule, STEP,
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    fs::{File, Metadata, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
@@ -176,16 +176,8 @@ impl Drop for Streams {
     }
 }
 
-fn same(left: &Metadata, right: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (left.dev(), left.ino()) == (right.dev(), right.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        left.created().ok() == right.created().ok()
-    }
+fn same(file: &File, path: &std::path::Path) -> std::io::Result<bool> {
+    Ok(same_file::Handle::from_file(file.try_clone()?)? == same_file::Handle::from_path(path)?)
 }
 
 fn receive(mut reader: impl Read, buffer: Arc<Mutex<Buffer>>, parser: Parser) {
@@ -258,8 +250,8 @@ fn tail(
             state.ingest(&bytes[..count], &parser, false);
             continue;
         }
-        match path.metadata() {
-            Ok(next) if !same(&current, &next) => {
+        match same(&file, &path) {
+            Ok(false) => {
                 if file.metadata()?.len() > position {
                     continue;
                 }
@@ -304,6 +296,7 @@ impl Source {
         Ok(Self {
             id,
             path,
+            managed: None,
             meta: None,
             encoding: UTF_8,
             bom: 0,
@@ -425,7 +418,11 @@ impl Library {
     }
     pub fn follow(&mut self, id: u32, history: bool) -> Result<()> {
         let source = &self.sources[self.find(id)?];
-        if source.structured() || source.snapshot.is_some() || source.encoding != UTF_8 {
+        if source.managed.is_some()
+            || source.structured()
+            || source.snapshot.is_some()
+            || source.encoding != UTF_8
+        {
             return Err("文件跟随支持 UTF-8 文本和 JSONL".into());
         }
         let path = source.path.clone();

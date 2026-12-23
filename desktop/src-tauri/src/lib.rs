@@ -3,8 +3,10 @@ mod clusters;
 mod document;
 mod export;
 pub use export::{ExportPlan, ExportRequest, ExportStatus};
-mod privacy;
-pub use privacy::masked;
+mod archive;
+pub mod presets;
+pub mod privacy;
+pub use privacy::{PrivacyConfig, masked, privacy_config, strip_ansi};
 mod filter;
 mod live;
 mod parse;
@@ -46,6 +48,7 @@ struct Progress {
 }
 
 pub struct Source {
+    managed: Option<archive::Managed>,
     snapshot: Option<live::Snapshot>,
     id: u32,
     path: PathBuf,
@@ -59,39 +62,72 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn open(id: u32, path: PathBuf, mut rule: Rule) -> Result<Self> {
+    pub fn open(id: u32, path: PathBuf, rule: Rule) -> Result<Self> {
+        Self::read(id, path, rule, None)
+    }
+    fn read(
+        id: u32,
+        path: PathBuf,
+        mut rule: Rule,
+        managed: Option<archive::Managed>,
+    ) -> Result<Self> {
         let meta = path.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("请打开普通文件".into());
         }
         let mut f = File::open(&path).map_err(|e| e.to_string())?;
-        let mut head = [0; 4096];
+        let mut head = vec![0; 65536];
         let n = f.read(&mut head).map_err(|e| e.to_string())?;
-        let (guessed, bom) = Encoding::for_bom(&head[..n]).unwrap_or((UTF_8, 0));
-        let extension = path
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        if head.starts_with(b"ElfFile\0") || extension == "evtx" {
-            rule.format = "evtx".into()
-        } else if rule.format.is_empty() {
-            let leading = String::from_utf8_lossy(&head[bom..n]);
-            if extension == "xml" || leading.trim_start().starts_with("<?xml") {
-                rule.format = "xml".into()
-            } else if extension == "json" && leading.trim_start().starts_with('[') {
-                rule.format = "array".into()
+        let (guessed, bom) = Encoding::for_bom(&head[..n]).unwrap_or_else(|| {
+            if std::str::from_utf8(&head[..n])
+                .err()
+                .is_none_or(|error| error.error_len().is_none() && meta.len() > n as u64)
+            {
+                return (UTF_8, 0);
             }
-        }
-        let parser = Parser::new(rule)?;
-        let encoding = match parser.rule.encoding.as_str() {
+            let mut detector = chardetng::EncodingDetector::new();
+            detector.feed(&head[..n], true);
+            let guess = detector.guess(None, true);
+            (
+                if guess == encoding_rs::GBK {
+                    GB18030
+                } else {
+                    guess
+                },
+                0,
+            )
+        });
+        let encoding = match rule.encoding.as_str() {
             "" => guessed,
             "gb18030" => GB18030,
+            "big5" => encoding_rs::BIG5,
+            "shift_jis" | "shift-jis" | "sjis" => encoding_rs::SHIFT_JIS,
+            "windows-1252" | "windows1252" => encoding_rs::WINDOWS_1252,
             "utf8" => UTF_8,
             "utf16le" => UTF_16LE,
             "utf16be" => UTF_16BE,
             _ => return Err("不支持此编码".into()),
         };
+        let logical = managed
+            .as_ref()
+            .map_or(path.as_path(), |item| Path::new(&item.logical));
+        let extension = log_extension(logical);
+        let (leading, _) = encoding.decode_without_bom_handling(&head[bom..n]);
+        let sample = strip_ansi(&leading);
+        if head.starts_with(b"ElfFile\0") || extension == "evtx" {
+            rule.format = "evtx".into()
+        } else if rule.format.is_empty() && rule.pattern.is_empty() && rule.start.is_empty() {
+            rule.format = match extension.as_str() {
+                "xml" => "xml".into(),
+                "json" if sample.trim_start().starts_with('[') => "array".into(),
+                "jsonl" | "ndjson" => "jsonl".into(),
+                "csv" | "tsv" => extension,
+                _ if sample.trim_start().starts_with("<?xml") => "xml".into(),
+                _ => presets::detect(&sample),
+            }
+        }
+        let mut parser = Parser::new(rule)?;
+        parser.header = presets::header(&parser.rule.format, &sample);
         if parser.rule.format != "evtx"
             && encoding != UTF_16LE
             && encoding != UTF_16BE
@@ -102,6 +138,7 @@ impl Source {
         Ok(Self {
             id,
             path,
+            managed,
             meta: Some(meta),
             snapshot: None,
             document: Default::default(),
@@ -261,8 +298,14 @@ impl Source {
                 .strip_suffix("\r\n")
                 .or_else(|| decoded.strip_suffix('\n'))
                 .unwrap_or(&decoded);
+            if pos.line == 1 && !self.parser.header.is_empty() {
+                pos.line += 1;
+                pos.offset += data.len() as u64 + skipped;
+                mark = pos;
+                continue;
+            }
             let join = pos.line > mark.line
-                && self.parser.continuation(line)
+                && self.parser.joins(line, &raw)
                 && !(mark.line == 1
                     && self
                         .parser
@@ -389,9 +432,15 @@ impl Source {
         })?;
         Ok(events)
     }
+    fn display_path(&self) -> String {
+        self.managed.as_ref().map_or_else(
+            || self.path.to_string_lossy().into_owned(),
+            |item| item.name.clone(),
+        )
+    }
     fn info(&self) -> Value {
         let p = self.progress.lock().unwrap();
-        json!({"id":self.id,"path":self.path,"name":self.path.file_name().unwrap_or_default().to_string_lossy(),
+        json!({"id":self.id,"path":self.display_path(),"temporary":self.managed.is_some(),"name":self.managed.as_ref().map_or_else(||self.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),|item|item.name.clone()),
             "size":self.size(),"read":self.ctl.bytes.load(Relaxed).min(self.size()),"encoding":self.encoding.name(),
             "count":p.count,"running":p.running,"done":p.done,"cancelled":self.ctl.cancel.load(Relaxed),"issue":p.error,
             "rule":self.parser.rule,"cached":p.cache.is_some()})
@@ -447,6 +496,18 @@ fn log_extension(path: &Path) -> String {
     suffix.to_ascii_lowercase()
 }
 
+fn is_log(path: &Path) -> bool {
+    matches!(
+        log_extension(path).as_str(),
+        "txt" | "log" | "json" | "jsonl" | "ndjson" | "xml" | "evtx" | "csv" | "tsv"
+    )
+}
+fn compressed(path: &Path) -> bool {
+    matches!(
+        log_extension(path).as_str(),
+        "gz" | "zst" | "zip" | "tar" | "tgz"
+    )
+}
 #[derive(Default)]
 pub struct LogPaths {
     files: Vec<PathBuf>,
@@ -475,10 +536,7 @@ impl LogPaths {
                     match entry.and_then(|item| Ok((item.path(), item.file_type()?))) {
                         Ok((child, kind)) if kind.is_dir() => pending.push(child),
                         Ok((child, kind)) if kind.is_file() => {
-                            if matches!(
-                                log_extension(&child).as_str(),
-                                "txt" | "log" | "json" | "jsonl" | "ndjson" | "xml" | "evtx"
-                            ) {
+                            if is_log(&child) || compressed(&child) {
                                 result.files.push(child);
                             }
                         }
@@ -507,27 +565,87 @@ impl Library {
     pub fn add_scanned(&mut self, paths: LogPaths) -> Vec<u32> {
         self.warnings.extend(paths.warnings);
         let mut added = Vec::new();
+        let templates = presets::list_rule_templates().unwrap_or_else(|error| {
+            self.warnings.push(error);
+            vec![]
+        });
         for path in paths.files {
-            let open = || -> Result<PathBuf> { path.canonicalize().map_err(|e| e.to_string()) };
-            match open().and_then(|canonical| {
-                if let Some(existing) = self.sources.iter().find(|s| s.path == canonical) {
-                    return Ok(existing.id);
+            let canonical = match path.canonicalize() {
+                Ok(value) => value,
+                Err(error) => {
+                    self.warnings.push(format!("{} · {error}", path.display()));
+                    continue;
                 }
-                self.serial += 1;
-                let mut rule = Rule::default();
-                if matches!(log_extension(&canonical).as_str(), "jsonl" | "ndjson") {
-                    rule.format = "jsonl".into()
+            };
+            let existing: Vec<_> = self
+                .sources
+                .iter()
+                .filter(|source| {
+                    source.path == canonical
+                        || source
+                            .managed
+                            .as_ref()
+                            .and_then(|item| item.origin.as_ref())
+                            == Some(&canonical)
+                })
+                .map(|source| source.id)
+                .collect();
+            if !existing.is_empty() {
+                added.extend(existing);
+                continue;
+            }
+            let entries = if compressed(&canonical) {
+                match archive::expand(&canonical, &mut self.warnings) {
+                    Ok(items) => items.into_iter().map(Some).collect(),
+                    Err(error) => {
+                        self.warnings.push(format!("{} · {error}", path.display()));
+                        continue;
+                    }
                 }
-                let s = Arc::new(Source::open(self.serial, canonical, rule)?);
-                self.sources.push(s);
-                self.launch(self.sources.len() - 1);
-                Ok(self.serial)
-            }) {
-                Ok(id) => added.push(id),
-                Err(e) => self.warnings.push(format!("{} · {e}", path.display())),
+            } else {
+                vec![None]
+            };
+            for item in entries {
+                let logical = item
+                    .as_ref()
+                    .map_or(canonical.as_path(), |entry| Path::new(&entry.logical));
+                let rule = presets::matching(&templates, logical);
+                let origin = item
+                    .as_ref()
+                    .map_or(canonical.as_path(), |entry| entry.file.path())
+                    .to_owned();
+                match self.insert(origin, rule, item) {
+                    Ok(id) => added.push(id),
+                    Err(error) => self.warnings.push(format!("{} · {error}", path.display())),
+                }
             }
         }
         added
+    }
+    fn insert(&mut self, path: PathBuf, rule: Rule, item: Option<archive::Managed>) -> Result<u32> {
+        self.serial += 1;
+        let source = Source::read(self.serial, path, rule, item)?;
+        self.sources.push(Arc::new(source));
+        self.launch(self.sources.len() - 1);
+        Ok(self.serial)
+    }
+    pub fn add_paste(&mut self, title: Option<String>, content: String) -> Result<u32> {
+        if content.trim().is_empty() {
+            return Err("粘贴内容为空".into());
+        }
+        let item = archive::paste(title, content).map_err(|error| error.to_string())?;
+        self.insert(item.file.path().to_owned(), Rule::default(), Some(item))
+    }
+    pub fn reveal_event(&self, id: u32, line: u64) -> Result<Value> {
+        let mut row = self.context_radius(id, line, 0)?[0].take();
+        let raw = privacy::sanitize(row["raw"].as_str().unwrap_or_default());
+        let mut fields = row["fields"].take();
+        if let Some(values) = fields.as_object_mut() {
+            for value in values.values_mut() {
+                *value = json!(privacy::sanitize(value.as_str().unwrap_or_default()));
+            }
+        }
+        Ok(json!({"raw":raw,"fields":fields}))
     }
 
     fn launch(&self, index: usize) {
@@ -543,7 +661,8 @@ impl Library {
             .ok_or("来源已关闭".into())
     }
     pub fn preview(&self, id: u32, rule: Rule) -> Result<Value> {
-        Source::open(id, self.sources[self.find(id)?].path.clone(), rule)?.preview()
+        let source = &self.sources[self.find(id)?];
+        Source::read(id, source.path.clone(), rule, source.managed.clone())?.preview()
     }
     pub fn update(&mut self, id: u32, action: &str, rule: Option<Rule>) -> Result<()> {
         let n = self.find(id)?;
@@ -566,10 +685,11 @@ impl Library {
                 old.ctl.cancel.store(true, Relaxed);
             }
             "reload" => {
-                let item = Source::open(
+                let item = Source::read(
                     id,
                     old.path.clone(),
                     rule.unwrap_or_else(|| old.parser.rule.clone()),
+                    old.managed.clone(),
                 )?;
                 old.ctl.cancel.store(true, Relaxed);
                 self.queries.iter_mut().for_each(query::Queries::clear);

@@ -278,3 +278,106 @@ fn conflicts_zero_and_microseconds() {
     assert_eq!(report["groups"].as_array().unwrap().len(), 1);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn drain_converging_templates_keep_all_members() {
+    let mut library = Library::default();
+    let messages = [
+        "alpha x y",
+        "alpha p q",
+        "alpha x z",
+        "alpha r q",
+        "alpha t 1",
+        "alpha 2 s",
+    ];
+    library.add_paste(None, messages.join("\n")).unwrap();
+    let (report, rows) = run(
+        &mut library,
+        1,
+        json!({"cluster":{"normalize":true,"similarity":0.5,"scope":"all"}}),
+    );
+    assert_eq!(report["groups"], 2);
+    assert_eq!(rows.as_array().unwrap().len(), messages.len());
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    for group in groups.as_array().unwrap() {
+        assert_eq!(group["message"], "alpha <*> <*>");
+        assert_eq!(group["total"], 3);
+    }
+}
+
+#[test]
+fn exact_clusters_deduplicate_within_service() {
+    let mut library = Library::default();
+    let logs = ["api", "worker", "api"]
+        .map(|service| json!({"service":service,"message":"same message"}).to_string());
+    library.add_paste(None, logs.join("\n")).unwrap();
+    let (report, _) = run(
+        &mut library,
+        1,
+        json!({"cluster":{"normalize":false,"scope":"all"}}),
+    );
+    assert_eq!(report["groups"], 2);
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    assert_eq!(groups[0]["service"], "api");
+    assert_eq!(groups[0]["total"], 2);
+    assert_eq!(groups[1]["service"], "worker");
+    assert_eq!(groups[1]["total"], 1);
+}
+
+#[test]
+fn drain_scope_and_threshold() {
+    let mut library = Library::default();
+    library.add_paste(None,"ERROR download red failed 42ms\nERROR download blue failed 1.2s\nINFO ready\nERROR BadRequestException status=400\nERROR BadRequestException status=500".into()).unwrap();
+    let (report, _) = run(
+        &mut library,
+        1,
+        json!({"cluster":{"normalize":true,"similarity":0.5,"scope":"all"}}),
+    );
+    assert_eq!(report["count"], 5);
+    assert_eq!(report["groups"], 4);
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    assert_eq!(groups[0]["message"], "ERROR download <*> failed <*>");
+    assert_eq!(groups[0]["total"], 2);
+    let (report, _) = run(
+        &mut library,
+        2,
+        json!({"cluster":{"normalize":true,"similarity":1.0,"scope":"errors"}}),
+    );
+    assert_eq!(report["count"], 4);
+    assert_eq!(report["groups"], 4);
+}
+
+#[test]
+fn route_parameters_keep_original_evidence() {
+    let mut library = Library::default();
+    library.add_paste(None,"method=GET path=/api/v1/orders/4821/items/99 status=200\nmethod=GET path=/api/v1/orders/123/items/45 status=200\nmethod=GET path=/abc/abcdef0123456789/6fb282ea-189e-4b1e-8392-000000000001 status=200\nmethod=GET route=/fixed/42 path=/foo/1 status=200".into()).unwrap();
+    let (report, rows) = run(&mut library, 1, json!({"analysis":{"kind":"http"}}));
+    assert_eq!(report["groups"].as_array().unwrap().len(), 3);
+    assert!(
+        report["groups"]
+            .to_string()
+            .contains("/api/v1/orders/{id}/items/{id}")
+    );
+    assert!(report["groups"].to_string().contains("/abc/{hash}/{uuid}"));
+    assert!(report["groups"].to_string().contains("/fixed/42"));
+    assert!(rows.to_string().contains("/api/v1/orders/4821/items/99"));
+    let (report, _) = run(
+        &mut library,
+        2,
+        json!({"analysis":{"kind":"http","normalize_route":false}}),
+    );
+    assert_eq!(report["groups"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn search_across_styles() {
+    let mut library = Library::default();
+    library
+        .add_paste(None, "IN\x1b[34mFO\x1b[0m done".into())
+        .unwrap();
+    let (summary, rows) = run(&mut library, 1, json!({"text":"INFO done"}));
+    assert_eq!(summary["count"], 1);
+    assert_eq!(rows[0]["marks"], json!([[0, 9]]));
+    assert_eq!(rows[0]["level"], "INFO");
+    assert!(rows[0]["raw"].as_str().unwrap().contains('\x1b'));
+}

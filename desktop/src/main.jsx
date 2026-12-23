@@ -2,7 +2,7 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import logo from './happylog.svg'
 import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
- IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
+ IconClipboard,IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
  IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconShieldCheck,IconPlus,IconFiles} from '@tabler/icons-react'
 import Clusters from './Clusters'
 import Rules from './Rules'
@@ -30,6 +30,7 @@ const PAGE=64
 const modes=[['表格',IconTable],['原文',IconTerminal2],['键值',IconListDetails]]
 const fmt=n=>Number(n??0).toLocaleString('zh-CN')
 const sum=files=>files.reduce((n,f)=>n+Number(f.count??0),0)
+const canFollow=item=>!item.temporary&&(item.live||item.encoding==='UTF-8'&&!['array','xml','evtx'].includes(item.rule?.format))
 const SIDEBAR_MIN=180
 const SIDEBAR_MAX=420
 const clampSidebar=value=>Math.min(SIDEBAR_MAX,Math.max(SIDEBAR_MIN,value))
@@ -196,6 +197,22 @@ function App(){
     setDrawer(false)
     setSource(id);setStart(0);clearPick();list.current?.scrollTo(0,0)
   }
+  async function paste(content,title=null){
+    try{
+      const id=await invoke('paste_log',{content,title})
+      await refresh()
+      setTool('');focusSource(id)
+    }catch(reason){warn(String(reason))}
+  }
+  useEffect(()=>{
+    function clipboard(event){
+      if(document.querySelector('dialog[open]')||event.target.closest('textarea,input,select,[contenteditable]'))return
+      const text=event.clipboardData?.getData('text/plain')
+      if(text?.trim()){event.preventDefault();paste(text)}
+    }
+    document.addEventListener('paste',clipboard)
+    return ()=>document.removeEventListener('paste',clipboard)
+  })
   async function refresh(){
     const status=await invoke('status')
     const newest=status.files.at(-1)?.id
@@ -350,6 +367,7 @@ function App(){
   const toggle=<button className="icon" title={light?'切换深色':'切换浅色'} onClick={()=>{
     localStorage.theme=light?'dark':'light';setLight(!light)
   }}>{light?<IconMoon/>:<IconSun/>}</button>
+  const showPaste=()=>{setDrawer(false);setTool('paste')}
   const choose=<button className="btn primary" onClick={()=>open('choose')}><IconFolderOpen/>打开文件</button>
   const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setTool('');setDrawer(false);setChannels(true)}}>事件订阅</button>
   return <div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(current?' reading':'')}>
@@ -358,8 +376,8 @@ function App(){
       <header data-tauri-drag-region=""><Brand/><div className="push">{toggle}</div></header>
       <section>
         <div className="art" aria-hidden="true">{[1,2,3].map(i=><div key={i}><i/><i/><i/><i/></div>)}</div>
-        <h1>拖入日志文件或文件夹</h1><p>自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML 和 EVTX</p>
-        <div className="actions"><button className="btn" onClick={()=>workspace('open')}>打开工作区</button>{choose}<button className="btn" onClick={()=>open('choose_folder')}>打开文件夹</button><button className="btn" onClick={()=>open('sample')}><IconFiles/>查看示例</button>{subscribe}</div>
+        <h1>拖入日志文件或文件夹</h1><p>自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML、EVTX、CSV、TSV 和压缩日志</p>
+        <div className="actions"><button className="btn" onClick={()=>workspace('open')}>打开工作区</button>{choose}<button className="btn" onClick={showPaste}>粘贴日志</button><button className="btn" onClick={()=>open('choose_folder')}>打开文件夹</button><button className="btn" onClick={()=>open('sample')}><IconFiles/>查看示例</button>{subscribe}</div>
       </section>
       <footer><IconShieldCheck/>仅在本机读取 · 离线可用</footer>
     </div>:<>
@@ -381,7 +399,7 @@ function App(){
         <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>我的书签 <small className="push">{Object.keys(marks).length}</small></button>
         <button onClick={()=>setTool('queries')}><IconHistory/>已存查询与历史</button>
         </div>
-        <div className="caption">日志来源　{files.length}<button className="icon push" title="添加文件夹" onClick={()=>open('choose_folder')}><IconFolderOpen/></button><button className="icon" title="添加来源" onClick={()=>open('choose')}><IconPlus/></button></div>
+        <div className="caption">日志来源　{files.length}<button className="icon push" title="粘贴日志" aria-label="粘贴日志" onClick={showPaste}><IconClipboard/></button><button className="icon" title="添加文件夹" onClick={()=>open('choose_folder')}><IconFolderOpen/></button><button className="icon" title="添加来源" onClick={()=>open('choose')}><IconPlus/></button></div>
         <div className="sources">{files.map(f=>{
           const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
           const busy=!f.done&&!f.cancelled&&!f.issue
@@ -394,7 +412,7 @@ function App(){
             <button className="icon source-more" aria-label="来源操作" aria-expanded={sourceActions===f.id}
               onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
             <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
-              {!f.live&&f.encoding==='UTF-8'&&!['array','xml','evtx'].includes(f.rule?.format)&&<>
+              {!f.live&&canFollow(f)&&<>
                 <button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
                 <button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>stream(f.id,'history')}><IconHistory/></button>
               </>}
@@ -418,7 +436,7 @@ function App(){
           <select className="narrow" aria-label="日志来源" value={source||0} onChange={e=>focusSource(Number(e.target.value)||null)}>
             <option value="0">全部日志</option>{files.map(f=><option key={f.id} value={f.id}>{f.name} · #{f.id}</option>)}</select>
           <div className="push">{toggle}</div>
-          <button className="icon desktop-action" title="实时跟随" disabled={!subset.some(item=>item.live||item.encoding==='UTF-8'&&!['array','xml','evtx'].includes(item.rule?.format))} onClick={()=>setTool('live')}><IconActivityHeartbeat/></button>
+          <button className="icon desktop-action" title="实时跟随" disabled={!subset.some(canFollow)} onClick={()=>setTool('live')}><IconActivityHeartbeat/></button>
           <button className="icon desktop-action" title="导出" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/></button>
           <button className="btn" title="调用分析" disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}>分析</button>
           <button className="btn" title="解析规则" disabled={!(file||subset[0])||!!(file||subset[0])?.live} onClick={()=>setRules(file||subset[0])}><IconAdjustmentsHorizontal/><span>解析规则</span></button>
@@ -472,6 +490,18 @@ function App(){
         </footer>
       </main>
     </>}
+    {tool==='paste'&&<Panel title="粘贴日志" close={()=>setTool('')}>
+      <form onSubmit={event=>{
+        event.preventDefault()
+        const data=new FormData(event.currentTarget)
+        paste(data.get('content'),data.get('title')||null)
+      }}>
+        <input name="title" aria-label="来源名称" placeholder="来源名称（可选）"/>
+        <textarea name="content" rows="10" autoFocus required aria-label="日志内容" placeholder="在这里粘贴日志…"/>
+        <small>仅保存在本机临时文件，移除来源后释放。</small>
+        <button className="btn primary">打开粘贴内容</button>
+      </form>
+    </Panel>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
     {tool==='workspace'&&<Panel title="更多操作" close={()=>setTool('')}>
       <div className="workspace-actions">
@@ -480,7 +510,7 @@ function App(){
         <button onClick={()=>workspace('as')}>工作区另存为</button>
         {subscribe}
       </div>
-      <small>工作区保存静态来源路径、解析规则、阅读位置、布局、查询及书签。查询和备注可能包含敏感信息。实时数据和录制文件不写入工作区。</small>
+      <small>工作区保存静态来源路径、解析规则、阅读位置、布局、查询及书签。查询和备注可能包含敏感信息。临时来源、实时数据和录制文件不写入工作区。</small>
     </Panel>}
     {tool==='saved'&&<Panel title="工作区已保存" close={()=>setTool('')}><button className="btn" onClick={()=>setTool('')}>完成</button></Panel>}
     {tool==='queries'&&<Panel title="已存查询与历史" close={()=>setTool('')}>
@@ -501,10 +531,10 @@ function App(){
         <button className="btn" key={kind} onClick={()=>{setTool('');locate({kind})}}>{label}</button>)}</div>
     </Panel>}
     {tool==='columns'&&<ColumnPanel layout={layout} setLayout={setLayout} close={()=>setTool('')}/>}
-    {tool==='live'&&<Panel title="实时跟随" close={()=>setTool('')}>{subset.filter(item=>item.live||item.encoding==='UTF-8'&&!['array','xml','evtx'].includes(item.rule?.format)).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
+    {tool==='live'&&<Panel title="实时跟随" close={()=>setTool('')}>{subset.filter(canFollow).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
     {warning&&<div className="warning" role="alert"><pre>{warning}</pre><button className="icon" title="关闭提示" onClick={()=>warn('')}><IconX/></button></div>}
     {channels&&<Channels run={stream} close={()=>setChannels(false)}/>}
-    {range&&<Export range={range} close={()=>setRange(null)} clear={search.release}/>}
+    {range&&<Export range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={search.release}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
   </div>

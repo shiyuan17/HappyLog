@@ -68,6 +68,9 @@ impl Library {
         let mut files = Vec::new();
         let target = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         for source in &self.sources {
+            if source.managed.is_some() {
+                continue;
+            }
             if source.path == target {
                 return Err("不可覆盖日志来源".into());
             }

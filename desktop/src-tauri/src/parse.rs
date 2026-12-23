@@ -18,6 +18,7 @@ pub struct Rule {
 }
 pub struct Parser {
     pub rule: Rule,
+    pub header: Vec<String>,
     pub start: Option<Regex>,
     pattern: Option<Regex>,
     zone: FixedOffset,
@@ -51,7 +52,7 @@ fn compile(s: &str) -> Result<Option<Regex>, String> {
 
 static TS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\[?((?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d| UTC)?)",
+        r"^\[?((?:\d{4}[-/]\d\d[-/]\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d| UTC)?|\d{10}(?:\d{6}|\d{3}|\.\d+)?\b|\d{1,2}/[A-Za-z]{3}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4}|[A-Za-z]{3}\s+\d{1,2} \d\d:\d\d:\d\d)",
     )
     .unwrap()
 });
@@ -114,17 +115,38 @@ impl Parser {
         }
         Ok(Self {
             zone,
+            header: vec![],
             start: compile(&rule.start)?,
             pattern: compile(&rule.pattern)?,
             rule,
         })
     }
 
+    pub fn joins(&self, line: &str, raw: &str) -> bool {
+        if self.rule.format == "mysql_slow" && self.start.is_none() {
+            return !line.starts_with("# Time:")
+                && (!line.starts_with("# User@Host:")
+                    || raw.starts_with("# Time:")
+                        && !raw.contains("# User@Host:")
+                        && !raw.contains("# Query_time:"));
+        }
+        self.continuation(line)
+    }
     pub fn continuation(&self, s: &str) -> bool {
+        let plain;
+        let s = if s.contains('\x1b') {
+            plain = crate::strip_ansi(s);
+            &plain
+        } else {
+            s
+        };
         if let Some(re) = &self.start {
             return !re.is_match(s);
         }
-        if self.rule.format == "lines" || self.rule.format == "jsonl" {
+        if matches!(
+            self.rule.format.as_str(),
+            "lines" | "jsonl" | "csv" | "tsv" | "syslog" | "k8s_cri" | "nginx_access"
+        ) {
             return false;
         }
         let t = s.trim_start();
@@ -144,6 +166,34 @@ impl Parser {
                 .ok()
                 .and_then(|time| self.zone.from_local_datetime(&time).single());
         }
+        if value.is_empty() {
+            return None;
+        }
+        let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
+        if seconds.bytes().all(|byte| byte.is_ascii_digit())
+            && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            && matches!(seconds.len(), 10 | 13 | 16)
+        {
+            let number = seconds.parse::<i64>().ok()?;
+            let micros = match seconds.len() {
+                10 => number * 1_000_000 + format!("{fraction:0<6}")[..6].parse::<i64>().ok()?,
+                13 => number * 1000,
+                _ => number,
+            };
+            return DateTime::from_timestamp_micros(micros).map(|time| time.fixed_offset());
+        }
+        if let Ok(dt) = DateTime::parse_from_str(value, "%d/%b/%Y:%H:%M:%S %z") {
+            return Some(dt);
+        }
+        if value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        {
+            let dt = NaiveDateTime::parse_from_str(&format!("1970 {value}"), "%Y %b %e %H:%M:%S")
+                .ok()?;
+            return self.zone.from_local_datetime(&dt).single();
+        }
         let t = value.replace(',', ".").replace(" UTC", "Z");
         if let Ok(dt) = DateTime::parse_from_rfc3339(&t) {
             return Some(dt);
@@ -151,7 +201,11 @@ impl Parser {
         if let Ok(dt) = DateTime::parse_from_str(&t, "%Y-%m-%d %H:%M:%S%.f%z") {
             return Some(dt);
         }
-        for layout in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"] {
+        for layout in [
+            "%Y/%m/%d %H:%M:%S%.f",
+            "%Y-%m-%d %H:%M:%S%.f",
+            "%Y-%m-%dT%H:%M:%S%.f",
+        ] {
             if let Ok(dt) = NaiveDateTime::parse_from_str(&t, layout) {
                 return self.zone.from_local_datetime(&dt).single();
             }
@@ -163,6 +217,9 @@ impl Parser {
     }
 
     pub fn event(&self, id: u32, line: u64, end: u64, offset: u64, raw: String) -> Event {
+        let original = raw.contains('\x1b').then(|| crate::strip_ansi(&raw));
+        let raw_text = raw;
+        let raw = original.as_ref().unwrap_or(&raw_text);
         let mut fields = BTreeMap::new();
         let mut issue = String::new();
         if self
@@ -173,28 +230,28 @@ impl Parser {
             issue = "未匹配起始行".into();
         }
         if matches!(self.rule.format.as_str(), "xml" | "evtx") {
-            if let Err(error) = crate::document::fields(&raw, &mut fields) {
+            if let Err(error) = crate::document::fields(raw, &mut fields) {
                 issue = error
             }
         } else if self.rule.format == "array" {
-            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            if let Ok(value) = serde_json::from_str::<Value>(raw) {
                 flatten(&value, "", &mut fields)
             }
         } else if self.rule.format == "jsonl"
             || (self.rule.format.is_empty() && raw.trim_start().starts_with('{'))
         {
-            match serde_json::from_str::<Value>(&raw) {
+            match serde_json::from_str::<Value>(raw) {
                 Ok(obj) if obj.is_object() => flatten(&obj, "", &mut fields),
                 _ => issue = "JSON 行无效".into(),
             }
-        } else {
+        } else if !matches!(self.rule.format.as_str(), "csv" | "tsv" | "mysql_slow") {
             if let Some(c) = TS.captures(raw.trim_start()) {
                 fields.insert("timestamp".into(), c[1].into());
             }
             if let Some(c) = LEVEL.captures(raw.lines().next().unwrap_or("")) {
                 fields.insert("level".into(), c[1].into());
             }
-            for c in PAIR.captures_iter(&raw) {
+            for c in PAIR.captures_iter(raw) {
                 fields.insert(
                     c[1].into(),
                     c.get(2).or_else(|| c.get(3)).unwrap().as_str().into(),
@@ -204,14 +261,22 @@ impl Parser {
                 .split_once("sql=")
                 .or_else(|| raw.split_once("statement: "))
             {
-                fields.insert("sql".into(), sql.into());
+                fields.insert("sql".into(), sql.replace("\r\n", "\n"));
             }
-            if let Some(c) = SQL_TIME.captures(&raw) {
+            if let Some(c) = SQL_TIME.captures(raw) {
                 fields.insert("duration".into(), c[1].into());
             }
         }
+        if !crate::presets::extract(&self.rule.format, &self.header, raw, &mut fields) {
+            issue = "格式预设未匹配".into()
+        }
+        for value in fields.values_mut() {
+            if value.contains('\x1b') {
+                *value = crate::strip_ansi(value)
+            }
+        }
         if let Some(pattern) = &self.pattern {
-            if let Some(c) = pattern.captures(&raw) {
+            if let Some(c) = pattern.captures(raw) {
                 for name in pattern.capture_names().flatten() {
                     if let Some(v) = c.name(name) {
                         fields.insert(name.into(), v.as_str().into());
@@ -287,6 +352,7 @@ impl Parser {
                 "properties.elapsedmilliseconds",
                 "properties.elapsed",
                 "request_time",
+                "Query_time",
             ],
         );
         let ms = DURATION
@@ -295,7 +361,7 @@ impl Parser {
                 let unit = c.get(2).map(|m| m.as_str()).unwrap_or_else(|| {
                     if !self.rule.unit.is_empty() {
                         &self.rule.unit
-                    } else if key == "request_time" {
+                    } else if matches!(key.as_str(), "request_time" | "Query_time") {
                         "s"
                     } else if key == "duration_ms"
                         || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
@@ -320,7 +386,7 @@ impl Parser {
             line,
             end,
             offset,
-            raw,
+            raw: raw_text,
             fields,
             time,
             level,

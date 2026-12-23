@@ -3,7 +3,7 @@ import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinu
 import {Panel} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
-import {FormattedPreview,formatHint} from './FormattedPreview'
+import {ansiText,FormattedPreview,formatHint} from './FormattedPreview'
 
 export const keyOf = r=>r.id+'-'+r.line
 const lines = r=>r.line===r.end?r.line:r.line+'–'+r.end
@@ -13,6 +13,7 @@ function highlight(text){
     .map((part,i)=>i%2?<b className={/^\d/.test(part)?'num':part} key={i}>{part}</b>:part)
 }
 function marked(text,marks,syntax=false){
+  if(text.includes('\x1b['))return ansiText(text,marks)
   const render=part=>syntax?highlight(part):part
   if(!marks?.length)return render(text)
   const bytes=new TextEncoder().encode(text)
@@ -48,6 +49,16 @@ export function Row({r,mode,fields:visible,bookmarked,selected,onClick,onKeyDown
   </button>
 }
 export function Detail({r,file,files,close,filter,addColumn,children}) {
+  const [original,reveal]=useState(null)
+  const [revealError,fail]=useState('')
+  const visible=original||r
+  async function toggleOriginal(){
+    if(original){reveal(null);return}
+    try{
+      fail('')
+      reveal(await window.__TAURI__.core.invoke('reveal_event',{id:r.id,line:r.line}))
+    }catch(reason){fail(String(reason))}
+  }
   const [tab,setTab]=useState(0)
   const [radius,setRadius]=useState(3)
   const [expanded,setExpanded]=useState(false)
@@ -112,21 +123,24 @@ export function Detail({r,file,files,close,filter,addColumn,children}) {
   }
   return <section className="details" aria-label="事件详情">
     <header><h3 title={file.path}>{file.name}</h3><small>第 {lines(r)} 行 · {file.encoding}</small>
-      <button className="push" onClick={()=>copyText(r.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('raw')||'复制原文'}</button>
+      <button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>
+      <button onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('raw')||'复制原文'}</button>
       <button className="icon" title="关闭详情 (Esc)" onClick={close}><IconX/></button></header>
     <nav className="tabs">{r.trace&&<button title="同请求" aria-pressed={tab===3} onClick={()=>setTab(3)}>同请求</button>}{['完整原文','字段','上下文'].map((label,i)=>
       <button key={label} aria-pressed={tab===i} onClick={()=>setTab(i)}>{label}</button>)}</nav>
     {children}
     <div className="content" tabIndex={0} key={keyOf(r)+tab}>
+      {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
+      {revealError&&<p role="alert">{revealError}</p>}
       {r.issue && <strong>{r.issue}</strong>}
-      {tab===0 && <FormattedPreview raw={r.raw} hint={formatHint(file)} marks={r.marks}/>}
-      {tab===1 && (Object.keys(r.fields).length?<dl>{Object.entries(r.fields).map(([k,v])=>
+      {tab===0 && <FormattedPreview raw={visible.raw} hint={formatHint(file)} marks={visible.marks}/>}
+      {tab===1 && (Object.keys(visible.fields).length?<dl>{Object.entries(visible.fields).map(([k,v])=>
         <div key={k} className="field-row"><dt><span className="field-name" title={k}>{k}</span><span className="field-actions">
           {fieldAction('复制字段 '+k,feedback('field:'+k)&&copy.success?<IconCheck/>:<IconCopy/>,()=>copyText(v,'field:'+k))}
-          {fieldAction('包含 '+k,<IconCirclePlus/>,()=>filter('include',k,v))}
-          {fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
+          {!original&&fieldAction('包含 '+k,<IconCirclePlus/>,()=>filter('include',k,v))}
+          {!original&&fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
           {fieldAction('加入表格 '+k,<IconTablePlus/>,()=>addColumn(k))}
-        </span></dt><dd>{marked(v,r.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
+        </span></dt><dd>{marked(v,visible.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
       {tab===3&&r.trace&&<div className="analysis inline"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><Related key={r.trace} files={files} trace={r.trace}/></div>}
       {tab===2&&contextView(false)}
     </div>

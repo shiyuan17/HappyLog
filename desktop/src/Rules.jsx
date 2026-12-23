@@ -1,11 +1,63 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {IconX, IconArrowBackUp} from '@tabler/icons-react'
 
+const invoke=window.__TAURI__.core.invoke
+const titles={nginx_access:'Nginx / Apache',log4j:'Log4j / Spring Boot',syslog:'Syslog',k8s_cri:'Kubernetes CRI',csv:'CSV',tsv:'TSV',mysql_slow:'MySQL 慢查询'}
+
+function Templates({rule,setRule}){
+  const [list,update]=useState([])
+  const [name,setName]=useState('')
+  const [glob,setGlob]=useState('*.log')
+  const [text,edit]=useState('')
+  const [message,notify]=useState('')
+  async function load(){update(await invoke('list_rule_templates')||[])}
+  useEffect(()=>{load().catch(reason=>notify(String(reason)))},[])
+  async function run(action){
+    try{
+      const template={name:name.trim(),file_glob:glob,rule}
+      if(action==='export'){edit(JSON.stringify(template,null,2));notify('已生成 JSON，可复制保存');return}
+      if(action==='import'){
+        const data=JSON.parse(text)
+        if(!data.name||!data.file_glob||!data.rule)throw Error('模板需要 name、file_glob 和 rule')
+        await invoke('save_rule_template',{template:data})
+      }else if(action==='delete')await invoke('delete_rule_template',{name})
+      else await invoke('save_rule_template',{template})
+      await load()
+      notify(action==='delete'?'模板已删除':'模板已保存')
+    }catch(reason){notify(String(reason))}
+  }
+  const selected=list.find(item=>item.name===name)
+  return <details className="templates">
+    <summary>全局规则模板</summary>
+    <label>已存模板<select value={selected?.name||''} onChange={event=>{
+      const item=list.find(entry=>entry.name===event.target.value)
+      setName(item?.name||'');setGlob(item?.file_glob||'*.log')
+    }}><option value="">新建模板</option>{list.map(item=><option key={item.name}>{item.name}</option>)}</select></label>
+    <div className="pair">
+      <label>模板名称<input value={name} onChange={event=>setName(event.target.value)}/></label>
+      <label>文件匹配<input value={glob} onChange={event=>setGlob(event.target.value)}/></label>
+    </div>
+    <div className="template-actions">
+      <button className="btn" disabled={!selected} onClick={()=>setRule(selected.rule)}>套用模板</button>
+      <button className="btn" disabled={!selected} onClick={()=>run('delete')}>删除模板</button>
+      <button className="btn" disabled={!name.trim()||!glob.trim()} onClick={()=>run('save')}>保存为全局模板</button>
+    </div>
+    <textarea aria-label="模板 JSON" placeholder="模板 JSON" value={text} onChange={event=>edit(event.target.value)}/>
+    <div className="template-actions">
+      <button className="btn" onClick={()=>run('import')}>导入 JSON</button>
+      <button className="btn" onClick={()=>run('export')}>导出 JSON</button>
+    </div>
+    <p role="status">{message}</p>
+  </details>
+}
+
 const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时'}
 export default function Rules({files, initial, close, apply, previous}) {
   const dialog = useRef()
   const [file, setFile] = useState(initial)
   const [rule, setRule] = useState(file.rule)
+  const [presets,setPresets]=useState([])
+  useEffect(()=>{invoke('list_presets').then(names=>setPresets(names||[])).catch(reason=>setError(String(reason)))},[])
   const drafts = useRef({})
   const [preview, setPreview] = useState(null)
   const [error, setError] = useState('')
@@ -38,15 +90,21 @@ export default function Rules({files, initial, close, apply, previous}) {
         drafts.current[file.id]=rule
         setFile(next);setRule(drafts.current[next.id]||next.rule)
       }}>{files.map(f=><option key={f.id} value={f.id}>{f.path}</option>)}</select></label>
+      <Templates rule={rule} setRule={setRule}/>
+      <label>内置格式预设<select value={presets.includes(rule.format)?rule.format:''} onChange={event=>setRule({...rule,format:event.target.value,start:'',pattern:'',fields:{},time_format:'',unit:''})}>
+        <option value="">自动识别</option>{presets.map(name=><option key={name} value={name}>{titles[name]||name}</option>)}
+      </select></label>
       <div className="pair">
         <label>格式<select {...input('format')}>
           <option value="">自动识别</option><option value="text">文本 · 多行合并</option>
           <option value="lines">文本 · 每行一条</option><option value="jsonl">JSON Lines</option>
           <option value="array">JSON 数组</option><option value="xml">XML</option>
+          {presets.map(name=><option key={name} value={name}>{titles[name]||name}</option>)}
           {file.rule.format==='evtx'&&<option value="evtx">Windows EVTX</option>}
         </select></label>
         <label>编码<select {...input('encoding')}>
-          <option value="">自动识别 BOM</option><option value="utf8">UTF-8</option>
+          <option value="">自动探测</option><option value="utf8">UTF-8</option>
+          <option value="big5">Big5</option><option value="shift_jis">Shift-JIS</option><option value="windows-1252">Windows-1252</option>
           <option value="gb18030">GB18030</option><option value="utf16le">UTF-16 LE</option><option value="utf16be">UTF-16 BE</option>
         </select></label>
       </div>

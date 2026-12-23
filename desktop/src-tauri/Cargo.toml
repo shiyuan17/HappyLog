@@ -1,6 +1,6 @@
 [package]
 name = "happylog"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -20,6 +20,15 @@ tempfile = "3"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 encoding_rs = "0.8"
+chardetng = "0.1"
+flate2 = "1"
+zstd = "0.13"
+zip = { version="4", default-features=false, features=["deflate"] }
+tar = "0.4"
+dirs = "6"
+glob = "0.3"
+csv = "1"
+same-file = "1"
 chrono = { version="0.4", default-features=false, features= ["std"] }
 tauri = { version="2", optional=true , features = [] }
 rfd = {version="0.16", optional=true}

@@ -55,9 +55,9 @@ function Groups({query,files}){
           <b>{group.message}</b><progress value={group.total} max={total}/>
         </button>)}
       </div>
-      {!current?<p>当前页没有可见异常</p>:<div className="members" key={current.id}>
+      {!current?<p>当前页没有可见分组</p>:<div className="members" key={current.id}>
         <h2>{current.message}</h2>
-        <div className="lineup"><b>{current.total} 次 · 异常占比 {(current.total*100/total).toFixed(1)}% · {current.traces} 个请求</b>
+        <div className="lineup"><b>{current.total} 次 · 占比 {(current.total*100/total).toFixed(1)}% · {current.traces} 个请求</b>
           <button className="push btn" onClick={()=>{exclude([...skip,{id:current.id,total:current.total}]);page(0)}}>排除此组</button>
         </div>
         {current.first!=null&&<><div className="trend">{trend.map((value,index)=><i key={index} title={value+' 条'} style={{height:value*100/Math.max(...trend,1)+'%'}}/>)}</div>
@@ -75,10 +75,14 @@ function Groups({query,files}){
 }
 export default function Clusters({close,files,query}){
   const [normalize,setNormalize]=useState(true)
+  const [scope,setScope]=useState('errors')
+  const [similarity,setSimilarity]=useState(0.5)
+  const cluster={normalize,scope,similarity}
   return <Panel wide title="异常聚类" close={close}>
     <div className="lineup"><button className="btn" aria-pressed={normalize} onClick={()=>setNormalize(true)}>忽略动态参数</button>
       <button className="btn" aria-pressed={!normalize} onClick={()=>setNormalize(false)}>完全相同</button>
-      <small>当前筛选内的错误与异常 · 按服务和消息分组</small></div>
-    <Groups key={String(normalize)} query={{...query,ids:files.map(file=>file.id),cluster:normalize}} files={files}/>
+      <select aria-label="聚类范围" value={scope} onChange={event=>setScope(event.target.value)}><option value="errors">仅错误与异常</option><option value="all">当前筛选全部日志</option></select>
+      {normalize&&<label>相似度 {Math.round(similarity*100)}% <input type="range" min="0" max="1" step="0.05" value={similarity} onChange={event=>setSimilarity(+event.target.value)}/></label>}</div>
+    <Groups key={JSON.stringify(cluster)} query={{...query,ids:files.map(file=>file.id),cluster}} files={files}/>
   </Panel>
 }

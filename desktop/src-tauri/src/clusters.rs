@@ -2,51 +2,188 @@ use crate::{Event, Library, Result, masked};
 use regex::Regex;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::LazyLock,
+};
 
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
-        "CREATE TABLE patterns(service TEXT,label TEXT,UNIQUE(service,label));
+        "CREATE TABLE patterns(service TEXT,label TEXT);
     CREATE TABLE members(pattern,source,line,offset,stamp,trace);",
     )
 }
 
-pub fn record(
-    db: &Connection,
-    index: usize,
-    event: &Event,
-    normalize: bool,
-) -> rusqlite::Result<()> {
-    static DYNAMIC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|(?:\d{1,3}\.){3}\d{1,3})\b|(?:trace|request)[_-]?id[\s=:]+[\w.-]+").unwrap()
-    });
-    let mut label = if normalize {
-        DYNAMIC.replace_all(&event.message, "<*>")
-    } else {
-        event.message.as_str().into()
-    };
-    for keys in [
-        &[
-            "exception.type",
-            "exceptionType",
-            "exception_type",
-            "error.type",
-        ][..],
-        &["error.code", "errorCode", "error_code", "code"][..],
-        &["status", "statusCode", "status_code", "http.status_code"][..],
-    ] {
-        if let Some((name, value)) = keys
-            .iter()
-            .find_map(|name| event.fields.get(*name).map(|value| (name, value)))
-        {
-            label.to_mut().push_str(&format!(" · {name}={value}"));
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    Errors,
+    All,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum Settings {
+    Legacy(bool),
+    Options {
+        normalize: Option<bool>,
+        scope: Option<Scope>,
+        similarity: Option<f64>,
+    },
+}
+impl Settings {
+    pub fn all(&self) -> bool {
+        matches!(
+            self,
+            Self::Options {
+                scope: Some(Scope::All),
+                ..
+            }
+        )
+    }
+    fn threshold(&self) -> Option<f64> {
+        match self {
+            Self::Legacy(false)
+            | Self::Options {
+                normalize: Some(false),
+                ..
+            } => None,
+            Self::Options {
+                similarity: Some(value),
+                ..
+            } => Some(value.clamp(0., 1.)),
+            _ => Some(0.5),
         }
     }
-    db.prepare_cached("INSERT OR IGNORE INTO patterns VALUES(?,?)")?
-        .execute(params![event.service, label])?;
-    db.prepare_cached("INSERT INTO members SELECT rowid,?,?,?,?,nullif(?,'') FROM patterns WHERE service=? AND label=?")?
-        .execute(params![index,event.line,event.offset,event.order,event.trace,event.service,label])?;
-    Ok(())
+}
+
+static DYNAMIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r#"(?i)\b(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|(?:\d{1,3}\.){3}\d{1,3}|0x[0-9a-f]+|[0-9a-f]{12,}|\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\d+(?:\.\d+)?(?:ms|s|us|µs|ns)?)\b|(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}|(?:[a-z]:)?[/\\][^\s"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:trace|request)[_-]?id[\s=:]+[\w.-]+"#
+).unwrap()
+});
+static DIAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r#"(?i)\b(?:(?:status(?:_?code)?|error_?code|code|timeout|http)\s*[:= ]\s*["']?[\w.-]+|[\w.$]+(?:Exception|Error))\b"#
+).unwrap()
+});
+
+struct Template {
+    id: i64,
+    tokens: Vec<String>,
+}
+#[derive(Default)]
+pub struct Drain {
+    buckets: HashMap<(String, String, usize), Vec<Template>>,
+    exact: HashMap<(String, String), i64>,
+}
+impl Drain {
+    pub fn record(
+        &mut self,
+        db: &Connection,
+        index: usize,
+        event: &Event,
+        settings: &Settings,
+    ) -> rusqlite::Result<()> {
+        let mut label = event.message.clone();
+        let mut signature = String::new();
+        let threshold = settings.threshold();
+        if threshold.is_some() {
+            label.clear();
+            let mut start = 0;
+            for part in DIAG.find_iter(&event.message) {
+                label.push_str(&DYNAMIC.replace_all(&event.message[start..part.start()], "<*>"));
+                signature.push_str(part.as_str());
+                signature.push('\n');
+                label.push_str(part.as_str());
+                start = part.end();
+            }
+            label.push_str(&DYNAMIC.replace_all(&event.message[start..], "<*>"));
+        }
+        for keys in [
+            &[
+                "exception.type",
+                "exceptionType",
+                "exception_type",
+                "error.type",
+            ][..],
+            &["error.code", "errorCode", "error_code", "code"][..],
+            &["status", "statusCode", "status_code", "http.status_code"][..],
+        ] {
+            if let Some((name, value)) = keys
+                .iter()
+                .find_map(|name| event.fields.get(*name).map(|value| (name, value)))
+            {
+                signature.push_str(&format!(" · {name}={value}"));
+                label.push_str(&format!(" · {name}={value}"));
+            }
+        }
+        let insert_pattern = |label: &str| {
+            db.prepare_cached("INSERT INTO patterns VALUES(?,?)")?
+                .insert(params![event.service, label])
+        };
+        let id = if let Some(threshold) = threshold {
+            let tokens = label
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let candidates = self
+                .buckets
+                .entry((event.service.clone(), signature, tokens.len()))
+                .or_default();
+            let best = candidates
+                .iter_mut()
+                .map(|candidate| {
+                    let score = candidate
+                        .tokens
+                        .iter()
+                        .zip(&tokens)
+                        .filter(|(before, after)| before == after)
+                        .count();
+                    (candidate, score)
+                })
+                .max_by_key(|(_, score)| *score);
+            if let Some((candidate, score)) = best
+                && score as f64 >= threshold * tokens.len() as f64
+            {
+                let mut changed = false;
+                for (before, after) in candidate.tokens.iter_mut().zip(tokens) {
+                    if before != &after && before != "<*>" {
+                        *before = "<*>".into();
+                        changed = true
+                    }
+                }
+                if changed {
+                    db.prepare_cached("UPDATE patterns SET label=? WHERE rowid=?")?
+                        .execute(params![candidate.tokens.join(" "), candidate.id])?;
+                }
+                candidate.id
+            } else {
+                let id = insert_pattern(&label)?;
+                candidates.push(Template { id, tokens });
+                id
+            }
+        } else {
+            match self.exact.entry((event.service.clone(), label)) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let id = insert_pattern(&entry.key().1)?;
+                    entry.insert(id);
+                    id
+                }
+            }
+        };
+        db.prepare_cached("INSERT INTO members VALUES(?,?,?,?,?,nullif(?,''))")?
+            .execute(params![
+                id,
+                index,
+                event.line,
+                event.offset,
+                event.order,
+                event.trace
+            ])?;
+        Ok(())
+    }
 }
 pub fn finish(db: &Connection) -> rusqlite::Result<usize> {
     db.execute_batch("CREATE INDEX by_pattern ON members(pattern,stamp DESC);

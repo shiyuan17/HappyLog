@@ -32,7 +32,9 @@ fn folders_are_recursive_and_skip_unrelated_files() {
     dir.write("日志/备份/app.log.1", "ERROR old\n");
     dir.write("日志/网关.NDJSON", "{\"level\":\"WARN\"}\n");
     dir.write("日志/图片.png", [0, 1]);
-    dir.write("日志/压缩.log.gz", [0, 1]);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    std::io::Write::write_all(&mut gzip, b"INFO zipped\n").unwrap();
+    dir.write("日志/压缩.log.1.gz", gzip.finish().unwrap());
     let root = dir.0.join("日志");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
@@ -41,7 +43,13 @@ fn folders_are_recursive_and_skip_unrelated_files() {
     let status = loaded(&mut lib);
     assert_eq!(status["warnings"], json!([]));
     let files = status["files"].as_array().unwrap();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 4);
+    assert!(
+        lib.view(&[1, 2, 3, 4], 0, false)
+            .unwrap()
+            .to_string()
+            .contains("INFO zipped")
+    );
     assert!(files.iter().all(|file| file["count"] == 1));
     assert!(files.iter().any(|file| file["rule"]["format"] == "jsonl"));
     fs::create_dir(dir.0.join("empty")).unwrap();

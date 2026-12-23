@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 pub struct Settings {
     kind: String,
     threshold: Option<f64>,
+    normalize_route: Option<bool>,
     slow: bool,
     group: String,
     selected: Option<String>,
@@ -46,6 +47,33 @@ struct Call {
     measured: Option<f64>,
     reason: String,
     start: Option<(usize, u64, u64, bool)>,
+}
+
+fn normalize_route(path: &str) -> String {
+    static UUID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$").unwrap());
+    let (origin, route) = path
+        .split_once("://")
+        .and_then(|(_, rest)| {
+            rest.find('/')
+                .map(|index| path.split_at(path.len() - rest.len() + index))
+        })
+        .unwrap_or(("", path));
+    let segments = route
+        .split('/')
+        .map(|segment| {
+            if !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()) {
+                "{id}"
+            } else if UUID.is_match(segment) {
+                "{uuid}"
+            } else if segment.len() >= 16 && segment.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                "{hash}"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>();
+    format!("{origin}{}", segments.join("/"))
 }
 
 fn field<'event>(event: &'event Event, keys: &[&str]) -> &'event str {
@@ -256,7 +284,14 @@ impl<'settings> Collector<'settings> {
             offset: event.offset,
             stamp: event.order,
             accepted,
-            label: label.into(),
+            label: if kind == "http"
+                && route.is_empty()
+                && self.settings.normalize_route.unwrap_or(true)
+            {
+                normalize_route(label)
+            } else {
+                label.into()
+            },
             service: event.service.clone(),
             database: field(event, &["database", "db", "db.name"]).into(),
             method: method.to_ascii_uppercase(),

@@ -36,7 +36,7 @@ fn pattern(text: &str, regex: bool, sensitive: bool) -> Result<regex::Regex> {
 #[serde(default)]
 pub struct Query {
     pub analysis: Option<crate::analysis::Settings>,
-    pub cluster: Option<bool>,
+    pub cluster: Option<crate::clusters::Settings>,
     pub related: Option<String>,
     pub ids: Vec<u32>,
     pub pins: Option<std::collections::BTreeSet<(u32, u64)>>,
@@ -390,7 +390,7 @@ impl Library {
                 if row["matched"] != true {
                     continue;
                 }
-                row["marks"] = json!(marks(row["raw"].as_str().unwrap()));
+                row["marks"] = json!(marks(&crate::strip_ansi(row["raw"].as_str().unwrap())));
                 if row["message"] != row["raw"] {
                     row["messageMarks"] = json!(marks(row["message"].as_str().unwrap()));
                 }
@@ -498,6 +498,7 @@ impl Job {
         let mut level_total = 0u64;
         let (mut service, mut trace, mut duration) = (false, false, false);
         let (mut kind, mut event_type) = (false, false);
+        let mut drain = crate::clusters::Drain::default();
         let analysis = query
             .analysis
             .as_ref()
@@ -589,6 +590,8 @@ impl Job {
                     let warning=format!("{} · 超过 1 MiB 的记录已截短",source.path.display());
                     if !errors.contains(&warning){errors.push(warning)}
                 }
+                let plain;
+                let raw=if raw.contains('\x1b'){plain=crate::strip_ansi(raw);plain.as_str()}else{raw};
                 let raw_hit=pattern.as_ref().is_some_and(|regex|query.field.is_empty()&&regex.is_match(raw));
                 if analysis.is_none() && !query.find && query.field.is_empty() && pattern.is_some() && !raw_hit{return true}
                 let event=source.parse(mark,end,raw,bad);
@@ -604,9 +607,9 @@ impl Job {
                 }
                 let selected=|values:&Vec<String>| !event.level.is_empty() && values.contains(&event.level);
                 let accepted=eligible && included.as_ref().is_none_or(selected) && !excluded.as_ref().is_some_and(selected);
-                if let Some(normalize)=query.cluster{
-                    if accepted && (matches!(event.level.as_str(),"ERROR"|"FATAL")||crate::analysis::STACK.is_match(&event.raw)){
-                        if let Err(error)=crate::clusters::record(&db,index,&event,normalize){failure=Some(error);return false}
+                if let Some(settings)=&query.cluster{
+                    if accepted && (settings.all()||matches!(event.level.as_str(),"ERROR"|"FATAL")||crate::analysis::STACK.is_match(&event.raw)){
+                        if let Err(error)=drain.record(&db,index,&event,settings){failure=Some(error);return false}
                         count+=1
                     }
                     return true

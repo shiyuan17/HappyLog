@@ -124,8 +124,41 @@ export function formatHint(file){
   return file?.rule?.format||file?.name?.split('.').pop()||''
 }
 
+export function ansiText(text,marks){
+  const parts=[]
+  let foreground='',background='',bold='',offset=0,previous=0
+  function append(value){
+    if(!value)return
+    const size=new TextEncoder().encode(value).length
+    const ranges=marks?.filter(([start,end])=>start<offset+size&&end>offset)
+      .map(([start,end])=>[Math.max(0,start-offset),Math.min(size,end-offset)])
+    parts.push(<span key={previous} className={[foreground,background,bold].filter(Boolean).join(' ')}>
+      {ranges?.length?markedSyntax(value,ranges,'text'):value}</span>)
+    offset+=size
+  }
+  for(const match of text.matchAll(/\x1b\[([0-9;]*)m/g)){
+    append(text.slice(previous,match.index))
+    previous=match.index+match[0].length
+    const codes=match[1].split(';').map(Number)
+    for(let index=0;index<codes.length;index++){
+      const code=codes[index]
+      if(code===0)foreground=background=bold=''
+      else if(code===1)bold='ansi-bold'
+      else if(code===22)bold=''
+      else if(code===39)foreground=''
+      else if(code===49)background=''
+      else if(code>=30&&code<=37||code>=90&&code<=97)foreground='ansi-'+code
+      else if(code>=40&&code<=47)background='ansi-'+code
+      else if(code===38||code===48)index+=codes[index+1]===2?4:2
+    }
+  }
+  append(text.slice(previous))
+  return parts
+}
+
 export function FormattedPreview({raw,hint,marks}){
   const text=String(raw??'')
+  if(text.includes('\x1b['))return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
   const language=detect(text,hint)
   if(language==='markdown')return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
   const display=language==='json'&&!marks?.length?prettyJson(text):language==='xml'&&!marks?.length?prettyXml(text):text

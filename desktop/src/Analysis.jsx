@@ -120,7 +120,7 @@ function Metrics({stats,kind}){
 }
 
 function Ranking({files,scope,query,related}){
-  const [settings,set]=useState({kind:'sql',slow:false,group:'',selected:null,begin:'',end:'',keys:'',authority:''})
+  const [settings,set]=useState({kind:'sql',normalize_route:true,slow:false,group:'',selected:null,begin:'',end:'',keys:'',authority:''})
   const [limits,setLimits]=useState({sql:500,http:1000})
   const [draft,edit]=useState({begin:'',end:'',keys:'',authority:''})
   const [selected,select]=useState('')
@@ -147,6 +147,7 @@ function Ranking({files,scope,query,related}){
           <label>慢调用 ≥ <input name="threshold" type="number" min="0" required step="any" defaultValue={limits[kind]}/> ms</label>
           <button className="btn">应用</button>
         </form>
+        {kind==='http'&&<label><input type="checkbox" checked={settings.normalize_route} onChange={()=>change({normalize_route:!settings.normalize_route,selected:null})}/> 归并路径参数</label>}
         <label><input type="checkbox" checked={settings.slow} onChange={()=>change({slow:!settings.slow})}/> 仅列慢调用</label>
       </div>
       <details className="pairing">

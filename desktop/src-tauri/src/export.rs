@@ -38,6 +38,9 @@ impl Library {
         let mut documents = 0;
         let mut indexes = 0;
         for source in &self.sources {
+            if source.managed.is_some() {
+                documents += source.size()
+            }
             if let Some(Ok(doc)) = source.document.get() {
                 documents += doc.disk_bytes()
             }
@@ -194,7 +197,7 @@ impl ExportPlan {
             .iter()
             .find(|(source, _)| row["id"] == source.id)
             .unwrap();
-        row["source"] = json!(source.0.path.to_string_lossy());
+        row["source"] = json!(source.0.display_path());
         for key in ["matched", "marks", "stamp"] {
             row.as_object_mut().unwrap().remove(key);
         }
@@ -238,7 +241,7 @@ impl ExportPlan {
                         data["id"],
                         data["line"],
                         data["end"],
-                        data["raw"].as_str().unwrap_or_default()
+                        crate::strip_ansi(data["raw"].as_str().unwrap_or_default())
                     )?
                 }
                 status.written.fetch_add(1, Relaxed);

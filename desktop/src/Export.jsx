@@ -4,7 +4,35 @@ import {IconX} from '@tabler/icons-react'
 const invoke=window.__TAURI__.core.invoke
 const size=bytes=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
 
-export default function Export({range,close,clear}){
+function Privacy({refresh}){
+  const [config,setConfig]=useState(null)
+  const [message,notify]=useState('')
+  useEffect(()=>{
+    invoke('privacy_config',{config:null}).then(setConfig).catch(reason=>notify(String(reason)))
+  },[])
+  async function save(){
+    try{
+      const lines=list=>list.map(value=>value.trim()).filter(Boolean)
+      await invoke('privacy_config',{config:{...config,custom_keys:lines(config.custom_keys),custom_patterns:lines(config.custom_patterns)}})
+      refresh()
+      notify('已应用到本次会话的显示与导出')
+    }catch(reason){notify(String(reason))}
+  }
+  return <details className="privacy">
+    <summary>脱敏设置</summary>
+    {config&&<>
+      <p>内置凭据始终遮盖。以下规则对本次会话的所有来源生效。</p>
+      <div className="pair">{Object.entries({phone:'手机号',email:'邮箱',id_card:'身份证号',bank_card:'银行卡号',private_ip:'内网 IP'}).map(([key,title])=>
+        <label className="check" key={key}><input type="checkbox" checked={config[key]} onChange={event=>setConfig({...config,[key]:event.target.checked})}/>{title}</label>)}</div>
+      <label>自定义字段（逗号分隔）<input value={config.custom_keys.join(',')} onChange={event=>setConfig({...config,custom_keys:event.target.value.split(/[,，]/)})}/></label>
+      <label>自定义正则（每行一条）<textarea value={config.custom_patterns.join('\n')} onChange={event=>setConfig({...config,custom_patterns:event.target.value.split('\n')})}/></label>
+      <button className="btn" onClick={save}>应用脱敏设置</button>
+    </>}
+    {message&&<p role="status">{message}</p>}
+  </details>
+}
+
+export default function Export({range,close,clear,refresh}){
   const dialog=useRef()
   const [one,setOne]=useState(!!range.selected)
   const [partial,setPartial]=useState(false)
@@ -59,6 +87,7 @@ export default function Export({range,close,clear}){
           <option value="jsonl">JSONL · 原文、字段、来源及位置</option>
           <option value="txt">TXT · 原文、来源及位置</option>
         </select></label>
+        <Privacy refresh={()=>{refresh();retry(value=>value+1)}}/>
         {preview&&<>
           <h3>已固定 {preview.total.toLocaleString()} 条 · 首条脱敏预览</h3>
           <pre>{preview.first.raw.slice(0,800)}{preview.first.raw.length>800?'…':''}</pre>

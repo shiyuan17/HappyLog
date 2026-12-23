@@ -158,6 +158,40 @@ async fn query_page(
     state.lock().unwrap().query_page(token, start, hit)
 }
 
+use happylog::{
+    PrivacyConfig,
+    presets::{self, RuleTemplate},
+};
+
+#[tauri::command]
+fn privacy_config(config: Option<PrivacyConfig>) -> Result<PrivacyConfig, String> {
+    happylog::privacy_config(config)
+}
+#[tauri::command]
+fn reveal_event(state: State<Store>, id: u32, line: u64) -> Result<Value, String> {
+    state.lock().unwrap().reveal_event(id, line)
+}
+#[tauri::command]
+fn paste_log(state: State<Store>, title: Option<String>, content: String) -> Result<u32, String> {
+    state.lock().unwrap().add_paste(title, content)
+}
+#[tauri::command]
+fn list_presets() -> Vec<&'static str> {
+    presets::list_presets()
+}
+#[tauri::command]
+fn list_rule_templates() -> Result<Vec<RuleTemplate>, String> {
+    presets::list_rule_templates()
+}
+#[tauri::command]
+fn save_rule_template(template: RuleTemplate) -> Result<(), String> {
+    presets::save_rule_template(template)
+}
+#[tauri::command]
+fn delete_rule_template(name: String) -> Result<(), String> {
+    presets::delete_rule_template(&name)
+}
+
 fn import_paths(app: AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
     let scanned = happylog::LogPaths::scan(paths);
     app.state::<Store>().lock().unwrap().add_scanned(scanned)
@@ -320,6 +354,13 @@ fn main() {
     #[cfg(feature = "verify")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
+            privacy_config,
+            reveal_event,
+            paste_log,
+            list_presets,
+            list_rule_templates,
+            save_rule_template,
+            delete_rule_template,
             choose,
             choose_folder,
             sample,
@@ -350,6 +391,13 @@ fn main() {
         });
     #[cfg(not(feature = "verify"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        privacy_config,
+        reveal_event,
+        paste_log,
+        list_presets,
+        list_rule_templates,
+        save_rule_template,
+        delete_rule_template,
         choose,
         choose_folder,
         sample,

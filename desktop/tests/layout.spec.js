@@ -23,7 +23,7 @@ test('重新载入相同行数的文件会刷新原文',async({page})=>{
 test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await context.grantPermissions(['clipboard-read','clipboard-write'])
   await page.setViewportSize({width:1240,height:800})
-  const raw=readFileSync('examples/database.log','utf8').split('\n').slice(0,2).join('\n')
+  const raw=readFileSync('examples/database.log','utf8').split(/\r?\n/).slice(0,2).join('\n')
   await page.addInitScript(raw=>{
     const files=[]
     const event={id:1,line:1,end:2,raw,level:'INFO',message:raw.split('sql=')[1],fields:{service:'db',trace:'A002',sql:raw.split('sql=')[1]},trace:'A002',service:'db',ms:4200,time:'10:21:06.300'}
@@ -41,7 +41,7 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await page.locator('.select').click()
   await page.locator('.event').press('Enter')
   await page.getByText('复制原文').click()
-  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(raw)
+  expect((await page.evaluate(()=>navigator.clipboard.readText())).replace(/\r\n/g,'\n')).toBe(raw)
   if(await page.getByTitle('切换浅色').count())await page.getByTitle('切换浅色').click()
   await page.setViewportSize({width:440,height:540})
   await page.getByTitle('管理来源').click()

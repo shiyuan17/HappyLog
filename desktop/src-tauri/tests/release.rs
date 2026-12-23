@@ -33,7 +33,7 @@ fn secrets_and_control_characters() {
     }
     assert_eq!(
         masked(json!({"raw":"plain\u{1b}[31m"}))["raw"],
-        "plain�[31m"
+        "plain\u{1b}[31m"
     );
 }
 #[test]
@@ -175,7 +175,8 @@ fn partial_sources_keep_valid_records_and_require_confirmation() {
     let ids = library.add(paths.to_vec());
     for _ in 0..200 {
         let state = library.status();
-        if state["files"][2]["done"] == true
+        if state["files"][0]["done"] == true
+            && state["files"][2]["done"] == true
             && state["files"][0]["issue"].is_string()
             && state["files"][1]["issue"].is_string()
         {

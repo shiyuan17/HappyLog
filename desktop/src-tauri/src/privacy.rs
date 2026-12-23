@@ -3,127 +3,295 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 const MASK: &str = "••••";
-static KEY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)(?:^|[.\[_-])(?:password|passwd|pwd|secret|client[_-]?secret|(?:access|auth|refresh|id)?[_-]?token|api[_-]?key|(?:set-)?cookie|authorization|params?|parameters?|bindings?|binds?)(?:$|[.\[])"
-).unwrap()
-});
-static TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r#"(?ix)((?:\b|_)(?:password|passwd|pwd|secret|client[_-]?secret|(?:access|auth|refresh|id)?[_-]?token|api[_-]?key|(?:set-)?cookie|authorization|params?|parameters?|bindings?|binds?)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]*)"#
-).unwrap()
-});
-static XML: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r#"(?is)(<(?:[\w.-]+:)?(?:password|passwd|pwd|secret|(?:access|refresh)?[_-]?token|api[_-]?key|cookie|authorization|params?|parameters?|bindings?|Data\s+Name=["'](?:password|token|cookie|authorization|params|secret)["'])[^>]*>).*?(</[^>]+>)"#
-).unwrap()
-});
-static BEARER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic)[ \t]+\S+").unwrap());
 
-fn clean(text: &str) -> String {
-    let safe = if text
-        .chars()
-        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-    {
-        text.chars()
-            .map(|character| {
-                if character.is_control() && !matches!(character, '\n' | '\r' | '\t') {
-                    '�'
-                } else {
-                    character
-                }
-            })
-            .collect()
-    } else {
-        text.to_owned()
-    };
-    let masked = XML.replace_all(&safe, "$1••••$2");
-    let masked = TEXT.replace_all(&masked, "$1••••");
-    BEARER.replace_all(&masked, "$1 ••••").into_owned()
+use serde::{Deserialize, Serialize};
+use std::sync::RwLock;
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub phone: bool,
+    pub email: bool,
+    pub id_card: bool,
+    pub bank_card: bool,
+    pub private_ip: bool,
+    pub custom_keys: Vec<String>,
+    pub custom_patterns: Vec<String>,
 }
 
-fn redact(value: &mut Value, raw: bool) {
-    match value {
-        Value::Object(fields) => {
-            if let Some(raw) = fields.get("raw").and_then(Value::as_str)
-                && let Some(values) = fields.get("fields").and_then(Value::as_object)
-            {
-                let protected: Vec<_> = TEXT
-                    .captures_iter(raw)
-                    .map(|capture| {
-                        &raw[capture.get(1).unwrap().end()..capture.get(0).unwrap().end()]
-                    })
-                    .collect();
-                let aliases: std::collections::HashSet<_> = values
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        let text = value.as_str()?;
-                        (!text.is_empty()
-                            && (KEY.is_match(key)
-                                || protected.iter().any(|part| part.contains(text))))
-                        .then(|| text.to_owned())
-                    })
-                    .collect();
-                if !aliases.is_empty() {
-                    for item in fields.values_mut() {
-                        if let Value::String(text) = item
-                            && aliases.contains(text)
-                        {
-                            *text = MASK.into();
-                        }
-                    }
-                    for item in fields["fields"].as_object_mut().unwrap().values_mut() {
-                        if let Value::String(text) = item
-                            && aliases.contains(text)
-                        {
-                            *text = MASK.into();
-                        }
-                    }
-                }
-            }
-            let mut changed = false;
-            for (key, item) in fields.iter_mut() {
-                if KEY.is_match(key) {
-                    *item = Value::String(MASK.into());
-                    continue;
-                }
-                if key == "raw" {
-                    let before = item.clone();
-                    redact(item, true);
-                    changed = *item != before
-                } else {
-                    redact(item, false)
-                }
-            }
-            if changed {
-                fields.remove("marks");
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact(item, false)
-            }
-        }
-        Value::String(text) => {
-            if raw
-                && text.trim_start().starts_with(['{', '['])
-                && let Ok(mut document) = serde_json::from_str::<Value>(text)
-            {
-                let before = document.clone();
-                redact(&mut document, false);
-                if document != before {
-                    *text = document.to_string()
-                }
+struct Policy {
+    config: PrivacyConfig,
+    key: Regex,
+    text: Regex,
+    xml: Regex,
+    patterns: Vec<Regex>,
+}
+
+static POLICY: LazyLock<RwLock<Policy>> =
+    LazyLock::new(|| RwLock::new(Policy::compile(Default::default()).unwrap()));
+static CSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
+static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+
+pub fn strip_ansi(text: &str) -> String {
+    CSI.replace_all(text, "").into_owned()
+}
+
+pub(crate) fn sanitize(text: &str) -> String {
+    static CONTROL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m|[\p{Cc}&&[^\n\r\t]]").unwrap());
+    CONTROL
+        .replace_all(text, |capture: &regex::Captures| {
+            if capture[0].len() > 2 {
+                capture[0].to_string()
             } else {
-                *text = clean(text)
+                "�".into()
+            }
+        })
+        .into_owned()
+}
+
+pub fn privacy_config(config: Option<PrivacyConfig>) -> crate::Result<PrivacyConfig> {
+    if let Some(config) = config {
+        let policy = Policy::compile(config).map_err(|error| error.to_string())?;
+        *POLICY.write().unwrap() = policy;
+    }
+    Ok(POLICY.read().unwrap().config.clone())
+}
+
+pub fn clean(text: &str) -> String {
+    POLICY.read().unwrap().clean(text)
+}
+
+impl Policy {
+    fn compile(config: PrivacyConfig) -> Result<Self, regex::Error> {
+        let mut keys = String::from(
+            r"password|passwd|pwd|secret|client[_-]?secret|(?:access|auth|refresh|id)?[_-]?token|api[_-]?key|(?:set-)?cookie|authorization|params?|parameters?|bindings?|binds?",
+        );
+        for key in &config.custom_keys {
+            if !key.trim().is_empty() {
+                keys.push('|');
+                keys.push_str(&regex::escape(key.trim()))
             }
         }
-        _ => {}
+        let key = Regex::new(&format!(r"(?i)(?:^|[.\[_-])(?:{keys})(?:$|[.\[])"))?;
+        let text = Regex::new(&format!(
+            r#"(?i)((?:\b|_)(?:(?:set-)?cookie["']?[ \t]*:[ \t]*|(?:{keys})["']?[ \t]*[:=][ \t]*))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Bearer|Basic)[ \t]+\S+|\[[^\]\r\n]*\]|[^\s,;}}\]]+)"#
+        ))?;
+        let xml = Regex::new(&format!(
+            r#"(?is)(<(?:[\w.-]+:)?(?:{keys}|Data\s+Name=["'](?:{keys})["'])\b?[^>]*>).*?(</[^>]+>)"#
+        ))?;
+        let mut patterns = vec![];
+        for (enabled, pattern) in [
+            (config.phone, r"\b(?:86[- ]?)?1[3-9][0-9]{9}\b"),
+            (config.email, r"(?i)[\w.+-]+@[\w.-]+\.[a-z]{2,}"),
+            (config.id_card, r"\b(?:[0-9]{17}[0-9Xx]|[0-9]{15})\b"),
+            (
+                config.bank_card,
+                r"\b(?:[0-9]{13,19}|(?:[0-9]{4}[ -]){3}[0-9]{1,7})\b",
+            ),
+            (
+                config.private_ip,
+                r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|127\.\d{1,3})(?:\.\d{1,3}){2}\b",
+            ),
+        ] {
+            if enabled {
+                patterns.push(Regex::new(pattern)?)
+            }
+        }
+        for pattern in &config.custom_patterns {
+            if !pattern.is_empty() {
+                patterns.push(Regex::new(pattern)?)
+            }
+        }
+        Ok(Self {
+            config,
+            key,
+            text,
+            xml,
+            patterns,
+        })
     }
+
+    fn clean(&self, text: &str) -> String {
+        let safe = sanitize(text);
+        if !safe.contains('\x1b') {
+            return self.mask_text(&safe);
+        }
+        let plain = SGR.replace_all(&safe, "");
+        let masked = self.mask_text(&plain);
+        if plain == masked {
+            return safe;
+        }
+        let styled = self.mask_text(&safe);
+        if SGR.replace_all(&styled, "") == masked {
+            styled
+        } else {
+            masked
+        }
+    }
+
+    fn mask_text(&self, plain: &str) -> String {
+        static COOKIE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\b((?:set-)?cookie:[ \t]*)[^\r\n]+").unwrap());
+        static BEARER: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic)[ \t]+\S+").unwrap());
+        let masked = self.xml.replace_all(plain, "$1••••$2");
+        let masked = COOKIE.replace_all(&masked, "$1••••");
+        let masked = self.text.replace_all(&masked, "$1••••");
+        let mut masked = BEARER.replace_all(&masked, "$1 ••••").into_owned();
+        for pattern in &self.patterns {
+            masked = pattern.replace_all(&masked, MASK).into_owned();
+        }
+        masked
+    }
+
+    fn redact(&self, value: &mut Value, raw: bool, data: bool) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(raw) = fields.get("raw").and_then(Value::as_str)
+                    && let Some(values) = fields.get("fields").and_then(Value::as_object)
+                {
+                    let plain = strip_ansi(raw);
+                    let cookie = plain.to_ascii_lowercase().contains("cookie:");
+                    let protected: Vec<_> = self
+                        .text
+                        .captures_iter(&plain)
+                        .map(|capture| {
+                            &plain[capture.get(1).unwrap().end()..capture.get(0).unwrap().end()]
+                        })
+                        .collect();
+                    let aliases: std::collections::HashSet<_> = values
+                        .iter()
+                        .filter_map(|(key, value)| {
+                            let text = value.as_str()?;
+                            (!text.is_empty()
+                                && (self.key.is_match(key)
+                                    || cookie
+                                        && plain.lines().any(|line| {
+                                            line.to_ascii_lowercase().contains("cookie:")
+                                                && line.contains(text)
+                                        })
+                                    || protected.iter().any(|part| {
+                                        part.trim_matches(['\'', '"']) == text
+                                            || (part.starts_with('[') && part.contains(text))
+                                            || (part.starts_with("Bearer ") && part.ends_with(text))
+                                    })))
+                            .then(|| text.to_owned())
+                        })
+                        .collect();
+                    if !aliases.is_empty() {
+                        let columns = if protected.is_empty()
+                            && !plain.trim_start().starts_with(['{', '[', '<'])
+                        {
+                            mask_columns(&plain, &aliases)
+                        } else {
+                            None
+                        };
+                        for item in fields.values_mut() {
+                            if let Value::String(text) = item
+                                && columns.is_some()
+                                && strip_ansi(text) == plain
+                                && let Some(masked) = &columns
+                            {
+                                *text = masked.clone();
+                            }
+                            if let Value::String(text) = item
+                                && aliases.contains(text)
+                            {
+                                *text = MASK.into();
+                            }
+                        }
+                        for item in fields["fields"].as_object_mut().unwrap().values_mut() {
+                            if let Value::String(text) = item
+                                && aliases.contains(text)
+                            {
+                                *text = MASK.into();
+                            }
+                        }
+                    }
+                }
+                let mut changed = false;
+                for (key, item) in fields.iter_mut() {
+                    if self.key.is_match(key)
+                        && (data
+                            || item.is_string()
+                            || !self
+                                .config
+                                .custom_keys
+                                .iter()
+                                .any(|name| key.eq_ignore_ascii_case(name)))
+                    {
+                        *item = Value::String(MASK.into());
+                        continue;
+                    }
+                    if key == "raw" {
+                        let before = item.clone();
+                        self.redact(item, true, data);
+                        changed = *item != before
+                    } else {
+                        self.redact(item, false, data || key == "fields")
+                    }
+                }
+                if changed {
+                    fields.remove("marks");
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.redact(item, false, data)
+                }
+            }
+            Value::String(text) => {
+                if raw
+                    && text.trim_start().starts_with(['{', '['])
+                    && let Ok(mut document) = serde_json::from_str::<Value>(text)
+                {
+                    let before = document.clone();
+                    self.redact(&mut document, false, true);
+                    if document != before {
+                        *text = document.to_string()
+                    }
+                } else {
+                    *text = self.clean(text)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+fn mask_columns(raw: &str, aliases: &std::collections::HashSet<String>) -> Option<String> {
+    for delimiter in *b"\t," {
+        if !raw.as_bytes().contains(&delimiter) {
+            continue;
+        }
+        let mut reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(false)
+            .from_reader(raw.as_bytes());
+        let row = reader.records().next()?.ok()?;
+        if !row.iter().any(|value| aliases.contains(value.trim())) {
+            continue;
+        }
+        let mut writer = csv::WriterBuilder::new()
+            .delimiter(delimiter)
+            .from_writer(Vec::new());
+        writer
+            .write_record(row.iter().map(|value| {
+                if aliases.contains(value.trim()) {
+                    MASK
+                } else {
+                    value
+                }
+            }))
+            .ok()?;
+        return String::from_utf8(writer.into_inner().ok()?)
+            .ok()
+            .map(|value| value.trim_end_matches('\n').to_owned());
+    }
+    None
 }
 
 pub fn masked(mut value: Value) -> Value {
-    redact(&mut value, false);
+    POLICY.read().unwrap().redact(&mut value, false, false);
     value
 }
