@@ -78,16 +78,21 @@ main>.tabs{container-type:inline-size;gap:14px}
 .filter-toggle:has(b){color:var(--mint);background:var(--active)}
 .filter-heading{display:flex;align-items:center;padding-left:6px;font-size:13px;font-weight:600}
 .filter-menu,.quick-options{position:absolute;top:calc(100% + 6px);z-index:2;padding:8px;background:var(--raised);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 24px #0004}
-.filter-menu{left:0;width:256px;max-height:min(42vh,340px);overflow:auto}
+.filter-menu{left:0;width:min(320px,calc(100vw - 24px));max-height:min(42vh,340px);overflow:auto}
 .quick-filter{position:relative;flex:none}
 .quick-options{right:0;width:216px;display:grid;gap:2px}
 .search .quick-options button{height:32px;padding:0 8px}
 @container (max-width:680px){
  .quick-options{right:-80px}
 }
+.level-facet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.level-facet>summary,.level-facet>.level-choice{grid-column:1/-1}
+.level-facet>div{min-width:0}
 .level-options{flex-wrap:wrap}
-.level-options button{max-width:100%}
-.level-options span{overflow:hidden;text-overflow:ellipsis}
+.level-choice{min-width:0;max-width:100%;justify-content:space-between;padding:0 9px;background:var(--panel);border:1px solid transparent}
+.level-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.level-count{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+.level-choice[aria-pressed=true] .level-count{color:currentColor}
 .filter-menu .facet{margin:8px 0}
 @container (max-width:1220px){
  .level-filter:has(.level-strip)~.total{display:none}

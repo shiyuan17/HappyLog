@@ -1,0 +1,133 @@
+import React from 'react'
+
+const jsonHint=new Set(['json','jsonl','ndjson','array'])
+const sqlWords=/\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b/gi
+
+function formatName(hint){
+  const value=String(hint||'').toLowerCase().replace(/^\./,'')
+  if(jsonHint.has(value))return 'json'
+  if(value==='xml')return 'xml'
+  if(value==='markdown'||value==='md')return 'markdown'
+  if(value==='sql')return 'sql'
+  return ''
+}
+
+function detect(raw,hint){
+  const explicit=formatName(hint)
+  if(explicit)return explicit
+  const text=raw.trim()
+  if(!text)return 'text'
+  if((text.startsWith('{')&&text.endsWith('}'))||(text.startsWith('[')&&text.endsWith(']'))){
+    try{JSON.parse(text);return 'json'}catch{}
+  }
+  if(/^<\/?[\w:-]+(?:\s|>)/.test(text))return 'xml'
+  if(/^#{1,6}\s|^```|^\s*[-*+]\s+|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)/m.test(text))return 'markdown'
+  if(sqlWords.test(text)){sqlWords.lastIndex=0;return 'sql'}
+  sqlWords.lastIndex=0
+  return 'text'
+}
+
+function prettyJson(raw){
+  try{return JSON.stringify(JSON.parse(raw),null,2)}catch{return raw}
+}
+
+function prettyXml(raw){
+  return raw.replace(/>\s*</g,'><').replace(/(>)(<)(\/?)/g,'$1\n$2$3').split('\n').reduce((lines,line)=>{
+    const value=line.trim()
+    if(!value)return lines
+    if(/^<\//.test(value))lines.level=Math.max(0,lines.level-1)
+    lines.push('  '.repeat(lines.level)+value)
+    if(/^<[^!?/][^>]*[^/]?>$/.test(value)&&!new RegExp(`<[^>]+>.*</`).test(value))lines.level+=1
+    return lines
+  },Object.assign([],{level:0})).join('\n')
+}
+
+function syntaxParts(text,language){
+  const pattern=/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|<!--[\s\S]*?-->|\/\/[^\n]*|\b\d+(?:\.\d+)?\b|\b(?:true|false|null|undefined)\b|\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b)/gi
+  const parts=[]
+  let previous=0
+  for(const match of text.matchAll(pattern)){
+    const value=match[0]
+    const index=match.index
+    if(index>previous)parts.push(text.slice(previous,index))
+    const type=/^['"]/.test(value)?'string':/^\d/.test(value)?'number':/^<!--|^\/\//.test(value)?'comment':/^(true|false|null|undefined)$/i.test(value)?'literal':language==='sql'?'keyword':'string'
+    parts.push(<span className={'syntax-'+type} key={index}>{value}</span>)
+    previous=index+value.length
+  }
+  if(previous<text.length)parts.push(text.slice(previous))
+  return parts
+}
+
+function markedSyntax(text,marks,language){
+  if(!marks?.length)return syntaxParts(text,language)
+  const bytes=new TextEncoder().encode(text)
+  const decoder=new TextDecoder()
+  const parts=[]
+  let previous=0
+  marks.forEach(([start,end],index)=>{
+    if(start<previous||start>=bytes.length)return
+    parts.push(<React.Fragment key={'before-'+index}>{syntaxParts(decoder.decode(bytes.subarray(previous,start)),language)}</React.Fragment>)
+    parts.push(<mark key={'mark-'+index}>{decoder.decode(bytes.subarray(start,Math.min(end,bytes.length)))}</mark>)
+    previous=Math.min(end,bytes.length)
+  })
+  parts.push(<React.Fragment key="after">{syntaxParts(decoder.decode(bytes.subarray(previous)),language)}</React.Fragment>)
+  return parts
+}
+
+function inlineMarkdown(text){
+  const pattern=/(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\[[^\]]+\]\([^)]+\))/g
+  const parts=[]
+  let previous=0
+  for(const match of text.matchAll(pattern)){
+    const value=match[0]
+    const index=match.index
+    if(index>previous)parts.push(text.slice(previous,index))
+    if(value.startsWith('`'))parts.push(<code key={index}>{value.slice(1,-1)}</code>)
+    else if(value.startsWith('**')||value.startsWith('__'))parts.push(<strong key={index}>{value.slice(2,-2)}</strong>)
+    else parts.push(<span className="markdown-link" key={index}>{value.slice(1,value.indexOf(']'))}</span>)
+    previous=index+value.length
+  }
+  if(previous<text.length)parts.push(text.slice(previous))
+  return parts
+}
+
+function MarkdownPreview({text}){
+  const lines=text.split(/\r?\n/)
+  const blocks=[]
+  let code=[]
+  let language=''
+  let inCode=false
+  lines.forEach((line,index)=>{
+    const fence=line.match(/^```\s*([\w-]*)\s*$/)
+    if(fence){
+      if(inCode){blocks.push(<pre className="markdown-code" key={'code-'+index}><code>{syntaxParts(code.join('\n'),formatName(language)||'text')}</code></pre>);code=[];language='';inCode=false}
+      else {language=fence[1];inCode=true}
+      return
+    }
+    if(inCode){code.push(line);return}
+    const heading=line.match(/^(#{1,6})\s+(.*)$/)
+    if(heading){const Tag='h'+heading[1].length;blocks.push(<Tag key={index}>{inlineMarkdown(heading[2])}</Tag>);return}
+    if(/^\s*[-*+]\s+/.test(line)){blocks.push(<div className="markdown-item" key={index}>{inlineMarkdown(line.replace(/^\s*[-*+]\s+/,''))}</div>);return}
+    if(/^>\s?/.test(line)){
+      const quote=line.replace(/^>\s?/,'')
+      blocks.push(<blockquote key={index}>{inlineMarkdown(quote)}</blockquote>)
+      return
+    }
+    if(!line.trim()){blocks.push(<br key={index}/>);return}
+    blocks.push(<p key={index}>{inlineMarkdown(line)}</p>)
+  })
+  if(inCode)blocks.push(<pre className="markdown-code" key="code-end"><code>{syntaxParts(code.join('\n'),formatName(language)||'text')}</code></pre>)
+  return <div className="markdown-preview">{blocks}</div>
+}
+
+export function formatHint(file){
+  return file?.rule?.format||file?.name?.split('.').pop()||''
+}
+
+export function FormattedPreview({raw,hint,marks}){
+  const text=String(raw??'')
+  const language=detect(text,hint)
+  if(language==='markdown')return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
+  const display=language==='json'&&!marks?.length?prettyJson(text):language==='xml'&&!marks?.length?prettyXml(text):text
+  return <pre className="formatted-preview" data-format={language}>{markedSyntax(display,marks,language)}</pre>
+}

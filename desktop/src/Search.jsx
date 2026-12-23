@@ -134,7 +134,7 @@ export function useSearch(files,revision,reset,warn,frozen){
 
 function Facet({search,field,entries,counts,children}){
   const {applied,result,toggle,progress}=search
-  return <details className="facet" open>
+  return <details className={'facet '+(field==='level'?'level-facet':'')} open>
     <summary>{names[field]}</summary>
     {children}
     {entries.map(value=><div key={value}>
@@ -182,12 +182,12 @@ export function LevelFilter({search}){
     delete exclude.level
     submit({...applied,include,exclude})
   }
-  const all=<button aria-pressed={!active} disabled={!!progress} onClick={clearLevels}>全部 {result&&fmt(result.levelTotal??result.count)}</button>
+  const all=<button className="level-choice" aria-pressed={!active} disabled={!!progress} onClick={clearLevels}>全部{result&&<small className="level-count">{fmt(result.levelTotal??result.count)}</small>}</button>
   return <div ref={root} className="level-filter">
     {result&&options.length>0&&options.length<=5&&options.every(level=>commonLevels.includes(level))&&<div className="level-strip">
       {all}
-      {options.map(level=><button key={level} aria-pressed={chosen.includes(level)} disabled={!!progress}
-        onClick={()=>toggle('include','level',level)}><span className={level}>{level}</span>{fmt(counts[level]??0)}</button>)}
+      {options.map(level=><button className="level-choice" key={level} aria-pressed={chosen.includes(level)} disabled={!!progress}
+        onClick={()=>toggle('include','level',level)}><span className={'level-label '+level}>{level}</span><small className="level-count">{fmt(counts[level]??0)}</small></button>)}
     </div>}
     <button className="filter-toggle" aria-label="级别和字段筛选" aria-expanded={open} onClick={()=>setOpen(!open)}>
       <IconFilter/><span>筛选</span>{filterCount>0&&<b>{filterCount}</b>}

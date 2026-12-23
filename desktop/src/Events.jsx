@@ -1,7 +1,8 @@
 import React, {useEffect,useState} from 'react'
-import {IconCopy,IconCheck,IconX,IconAlertTriangle} from '@tabler/icons-react'
+import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
+import {FormattedPreview,formatHint} from './FormattedPreview'
 
 export const keyOf = r=>r.id+'-'+r.line
 const lines = r=>r.line===r.end?r.line:r.line+'–'+r.end
@@ -48,6 +49,7 @@ export function Row({r,mode,fields:visible,bookmarked,selected,onClick,onKeyDown
 export function Detail({r,file,files,close,filter,addColumn,children}) {
   const [tab,setTab]=useState(0)
   const [radius,setRadius]=useState(3)
+  const [contextZoom,setContextZoom]=useState(1)
   const [context,setContext]=useState([])
   const [error,setError]=useState('')
   const [copy,setCopy]=useState('')
@@ -85,6 +87,9 @@ export function Detail({r,file,files,close,filter,addColumn,children}) {
     return ()=>document.removeEventListener('keydown',back,true)
   },[tab])
   const feedback=target=>copy.target===target&&(copy.success?'已复制':'请手动复制')
+  const fieldAction=(label,target,action,icon=false)=><button className={icon?'field-action icon':'field-action'} title={label} aria-label={label} onClick={action}>
+    {icon?(feedback(target)&&copy.success?<IconCheck/>:<IconCopy/>):(feedback(target)||label)}
+  </button>
   return <section className="details" aria-label="事件详情">
     <header><h3 title={file.path}>{file.name}</h3><small>第 {lines(r)} 行 · {file.encoding}</small>
       <button className="push" onClick={()=>copyText(r.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}{feedback('raw')||'复制原文'}</button>
@@ -94,14 +99,25 @@ export function Detail({r,file,files,close,filter,addColumn,children}) {
     {children}
     <div className="content" tabIndex={0} key={keyOf(r)+tab}>
       {r.issue && <strong>{r.issue}</strong>}
-      {tab===0 && <pre>{marked(r.raw,r.marks)}</pre>}
+      {tab===0 && <FormattedPreview raw={r.raw} hint={formatHint(file)} marks={r.marks}/>}
       {tab===1 && (Object.keys(r.fields).length?<dl>{Object.entries(r.fields).map(([k,v])=>
-        <div key={k}><dt>{k} <button title={'复制字段 '+k} onClick={()=>copyText(v,'field:'+k)}>{feedback('field:'+k)||<IconCopy/>}</button><button title={'包含 '+k} onClick={()=>filter('include',k,v)}>包含</button><button title={'排除字段 '+k} onClick={()=>filter('exclude',k,v)}>排除</button><button onClick={()=>addColumn(k)}>加入表格</button></dt><dd>{marked(v,r.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
+        <div key={k} className="field-row"><dt><span className="field-name">{k}</span><span className="field-actions">
+          {fieldAction('复制字段 '+k,'field:'+k,()=>copyText(v,'field:'+k),true)}
+          {fieldAction('包含 '+k,'',()=>filter('include',k,v))}
+          {fieldAction('排除字段 '+k,'',()=>filter('exclude',k,v))}
+          {fieldAction('加入表格 '+k,'',()=>addColumn(k))}
+        </span></dt><dd>{marked(v,r.fieldMarks?.[k])}</dd></div>)}</dl>:'无可提取字段')}
       {tab===3&&r.trace&&<div className="analysis inline"><button className="btn" title="关闭分析" onClick={()=>setTab(0)}>返回详情</button><Related key={r.trace} files={files} trace={r.trace}/></div>}
-      {tab===2&&<select aria-label="上下文范围" value={radius} onChange={event=>setRadius(+event.target.value)}>{[3,10,20,50,100].map(value=><option key={value} value={value}>前后各 {value} 条</option>)}</select>}
-      {tab===2&&context.length>0&&<button onClick={()=>copyText(context.map(item=>item.raw).join('\n'),'context')}>{feedback('context')||'复制上下文'}</button>}
-      {tab===2 && (error||context.map(e=><div key={e.line} className={'near '+(r.line===e.line?'selected':'')}>
-        <small>{lines(e)}</small><pre>{e.raw}</pre></div>))}
+      {tab===2&&<div className="context-toolbar">
+        <select aria-label="上下文范围" value={radius} onChange={event=>setRadius(+event.target.value)}>{[3,10,20,50,100].map(value=><option key={value} value={value}>前后各 {value} 条</option>)}</select>
+        {context.length>0&&<button className="btn" onClick={()=>copyText(context.map(item=>item.raw).join('\n'),'context')}>{feedback('context')||'复制上下文'}</button>}
+        <span className="context-zoom"><button className="icon" title="缩小预览" aria-label="缩小预览" onClick={()=>setContextZoom(value=>Math.max(.75,Number((value-.1).toFixed(2))))}><IconZoomOut/></button>
+        <output aria-label="预览缩放">{Math.round(contextZoom*100)}%</output>
+        <button className="icon" title="放大预览" aria-label="放大预览" onClick={()=>setContextZoom(value=>Math.min(2,Number((value+.1).toFixed(2))))}><IconZoomIn/></button>
+        <button className="icon" title="恢复预览大小" aria-label="恢复预览大小" onClick={()=>setContextZoom(1)}><IconRefresh/></button></span>
+      </div>}
+      {tab===2 && (error||<div className="context-evidence" style={{'--preview-scale':contextZoom}}>{context.map(e=><div key={e.line} className={'near '+(r.line===e.line?'selected':'')}>
+        <small>{lines(e)}</small><FormattedPreview raw={e.raw} hint={formatHint(file)}/></div>)}</div>)}
     </div>
   </section>
 }

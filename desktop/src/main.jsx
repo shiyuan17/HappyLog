@@ -70,6 +70,7 @@ function App(){
   const [mode,setMode]=useState(0)
   const [start,setStart]=useState(0)
   const [selected,select]=useState('')
+  const selectedSnapshot=useRef(null)
   const [warning,warn]=useState('')
   const [rules,setRules]=useState(null)
   const [analysis,setAnalysis]=useState(null)
@@ -88,7 +89,7 @@ function App(){
   const paused=streams.some(item=>item.live.paused)
   const [jumping,setJumping]=useState(0)
   const search=useSearch(subset,revision,()=>{
-    pageFocus.current=null;setStart(0);select('');setJumping(1);list.current?.scrollTo(0,0)
+    pageFocus.current=null;setStart(0);setJumping(1);list.current?.scrollTo(0,0)
   },warn,!!range)
   const {result,applied,unavailable}=search
   const columns=result?.columns??{service:true,trace:true,duration:true}
@@ -110,7 +111,7 @@ function App(){
   const count=unavailable?0:result?.count??sum(subset)
   const follow=streams.length>0&&atTail&&!selected&&!paused&&!applied.sort&&!applied.locate
   const chronological=result?applied.sort==='time':subset.length>1&&subset.every(f=>f.cached)
-  const current=!unavailable&&rows.find(r=>keyOf(r)===selected)
+  const current=rows.find(r=>keyOf(r)===selected)??(selectedSnapshot.current&&keyOf(selectedSnapshot.current)===selected?selectedSnapshot.current:null)
   const acrossDays=result?.bins?.length?day(result.origin)!==day(result.origin+(result.bins.length-1)*result.width):
     new Set(rows.filter(row=>row.stamp!=null).map(row=>day(row.stamp))).size>1
   const file=files.find(f=>f.id===current?.id)
@@ -118,6 +119,14 @@ function App(){
     const width=clampSidebar(value)
     setSidebarWidth(width)
     localStorage.sidebarWidth=String(width)
+  }
+  function pick(row){
+    selectedSnapshot.current=row
+    select(keyOf(row))
+  }
+  function clearPick(){
+    selectedSnapshot.current=null
+    select('')
   }
   function beginSidebarResize(event){
     if(event.button!==0)return
@@ -167,7 +176,7 @@ function App(){
       lastId.current=Math.max(...ids)
       pageFocus.current=null
       setJumping(0)
-      setRows([]);select('');setStart(0);setFocus(null);setFiles(status.files)
+      setRows([]);clearPick();setStart(0);setFocus(null);setFiles(status.files)
       setSource(ids.includes(state.source)?state.source:null)
       setLayout(normalizeLayout(state.layout))
       setCompact(!!state.compact);setCollapsed(!!state.collapsed);setMode(state.mode??0)
@@ -185,7 +194,7 @@ function App(){
     pageFocus.current=null
     setAtTail(true)
     setDrawer(false)
-    setSource(id);setStart(0);select('');list.current?.scrollTo(0,0)
+    setSource(id);setStart(0);clearPick();list.current?.scrollTo(0,0)
   }
   async function refresh(){
     const status=await invoke('status')
@@ -223,7 +232,7 @@ function App(){
   function latest(){
     streams.filter(item=>item.live.paused).forEach(item=>stream(item.id,'resume'))
     if(applied.sort||applied.locate)search.submit({...applied,manual:false,sort:'',second:'',locate:null})
-    select('');setAtTail(true)
+    clearPick();setAtTail(true)
   }
   useEffect(()=>{
     let stale=false
@@ -237,18 +246,22 @@ function App(){
       if(stale)return
       const next=result?data.rows:data
       setRows(next)
+      const matching=next.find(row=>keyOf(row)===selected)
+      if(matching)selectedSnapshot.current=matching
       if(restore){
         restored.current=null
-        select(next.some(row=>keyOf(row)===restore.selected)?restore.selected:'')
+        const restoredRow=next.find(row=>keyOf(row)===restore.selected)
+        if(restoredRow)pick(restoredRow)
+        else clearPick()
         requestAnimationFrame(()=>{if(list.current)list.current.scrollTop=restore.scroll??0})
       }
       if(pageFocus.current!=null&&next.length){
         const target=next.at(pageFocus.current)
-        if(target)select(keyOf(target))
+        if(target)pick(target)
         else pageFocus.current=null
       }
       if(result&&data.focus!=null){
-        setStart(data.start);select(keyOf(data.rows[data.focus]))
+        setStart(data.start);pick(data.rows[data.focus])
       }
     }).catch(err=>{if(!stale){setRows([]);warn(String(err))}})
     return ()=>{stale=true}
@@ -262,7 +275,7 @@ function App(){
   },[selected,mode,compact,collapsed,result,jumping,rows])
   function close(){
     list.current?.querySelector('[data-key="'+selected+'"]')?.focus()
-    select('')
+    clearPick()
   }
   async function open(command){
     try{await invoke(command);await refresh()}catch(e){warn(String(e))}
@@ -280,7 +293,7 @@ function App(){
     }
     await refresh()
   }
-  function page(pos,focus=null){if(streams.length)hold();pageFocus.current=focus;select('');setJumping(0);setStart(pos);list.current.scrollTop=0}
+  function page(pos,focus=null){if(streams.length)hold();pageFocus.current=focus;clearPick();setJumping(0);setStart(pos);list.current.scrollTop=0}
   function focusReading(){
     if(focus){setMode(focus.mode);setCollapsed(focus.collapsed);setFocus(null)}
     else{setFocus({mode,collapsed});setMode(1);setCollapsed(true)}
@@ -299,7 +312,7 @@ function App(){
       const offset=index%PAGE
       if(index-offset===start&&rows[offset]){
         if(follow)hold()
-        select(keyOf(rows[offset]));list.current.children[offset]?.focus()
+        pick(rows[offset]);list.current.children[offset]?.focus()
       }else page(index-offset,offset)
     }catch(error){warn(String(error))}
   }
@@ -332,7 +345,7 @@ function App(){
     }
     if(follow)hold()
     list.current.children[index+step].focus()
-    select(keyOf(rows[index+step]))
+    pick(rows[index+step])
   }
   const toggle=<button className="icon" title={light?'切换深色':'切换浅色'} onClick={()=>{
     localStorage.theme=light?'dark':'light';setLight(!light)
@@ -443,7 +456,7 @@ function App(){
         </div>}
         <div className="list" ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
           {!unavailable&&rows.map((r,i)=><Row r={r} fields={fields} bookmarked={Object.hasOwn(marks,keyOf(r))} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} tabIndex={(current?current===r:i===0)?0:-1}
-            onClick={()=>{if(follow)hold();selected===keyOf(r)?close():select(keyOf(r))}} onKeyDown={e=>move(e,i)}/>)}
+            onClick={()=>{if(follow)hold();selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>move(e,i)}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
             !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button></>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
         </div>
