@@ -1,0 +1,147 @@
+use happylog::Library;
+use serde_json::{Value, json};
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+fn sample() -> Library {
+    let mut library = Library::default();
+    library.add(vec![
+        "../examples/gateway.jsonl".into(),
+        "../examples/database.log".into(),
+    ]);
+    library
+}
+fn run(library: &mut Library, token: u64, mut options: Value) -> Result<Value, String> {
+    options["ids"] = json!([1, 2]);
+    library.search(token, serde_json::from_value(options).unwrap())?;
+    let start = Instant::now();
+    loop {
+        let status = library.poll_query(token)?;
+        if status["summary"].is_object() {
+            return Ok(status["summary"].clone());
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+#[test]
+fn find_filter_and_errors() {
+    let mut library = sample();
+    let summary = run(&mut library, 1, json!({"text":"from","find":true})).unwrap();
+    assert_eq!(summary["count"], 6);
+    assert_eq!(summary["hits"], 3);
+    let page = library.query_page(1, 0, Some(0)).unwrap();
+    assert_eq!(
+        page["rows"][page["focus"].as_u64().unwrap() as usize]["end"],
+        2
+    );
+    assert_eq!(
+        run(&mut library, 2, json!({"text":"FROM reports WHERE id=42"})).unwrap()["count"],
+        1
+    );
+    for invalid in [
+        json!({"regex":true,"text":"["}),
+        json!({"expression":"level IN ("}),
+    ] {
+        assert!(run(&mut library, 3, invalid).is_err());
+        assert_eq!(library.query_page(2, 0, None).unwrap()["rows"][0]["id"], 2);
+    }
+    assert_eq!(
+        run(&mut library, 4, json!({"text":"from","sensitive":true})).unwrap()["count"],
+        0
+    );
+}
+#[test]
+fn facets_expressions_and_time() {
+    let mut library = sample();
+    let mut options = json!({"include":{"level":["ERROR","WARN"],"service":["report"]}});
+    assert_eq!(run(&mut library, 1, options.clone()).unwrap()["count"], 2);
+    options["exclude"] = json!({"status":["404"]});
+    assert_eq!(run(&mut library, 2, options).unwrap()["count"], 1);
+    let summary = run(&mut library, 3, json!({})).unwrap();
+    assert_eq!(summary["count"], 6);
+    assert_eq!(summary["facets"]["level"][0], json!(["INFO", 4]));
+    let time = chrono::DateTime::parse_from_rfc3339("2026-01-02T10:21:04+08:00")
+        .unwrap()
+        .timestamp_micros();
+    let summary = run(&mut library, 4, json!({"range":[time,time+3_000_000]})).unwrap();
+    assert_eq!(summary["count"], 3);
+    assert_eq!(
+        summary["bins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|bin| bin.as_object().unwrap().values())
+            .map(|count| count.as_u64().unwrap())
+            .sum::<u64>(),
+        3
+    );
+    for (expression, count) in [
+        ("service = report AND level IN (WARN,ERROR)", 2),
+        ("kind = sql AND duration >= 1s", 2),
+        ("NOT (status MISSING OR status = 404)", 2),
+        ("trace_id PREFIX A00 AND (status != 404 OR sql EXISTS)", 5),
+        ("raw CONTAINS \"FROM reports\"", 2),
+    ] {
+        assert_eq!(
+            run(&mut library, 5, json!({"expression":expression})).unwrap()["count"],
+            count
+        )
+    }
+}
+#[test]
+fn stable_sort_and_missing_last() {
+    let mut library = sample();
+    for desc in [true, false] {
+        run(&mut library, 1, json!({"sort":"duration","desc":desc})).unwrap();
+        let page = library.query_page(1, 0, None).unwrap();
+        let times = page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["ms"].as_f64())
+            .collect::<Vec<_>>();
+        let mut expected = vec![Some(0.8), Some(120.), Some(2400.), Some(4200.), Some(5000.)];
+        if desc {
+            expected.reverse()
+        }
+        expected.push(None);
+        assert_eq!(times, expected)
+    }
+}
+#[test]
+fn cross_page_and_replacement() {
+    let path = std::env::temp_dir().join(format!("happylog-page-{}.log", std::process::id()));
+    fs::write(
+        &path,
+        format!(
+            "{}10:00:01 INFO took=4ms\n10:00:00 INFO took=4ms\n10:00:02 ERROR took=5s last",
+            "10:00:00 INFO took=1ms\n".repeat(6100)
+        ),
+    )
+    .unwrap();
+    let mut library = Library::default();
+    library.add(vec![path.clone()]);
+    library
+        .search(1, serde_json::from_value(json!({"ids":[1]})).unwrap())
+        .unwrap();
+    let summary = run(&mut library, 2, json!({"sort":"duration","desc":true})).unwrap();
+    assert!(library.poll_query(1).is_err());
+    assert_eq!(summary["count"], 6103);
+    let rows = &library.query_page(2, 0, None).unwrap()["rows"];
+    assert_eq!(
+        json!([rows[0]["line"], rows[1]["line"], rows[2]["line"]]),
+        json!([6103, 6102, 6101])
+    );
+    assert_eq!(
+        library.query_page(2, 64, None).unwrap()["rows"][0]["line"],
+        62
+    );
+    run(&mut library, 3, json!({"text":"last","find":true})).unwrap();
+    let page = library.query_page(3, 0, Some(0)).unwrap();
+    assert_eq!(page["start"], 6080);
+    assert_eq!(page["focus"], 22);
+    fs::remove_file(path).unwrap();
+    assert!(library.query_page(3, 0, None).is_err());
+}
