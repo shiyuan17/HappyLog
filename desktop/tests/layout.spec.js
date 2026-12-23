@@ -16,6 +16,7 @@ test('重新载入相同行数的文件会刷新原文',async({page})=>{
   })
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event')).toContainText('before')
+  await page.locator('.source').hover()
   await page.getByTitle('重新载入').click()
   await expect(page.locator('.event')).toContainText('after')
 })
@@ -44,6 +45,7 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   if(await page.getByTitle('切换浅色').count())await page.getByTitle('切换浅色').click()
   await page.setViewportSize({width:440,height:540})
   await page.getByTitle('管理来源').click()
+  await page.locator('.source').hover()
   await expect(page.getByTitle('重新载入')).toBeInViewport()
   await page.locator('.drawer-backdrop').click({position:{x:430,y:3}})
   await expect(page.locator('.drawer-backdrop')).toHaveCount(0)
@@ -303,7 +305,7 @@ test('单框筛选、查找跳转和高级筛选保留当前范围',async({page}
   await expect(page.locator('.tag')).toHaveCount(0)
 })
 
-test('来源卡片信息和空白都能选择，操作按钮独立',async({page})=>{
+test('来源行悬浮和键盘聚焦显示工具条，移出后保持选中和行高',async({page})=>{
   await page.addInitScript(()=>{
     const files=[1,2].map(id=>({id,name:id+'.log',encoding:'UTF-8',size:3000000,count:1,done:true}))
     window.__TAURI__={core:{invoke:async command=>{
@@ -315,14 +317,54 @@ test('来源卡片信息和空白都能选择，操作按钮独立',async({page}
   const sources=page.locator('.source')
   await expect(sources.first()).not.toContainText('UTF-8')
   await expect(sources.first()).not.toContainText('1 条')
-  await expect(sources.first().getByLabel('仅跟新增')).toBeVisible()
-  await expect(sources.first().getByLabel('从头跟随')).toBeVisible()
+  const first=sources.first()
+  const actions=first.locator('.source-actions')
+  await expect(first.getByTitle('移除来源')).toBeHidden()
+  const initial=await first.boundingBox()
+  expect(initial.height).toBe(36)
+  await first.hover()
+  await expect(actions.getByRole('button')).toHaveCount(4)
+  await expect(first.getByLabel('仅跟新增')).toBeVisible()
+  await expect(first.getByLabel('从头跟随')).toBeVisible()
+  expect(await first.boundingBox()).toEqual(initial)
   await sources.first().locator('.select').click()
   await expect(page.locator('main h1')).toHaveText('1.log')
+  await sources.last().hover()
+  await expect(actions).toBeHidden()
+  await expect(first.locator('.select')).toHaveAttribute('aria-pressed','true')
   await sources.last().getByTitle('重新载入').click()
   await expect(page.locator('main h1')).toHaveText('1.log')
+  await page.mouse.move(0,0)
+  await expect(sources.last().getByTitle('重新载入')).toBeHidden()
+  await page.getByTitle('添加来源').focus()
+  await page.keyboard.press('Tab')
+  await expect(first.locator('.select')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(first.getByLabel('仅跟新增')).toBeFocused()
   await sources.last().click({position:{x:3,y:3}})
   await expect(page.locator('main h1')).toHaveText('2.log')
+})
+
+test('触屏可展开和收起单个来源的操作，跟随命令使用对应文件',async({browser})=>{
+  const page=await browser.newPage({hasTouch:true})
+  await page.addInitScript(()=>{
+    const files=[1,2].map(id=>({id,name:id+'.log',encoding:'UTF-8',size:3000000,count:0,done:true}))
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files,warnings:[]}
+      if(command==='stream')window.follow=args
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const row=page.locator('.source').last()
+  const more=row.getByRole('button',{name:'来源操作'})
+  await more.tap()
+  await expect(row.getByTitle('移除来源')).toBeVisible()
+  await more.tap()
+  await expect(row.getByTitle('移除来源')).toBeHidden()
+  await more.tap()
+  await row.getByLabel('从头跟随').tap()
+  expect(await page.evaluate(()=>window.follow)).toMatchObject({id:2,action:'history'})
+  await page.close()
 })
 
 test('跨页方向键保持焦点，表格用本地时间',async({browser})=>{

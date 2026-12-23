@@ -88,10 +88,25 @@ aside header{height:40px;justify-content:flex-end;gap:4px;padding:0 12px}
 .all[aria-pressed=true],.selected,.selected:hover{background:var(--active);color:var(--mint)}
 .caption{margin:12px 16px 0;border-top:1px solid var(--edge);padding:12px 0 0 6px;display:flex;align-items:center}
 .sources{flex:1;min-height:0;overflow:auto}
-.source{display:grid;grid-template-columns:minmax(0,1fr) 24px 24px;align-items:center;padding:7px 8px 7px 12px;margin-top:4px}
+.source{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;padding:6px 4px 6px 12px;margin-block:2px;cursor:pointer}
 .source button.icon{width:24px;height:24px;color:var(--muted)}
 .source .icon svg{width:14px}
-.select{justify-content:start;font-size:13px;text-align:left}
+.source-more,.source-actions{display:none}
+.source-actions{align-items:center;animation:show-actions .12s ease-out}
+@keyframes show-actions{from{opacity:0}}
+.source:focus-within:not(:has(:focus:not(:focus-visible))) .source-actions{display:flex}
+@media(hover:hover){
+ .source:hover .source-actions{display:flex}
+}
+@media(hover:none){
+ .source-more{display:inline-flex;grid-column:3;grid-row:1}
+ .source-more[aria-expanded=true]+.source-actions{display:flex}
+}
+.source button.icon:hover{background:var(--border);color:var(--text)}
+.source button.remove-source:hover{color:var(--red)}
+.source-actions button+button.remove-source{position:relative;margin-left:6px}
+.source-actions button+button.remove-source:before{content:"";position:absolute;left:-4px;height:14px;border-left:1px solid var(--border)}
+.select{height:24px;min-width:0;justify-content:start;font-size:13px;text-align:left}
 .select svg{color:var(--mint)}.select .tabler-icon-braces{color:var(--amber)}
 .source small{padding-left:26px;font-size:11px}
 .source progress,.source strong,.source .path{grid-column:1/-1;width:100%;accent-color:var(--mint);overflow-wrap:anywhere}
@@ -103,7 +118,6 @@ main>header .wide{margin-left:-6px}
 .tabs button[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
 .total{border-left:1px solid var(--border);padding-left:20px}
 .list{overflow:auto;flex:1;min-height:0}
-.source{cursor:pointer}
 main{--col-time:124px;--col-level:84px;--col-service:minmax(90px,13%);--col-trace:minmax(94px,12%);--col-message:minmax(0,1fr);--col-duration:94px}
 .table{display:grid;grid-template-columns:var(--columns);align-items:center;padding:0 var(--pad);gap:0}
 .head{height:36px;background:var(--side);font-size:12px;color:var(--secondary)}

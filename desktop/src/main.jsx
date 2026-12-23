@@ -64,6 +64,7 @@ function App(){
   const sidebarResize=useRef(null)
   const [files,setFiles]=useState([])
   const [source,setSource]=useState(null)
+  const [sourceActions,setSourceActions]=useState(null)
   const [rows,setRows]=useState([])
   const [revision,setRevision]=useState(0)
   const [mode,setMode]=useState(0)
@@ -179,6 +180,7 @@ function App(){
     }catch(error){setTool('');warn(String(error))}
   }
   function focusSource(id){
+    setSourceActions(null)
     restored.current=null
     pageFocus.current=null
     setAtTail(true)
@@ -376,11 +378,18 @@ function App(){
           }}>
             <button className="select" title={f.path} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
               <Icon/><span>{f.name}</span></button>
-            <button className="icon" title="移除来源" onClick={()=>act('remove')}><IconX/></button>
-            {!f.live&&<button className="icon" title={busy?'取消索引':'重新载入'} onClick={()=>act(busy?'cancel':'reload')}>
-              {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
-            {f.live?<LiveControls file={f} run={stream}/>:f.encoding==='UTF-8'&&!['array','xml','evtx'].includes(f.rule?.format)&&
-              <div className="follow-actions"><button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>stream(f.id,'new')}><IconArrowDown/></button><button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>stream(f.id,'history')}><IconHistory/></button></div>}
+            <button className="icon source-more" aria-label="来源操作" aria-expanded={sourceActions===f.id}
+              onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
+            <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
+              {!f.live&&f.encoding==='UTF-8'&&!['array','xml','evtx'].includes(f.rule?.format)&&<>
+                <button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
+                <button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>stream(f.id,'history')}><IconHistory/></button>
+              </>}
+              {!f.live&&<button className="icon" title={busy?'取消索引':'重新载入'} onClick={()=>act(busy?'cancel':'reload')}>
+                {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
+              <button className="icon remove-source" title="移除来源" aria-label="移除来源，不删除文件" onClick={()=>act('remove')}><IconX/></button>
+            </div>
+            {f.live&&<LiveControls file={f} run={stream}/>}
             {files.some(g=>g.id!==f.id&&g.name===f.name)&&<small className="path">{f.path}</small>}
             {f.issue&&<strong>{f.issue}</strong>}
             {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
