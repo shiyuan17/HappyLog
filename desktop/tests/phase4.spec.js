@@ -1,0 +1,195 @@
+import {test,expect} from '@playwright/test'
+import {preview} from 'vite'
+
+let server
+test.beforeAll(async()=>{server=await preview({preview:{host:'127.0.0.1',port:0}})})
+test.afterAll(async()=>server.close())
+test.use({viewport:{width:1440,height:940},timezoneId:'UTC',colorScheme:'dark'})
+const button=(page,name)=>page.getByRole('button',{name,exact:true})
+async function palette(page,term){
+  await page.keyboard.press('Control+Shift+P')
+  const input=page.locator('.phase-panel input').first()
+  await input.fill(term)
+  await input.press('Enter')
+}
+test.beforeEach(async({page})=>{
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'platform',{value:'Win32'})
+    let settings={language:'zh-CN',ai:{enabled:false}}
+    let active=1,serial=1
+    const sessions=[{id:1,title:'标签页 1',count:0}]
+    let recent=[{path:'a.log',name:'a.log',kind:'file'},{path:'b.happylog',name:'b.happylog',kind:'workspace'}]
+    const files={1:[]}
+    const add=(name,live)=>{
+      const file={id:1,name,path:name,encoding:'UTF-8',size:50,count:1,done:true,rule:{fields:{}},live}
+      files[active]=[file]
+      sessions.find(tab=>tab.id===active).count=1
+      return file.id
+    }
+    const status=()=>({files:files[active],warnings:[]})
+    const rows=()=>files[active].map(file=>({id:1,line:1,end:1,time:'00:00:00',stamp:1767225600000000,raw:'ERROR password=secret',level:'ERROR',message:file.name,fields:{},trace:'',service:''}))
+    window.calls=[]
+    let task
+    window.__TAURI__={core:{invoke:async(command,args={})=>{
+      window.calls.push({command,args})
+      switch(command){
+        case 'create_session':active=++serial;files[active]=[];sessions.push({id:active,title:'标签页 '+active,count:0});break
+        case 'switch_session':active=args.id;break
+        case 'rename_session':sessions.find(tab=>tab.id===args.id).title=args.title;break
+        case 'close_session':sessions.splice(sessions.findIndex(tab=>tab.id===args.id),1);active=sessions[0].id;break
+        case 'list_sessions':break
+        case 'get_settings':return settings
+        case 'save_settings':settings={...settings,...args.patch};return settings
+        case 'recent_items':return recent
+        case 'remove_recent':recent=recent.filter(item=>item.path!==args.path);return
+        case 'clear_recent':recent=[];return
+        case 'open_recent':add(args.path);return args.kind==='workspace'?{status:status(),view:{},name:args.path}:[1]
+        case 'choose':return [add('chosen.log')]
+        case 'status':return status()
+        case 'view_window':return rows()
+        case 'search':window.lastQuery=args.query;return
+        case 'poll_query':return {summary:{count:1,errors:[]}}
+        case 'query_window':return {rows:rows(),start:0}
+        case 'list_providers':return ['docker','kubernetes','ssh','system'].map(id=>({id,available:true,description:id}))
+        case 'discover_provider':return args.provider==='ssh'?['staging']:[{name:'api-1',containers:args.provider==='kubernetes'?['proxy']:[]}]
+        case 'attach_provider':return add(args.provider,{received:1,retained:1,unseen:0,revision:1,evicted:0})
+        case 'ai_prepare':task=args.request.task;return {preview_id:2,masked_preview:'ERROR password=••••',redactions:1,clipped:0}
+        case 'ai_execute':return task==='nl_to_query'?{query:'level = ERROR'}:{rule:{format:'text'}}
+        case 'change':window.changed=args;return
+        default:return
+      }
+      return structuredClone({active,sessions})
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await expect(button(page,'新建标签页')).toBeVisible()
+})
+
+test('标签页保持独立来源、查询与换行，可重命名和关闭',async({page})=>{
+  await button(page,'打开文件').click()
+  await page.locator('.search input').first().fill('ERROR')
+  await page.locator('.search input').first().press('Enter')
+  await expect.poll(()=>page.evaluate(()=>window.lastQuery?.text)).toBe('ERROR')
+  await button(page,'自动换行').click()
+  await button(page,'新建标签页').click()
+  await expect(page.locator('.welcome')).toBeVisible()
+  await page.getByText('a.log',{exact:true}).click()
+  await expect(button(page,'自动换行')).toHaveAttribute('aria-pressed','false')
+  await page.getByTitle('标签页 1',{exact:true}).click()
+  await expect(page.locator('.event').first()).toContainText('chosen.log')
+  await expect(button(page,'自动换行')).toHaveAttribute('aria-pressed','true')
+  await expect.poll(()=>page.evaluate(()=>window.lastQuery?.text)).toBe('ERROR')
+  await page.getByTitle('标签页 2',{exact:true}).dblclick()
+  await page.getByLabel('标签页',{exact:true}).fill('secondary')
+  await button(page,'确定').click()
+  await button(page,'关闭标签页 secondary').click()
+  await expect(page.locator('.session-strip')).toHaveCount(0)
+})
+test('最近记录可打开工作区和文件、移除、清空',async({page})=>{
+  await page.getByText('b.happylog',{exact:true}).click()
+  await expect(page.locator('.workspace-name')).toHaveText('b.happylog')
+  await button(page,'新建标签页').click()
+  await button(page,'移除 b.happylog').click()
+  await expect(page.locator('.recent')).not.toContainText('b.happylog')
+  await page.getByText('a.log',{exact:true}).click()
+  await expect(page.locator('.event').first()).toContainText('a.log')
+  await button(page,'更多操作').click()
+  await button(page,'清空').click()
+  await expect(page.locator('.recent')).toHaveCount(0)
+})
+test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async({page})=>{
+  await button(page,'全局设置').click()
+  await page.getByLabel('字号').fill('17')
+  await page.getByLabel('字体族').fill('Consolas')
+  await page.getByLabel('语言').selectOption('en-US')
+  await page.getByLabel('时区').selectOption('UTC+8')
+  await page.getByLabel('实时最大行数').fill('90000')
+  await button(page,'保存设置').click()
+  await button(page,'Open File').click()
+  const row=page.locator('.event').first()
+  await expect(row).toHaveCSS('font-size','17px')
+  await expect(row).toHaveCSS('font-family','Consolas')
+  await expect(row).toContainText('08:00:00')
+  await button(page,'Global Settings').click()
+  await expect(page.getByLabel('Live Row Limit')).toHaveValue('90000')
+  await page.getByLabel('Language').selectOption('zh-CN')
+  await button(page,'Save Settings').click()
+  await expect(button(page,'打开文件')).toBeVisible()
+})
+test('命令面板键盘筛选和焦点恢复',async({page})=>{
+  await button(page,'打开文件夹').focus()
+  await page.keyboard.press('Control+Shift+P')
+  const input=page.getByLabel('搜索命令')
+  await input.fill('Open')
+  await input.press('ArrowDown')
+  await expect(button(page,'打开文件夹').last()).toHaveAttribute('aria-pressed','true')
+  await input.press('Escape')
+  await expect(button(page,'打开文件夹')).toBeFocused()
+  await palette(page,'Ctrl+O')
+  await expect(page.locator('.event').first()).toBeVisible()
+})
+test('四类提供方按需发现，接入选中容器',async({page})=>{
+  await button(page,'扩展日志源').click()
+  for(const title of ['Kubernetes Pod','系统日志','SSH 远程','Docker 容器']){
+    await button(page,title).click()
+    await button(page,'刷新发现列表').click()
+    await expect(page.locator('.phase-list')).toContainText(title==='SSH 远程'?'staging':'api-1')
+  }
+  await button(page,'api-1').click()
+  await button(page,'接入实时流').click()
+  await expect(page.locator('.source.selected')).toContainText('docker')
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='attach_provider').args.target.container)).toBe('api-1')
+})
+test('AI 关闭、启用、预览确认、应用查询和规则',async({page})=>{
+  await button(page,'打开文件').click()
+  await button(page,'AI 排障助手').click()
+  await expect(page.getByText('默认关闭 · 零强制联网')).toBeVisible()
+  await button(page.locator('dialog'),'全局设置').click()
+  await page.getByLabel('启用 AI 排障助手').check()
+  await button(page,'保存设置').click()
+  let sent=0
+  for(const title of ['自然语言转查询','生成解析规则']){
+    await button(page,'AI 排障助手').click()
+    await button(page,title).click()
+    await page.getByLabel('样本或问题').fill('ERROR password=secret')
+    await button(page,'生成脱敏预览').click()
+    await expect(page.locator('dialog')).toContainText('password=••••')
+    await expect(page.locator('dialog')).not.toContainText('secret')
+    expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='ai_execute').length)).toBe(sent++)
+    await button(page,'确认发送至模型').click()
+    if(title==='自然语言转查询'){
+      await button(page,'填入查询并筛选').click()
+      await expect.poll(()=>page.evaluate(()=>window.lastQuery.expression)).toBe('level = ERROR')
+    }else{
+      await button(page,'应用为解析规则').click()
+      await expect.poll(()=>page.evaluate(()=>window.changed?.rule.format)).toBe('text')
+    }
+  }
+})
+test('440px 深浅主题下标签栏与新增弹窗不溢出',async({page})=>{
+  await page.setViewportSize({width:440,height:600})
+  await button(page,'新建标签页').click()
+  await expect(page.locator('.session-strip')).toBeVisible()
+  for(const theme of ['深色','浅色']){
+    const toggle=page.getByTitle('切换'+theme)
+    if(await toggle.count())await toggle.click()
+    for(const title of ['命令面板','全局设置','扩展日志源','AI 排障助手']){
+      if(title==='命令面板')await button(page,title).click()
+      else await palette(page,title)
+      const dialog=page.getByRole('dialog',{name:title})
+      await expect(dialog).toBeVisible()
+      expect(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy()
+      await page.keyboard.press('Escape')
+    }
+    expect(await page.locator('.session-strip').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy()
+  }
+  await button(page,'打开文件').click()
+  await expect(page.locator('main>header')).toBeVisible()
+  for(const width of [440,980,1240,1440]){
+    await page.setViewportSize({width,height:700})
+    expect(await page.locator('main>header').evaluate(node=>{
+      const action=node.querySelector('.primary')
+      return node.scrollWidth<=node.clientWidth&&action.getBoundingClientRect().right<=innerWidth-120
+    }),String(width)).toBeTruthy()
+  }
+})

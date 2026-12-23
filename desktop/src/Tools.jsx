@@ -1,3 +1,4 @@
+import {useT} from './i18n'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {IconX,IconCopy,IconCheck,IconChevronUp,IconChevronDown,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
 import {FormattedPreview,formatHint} from './FormattedPreview'
@@ -18,9 +19,10 @@ export function useDialog(close){
 }
 
 export function Panel({title,close,children,wide=false,className=''}){
+  const t=useT()
   const dialog=useDialog(close)
   return <dialog {...dialog} aria-label={title} className={'tools'+(wide?' wide-panel':'')+(className?' '+className:'')}>
-    <header><h2>{title}</h2><button className="push icon" title="关闭" onClick={close}><IconX/></button></header>
+    <header><h2>{title}</h2><button className="push icon" title={t('关闭')} onClick={close}><IconX/></button></header>
     {children}
   </dialog>
 }

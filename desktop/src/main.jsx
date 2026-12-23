@@ -1,3 +1,9 @@
+import {IconSettings,IconPlug,IconSparkles} from '@tabler/icons-react'
+import Settings,{defaults as preferences,normalized} from './Settings'
+import CommandPalette from './CommandPalette'
+import Providers from './Providers'
+import AiAssistant from './AiAssistant'
+import {I18nContext,useT,setZone} from './i18n'
 import Compare from './Compare'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -21,6 +27,12 @@ import FindSplit from './FindSplit'
 import Highlights,{compileRules,HighlightContext} from './Highlights'
 import ContextMenu from './ContextMenu'
 
+import './phase4.css'
+
+async function optional(command,args){
+  try{return await invoke(command,args)}
+  catch(error){if(!/unknown|not found|unsupported|unimplemented|not implemented|unexpected|未实现/i.test(String(error)))throw error}
+}
 const invoke=window.__TAURI__.core.invoke
 const platform=(()=>{
   const value=Object.hasOwn(navigator,'platform')?navigator.platform:navigator.userAgentData?.platform||navigator.platform||''
@@ -83,8 +95,9 @@ function fingerprint(files,{layout,marks,saved,compact,collapsed,mode,sidebarWid
   return JSON.stringify([files.map(file=>[file.id,file.path,file.rule,!!file.live]),layout,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights])
 }
 function ConfirmPanel({request,close}){
+  const t=useT()
   if(!request)return null
-  return <Panel title="请确认" close={close}><p>{request.message}</p><div className="lineup"><button className="push" onClick={close}>取消</button><button className="btn primary" onClick={()=>{close();request.onConfirm()}}>继续</button></div></Panel>
+  return <Panel title={t('请确认')} close={close}><p>{t(request.message)}</p><div className="lineup"><button className="push" onClick={close}>{t('取消')}</button><button className="btn primary" onClick={()=>{close();request.onConfirm()}}>{t('继续')}</button></div></Panel>
 }
 class AppBoundary extends React.Component{
   state={failed:false}
@@ -95,7 +108,23 @@ class AppBoundary extends React.Component{
     return this.props.children
   }
 }
-function App(){
+function Desktop(){
+  const [settings,setSettings]=useState(preferences)
+  function apply(value){
+    const config=normalized(value)
+    document.documentElement.lang=config.language
+    setZone(config.timezone)
+    setSettings(config)
+  }
+  useEffect(()=>{optional('get_settings').then(value=>{if(value?.language)apply(value)}).catch(()=>{})},[])
+  async function saveSettings(patch){
+    const result=patch?await optional('save_settings',{patch}):await optional('reset_settings')
+    if(result?.language)apply(result)
+  }
+  return <I18nContext.Provider value={settings.language}><App settings={settings} saveSettings={saveSettings}/></I18nContext.Provider>
+}
+function App({settings,saveSettings}){
+  const t=useT()
   const [marks,setMarks]=useState({})
   const [saved,setSaved]=useState([])
   const restored=useRef(null)
@@ -300,22 +329,109 @@ function App(){
     else search.submit(options)
     setDrawer(false)
   }
-  async function workspace(action,confirmed=false){
-    if(action==='open'&&files.length&&!confirmed){setConfirm({message:'打开工作区会替换当前来源及未保存的排障记录。继续打开？',onConfirm:()=>workspace(action,true)});return}
+  const snapshots=useRef(new Map()),transition=useRef(false),epoch=useRef(0)
+  const [tabs,setTabs]=useState(null),[recent,setRecent]=useState([])
+  const [rename,setRename]=useState(null)
+  const receive=useRef()
+  const multi=tabs?.sessions.length>1
+  function updateRecent(){
+    optional('recent_items').then(items=>{if(Array.isArray(items))setRecent(items)}).catch(()=>{})
+  }
+  useEffect(()=>{updateRecent()},[files.length,workspaceName,tool])
+  useEffect(()=>{
+    let disposed=false
+    optional('list_sessions').then(data=>{
+      if(disposed||!Array.isArray(data?.sessions))return
+      setTabs(data)
+    }).catch(()=>{})
+    return ()=>{disposed=true}
+  },[])
+  useEffect(()=>{
+    if(!tabs)return
+    const listener=window.__TAURI__.event?.listen('happylog://open-files',()=>receive.current())
+    listener?.then(()=>receive.current()).catch(()=>{})
+    return ()=>{listener?.then(stop=>stop()).catch(()=>{})}
+  },[!!tabs])
+  function capture(){
+    return {...snapshot,source,selected,start,detailsOpen,scroll:list.current?.scrollTop,query:applied,
+      edits:search.edits,history:search.history,dirty,workspaceName,baseline,baselineRow,split,sourceFilter,
+      previous:previous.current,initialRules:initialRules.current,atTail}
+  }
+  async function session(command,args={},confirmed=false){
+    if(transition.current||choosing||imports||command==='receive_files'&&document.querySelector('dialog[open]')){
+      if(command==='receive_files')setTimeout(()=>receive.current(),350)
+      return
+    }
+    const {id}=args
+    if(command==='close_session'&&!confirmed&&(id===tabs.active?dirty:snapshots.current.get(id)?.dirty)){
+      setConfirm({message:t('标签页有未保存的变更，确认关闭？'),onConfirm:()=>session(command,args,true)})
+      return
+    }
+    transition.current=true
+    const old=tabs?.active??1
+    const currentView=capture()
     try{
-      const view={...snapshot,source,facetFields:applied.facet_fields??[],query:applied,start,selected,detailsOpen,scroll:list.current?.scrollTop}
-      const response=await invoke('workspace',{action,view:action==='open'?null:view})
-      if(!response)return
-      setTool('');setDrawer(false)
-      if(action!=='open'){
-        setWorkspaceName(response.name||'当前工作区')
-        setBaseline(signatureView);notify('工作区已保存');return
+      const response=await optional(command,args)
+      const next=response?.tabs??response
+      if(!Array.isArray(next?.sessions))return
+      if(next.active!==old){
+        epoch.current++
+        snapshots.current.set(old,currentView)
+        for(const [key,item] of Object.entries(response.views??{}))snapshots.current.set(Number(key),{workspace:item})
+        const target=snapshots.current.get(next.active)??{}
+        const status=await invoke('status')
+        setTool('');setDrawer(false);setContext(null);setRange(null);setRules(null);setAnalysis(null);setChannels(false);setTail(null)
+        restoreView(status,target.workspace?.view??target,target.workspace?.name,target.workspace?null:target)
+        if(target.workspace?.status.warnings.length)warn(target.workspace.status.warnings.join('\n'))
+        snapshots.current.delete(next.active)
       }
-      setWorkspaceName(response.name||'当前工作区')
+      if(command==='close_session')snapshots.current.delete(id)
+      if(response.errors?.length)warn(response.errors.join('\n'))
+      setTabs(next)
+    }catch(reason){warn(String(reason))}finally{transition.current=false}
+  }
+  receive.current=()=>session('receive_files')
+  const newTab=()=>session('create_session',{title:null})
+  const tabAdd=<button className="icon" title={t('新建标签页')} aria-label={t('新建标签页')} onClick={newTab}><IconPlus/></button>
+  const tabbar=multi&&<div className="session-strip" aria-label={t('切换标签页')}>
+    {tabs.sessions.map(tab=>{
+      const active=tab.id===tabs.active
+      const name=tab.title.replace(/^标签页 /,t('标签页')+' ')
+      return <div className="session-tab" key={tab.id}>
+        <button aria-pressed={active} title={name} onClick={()=>!active&&session('switch_session',{id:tab.id})} onDoubleClick={()=>setRename(tab)}>
+          <span>{name}</span><small>{active?files.length:tab.count}</small></button>
+        <button className="icon" aria-label={t('关闭标签页')+' '+name} onClick={()=>session('close_session',{id:tab.id})}><IconX/></button>
+      </div>
+    })}
+    {tabAdd}
+  </div>
+  async function openRecent(item,confirmed=false){
+    if(files.length&&item.kind==='workspace'&&!confirmed){
+      setConfirm({message:t('打开工作区会替换当前来源及未保存的排障记录。继续打开？'),onConfirm:()=>openRecent(item,true)})
+      return
+    }
+    try{
+      const data=await optional('open_recent',{path:item.path,kind:item.kind})
+      if(!data)return
+      setTool('');setDrawer(false)
+      if(item.kind==='workspace')restoreView(data.status,data.view,data.name)
+      else{await refresh();focusSource(data[0]??null)}
+      updateRecent()
+    }catch(reason){setTool('');warn(String(reason))}
+  }
+  const recentList=recent.length>0&&<div className="recent">
+    <h3>{t('最近打开')}<button className="push" onClick={()=>optional('clear_recent').then(updateRecent)}>{t('清空')}</button></h3>
+    {recent.map(item=><div key={item.path}>
+      <button title={item.path} onClick={()=>openRecent(item)}><small>{t(item.kind==='workspace'?'工作区':'文件')}</small><span>{item.name}</span></button>
+      <button className="icon" aria-label={t('移除')+' '+item.name} onClick={()=>optional('remove_recent',{path:item.path}).then(updateRecent)}><IconX/></button>
+    </div>)}
+  </div>
+  dirtyRef.current=dirty||Array.from(snapshots.current.values()).some(item=>item.dirty)
+  function restoreView(status,state,name,tab=null){
+      setWorkspaceName(name||tab?.workspaceName||(tab?'未命名工作区':'当前工作区'))
       setSourceFilter('');setNotifications([])
-      const {view:state,status}=response
       const ids=status.files.map(item=>item.id)
-      lastId.current=Math.max(...ids)
+      lastId.current=Math.max(0,...ids)
       pageFocus.current=null
       setJumping(0)
       setRows([]);clearPick();setStart(0);setFocus(null);setFiles(status.files)
@@ -328,11 +444,30 @@ function App(){
       }
       setWrap(loaded.wrap);setHighlights(loaded.highlights);setBaselineRow(null);toggleSplit(false);setLayout(loaded.layout);setCompact(loaded.compact);setCollapsed(loaded.collapsed);setMode(loaded.mode)
       setMarks(loaded.marks);setSaved(loaded.saved);updateSidebarWidth(loaded.sidebarWidth)
-      setBaseline(fingerprint(status.files,loaded));previous.current={};initialRules.current.clear()
+      setBaseline(tab?tab.baseline??'':fingerprint(status.files,loaded))
+      previous.current=tab?.previous??{};initialRules.current=tab?.initialRules??new Map()
+      if(tab){
+        setBaselineRow(tab.baselineRow??null);toggleSplit(!!tab.split);setSourceFilter(tab.sourceFilter??'');setAtTail(tab.atTail??true)
+      }
       search.restore({...initial,facet_fields:state.facetFields??[],...state.query})
-      restored.current=status.warnings.length?null:state
+      if(tab)search.restoreTab(tab.history??[],tab.edits??null)
+      restored.current=!ids.length||status.warnings.length||!state.query&&tab?null:state
       setRevision(value=>value+1)
       if(status.warnings.length)warn(status.warnings.join('\n'))
+
+  }
+  async function workspace(action,confirmed=false){
+    if(action==='open'&&files.length&&!confirmed){setConfirm({message:'打开工作区会替换当前来源及未保存的排障记录。继续打开？',onConfirm:()=>workspace(action,true)});return}
+    try{
+      const view={...snapshot,source,facetFields:applied.facet_fields??[],query:applied,start,selected,detailsOpen,scroll:list.current?.scrollTop}
+      const response=await invoke('workspace',{action,view:action==='open'?null:view})
+      if(!response)return
+      setTool('');setDrawer(false)
+      if(action!=='open'){
+        setWorkspaceName(response.name||'当前工作区')
+        setBaseline(signatureView);notify(t('工作区已保存'));return
+      }
+      restoreView(response.status,response.view,response.name)
     }catch(error){setTool('');warn(String(error))}
   }
   function focusSource(id){
@@ -360,7 +495,10 @@ function App(){
     return ()=>document.removeEventListener('paste',clipboard)
   })
   async function refresh(){
+    if(transition.current)return
+    const generation=epoch.current
     const status=await invoke('status')
+    if(transition.current||generation!==epoch.current)return
     const newest=status.files.at(-1)?.id
     if(newest>lastId.current){lastId.current=newest;focusSource(null)}
     if(status.warnings.length)warn(status.warnings.join('\n'))
@@ -519,6 +657,7 @@ function App(){
   useEffect(()=>{
     function key(e){
       if(e.isComposing||context||rules||channels||analysis!==null||range||tool||document.querySelector('dialog[open]'))return
+      if((e.metaKey||e.ctrlKey)&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();setTool('palette');return}
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('.search input')?.focus()}
       if(files.length&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'){e.preventDefault();setTool('jump')}
       const editing=e.target.closest?.('textarea,input,select,[contenteditable]')
@@ -562,44 +701,67 @@ function App(){
     while(saved.some(item=>item.name==='历史查询 '+index))index++
     favorite('历史查询 '+index,query)
   }
-  const toggle=<button className="icon" title={light?'切换深色':'切换浅色'} onClick={()=>{
+  function toggleTheme(){
     localStorage.theme=light?'dark':'light';setLight(!light)
-  }}>{light?<IconMoon/>:<IconSun/>}</button>
+  }
+  const toggle=<button className="icon" title={t(light?'切换深色':'切换浅色')} onClick={toggleTheme}>{light?<IconMoon/>:<IconSun/>}</button>
   const showPaste=()=>{setDrawer(false);setTool('paste')}
-  const choose=<button className="btn primary" title="打开文件 (Ctrl/⌘ + O)" onClick={()=>open('choose')}><IconFolderOpen/>打开文件</button>
-  const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setDrawer(false);setChannels(true)}}>事件订阅</button>
-  return <HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
+  const choose=<button className="btn primary" title={t('打开文件 (Ctrl/⌘ + O)')} onClick={()=>open('choose')}><IconFolderOpen/>{t('打开文件')}</button>
+  const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setDrawer(false);setChannels(true)}}>{t('事件订阅')}</button>
+  const closeTool=()=>setTool('')
+  const panel=name=>()=>{setDrawer(false);setTool(name)}
+  const phaseTools=tabs&&<>
+    {!multi&&tabAdd}
+    <button className="icon" aria-label={t('命令面板')} title={t('命令面板')+' (Ctrl/⌘+Shift+P)'} onClick={panel('palette')}><IconTerminal2/></button>
+    <button className="icon optional-tool" title={t('全局设置')} onClick={panel('settings')}><IconSettings/></button>
+    <button className="icon optional-tool" title={t('扩展日志源')} onClick={panel('providers')}><IconPlug/></button>
+    <button className="icon optional-tool" title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>
+  </>
+  const commands=[
+    ['打开文件',()=>open('choose'),'Ctrl/⌘+O','Ctrl+O'],['打开文件夹',()=>open('choose_folder')],['打开工作区',()=>workspace('open')],['保存工作区',()=>workspace('save')],
+    ['粘贴日志',showPaste,'Ctrl/⌘+V','Ctrl+V'],['新建标签页',newTab],['切换主题',toggleTheme],
+    ['切换中英文',()=>saveSettings({language:settings.language==='zh-CN'?'en-US':'zh-CN'}).catch(reason=>warn(String(reason))),'','语言 简体中文'],
+    ['扩展日志源',panel('providers'),'','docker kubernetes k8s ssh 系统日志'],['AI 排障助手',panel('ai'),'','ollama openai'],
+    ['日志对比',panel('compare')],['调用分析',()=>setAnalysis('')],['异常聚类',panel('clusters')],['高亮规则',panel('highlights')],
+    ['导出与存储',prepareExport],['全局设置',panel('settings')],['快捷键帮助',panel('shortcuts'),'?'],['清空查询',()=>{search.setEdits(null);search.clear()}],
+    ['最近打开',panel('recent')],['重命名标签页',()=>setRename(tabs?.sessions.find(item=>item.id===tabs.active))],
+    ['关闭标签页',()=>tabs&&session('close_session',{id:tabs.active})]
+  ]
+  const ruleSource=file??subset[0]
+  return <HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px','--log-size':settings.font_size+'px','--log-font':settings.font_family||'var(--mono)'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
     {platform==='windows'&&appWindow&&<WindowControls/>}
     {!files.length?<div className="welcome">
-      <header data-tauri-drag-region=""><Brand/><div className="push">{toggle}</div></header>
+      <header data-tauri-drag-region=""><Brand/><div className="phase-tools">{phaseTools}</div><div className="push">{toggle}</div></header>
+      {tabbar}
       <section>
         <div className="art" aria-hidden="true">{[1,2,3].map(i=><div key={i}><i/><i/><i/><i/></div>)}</div>
-        <h1>拖入日志文件或文件夹</h1><p>自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML、EVTX、CSV、TSV 和压缩日志</p>
-        <div className="actions"><button className="btn" onClick={()=>workspace('open')}>打开工作区</button>{choose}<button className="btn" onClick={showPaste}>粘贴日志</button><button className="btn" onClick={()=>open('choose_folder')}>打开文件夹</button><button className="btn" onClick={()=>open('sample')}><IconFiles/>查看示例</button>{subscribe}</div>
+        <h1>{t('拖入日志文件或文件夹')}</h1><p>{t('自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML、EVTX、CSV、TSV 和压缩日志')}</p>
+        <div className="actions"><button className="btn" onClick={()=>workspace('open')}>{t('打开工作区')}</button>{choose}<button className="btn" onClick={showPaste}>{t('粘贴日志')}</button><button className="btn" onClick={()=>open('choose_folder')}>{t('打开文件夹')}</button><button className="btn" onClick={()=>open('sample')}><IconFiles/>{t('查看示例')}</button>{subscribe}</div>
+        {recentList}
       </section>
-      <footer><IconShieldCheck/>仅在本机读取 · 离线可用</footer>
+      <footer><IconShieldCheck/>{t('仅在本机读取 · 离线可用')}</footer>
     </div>:<>
-      {drawer&&<button className="drawer-backdrop" aria-label="关闭侧栏" onClick={()=>setDrawer(false)}/>}
+      {drawer&&<button className="drawer-backdrop" aria-label={t('关闭侧栏')} onClick={()=>setDrawer(false)}/>}
       <aside className={drawer?'drawer':''}>
         <header data-tauri-drag-region="">
-          <button className="wide icon" title="切换侧栏" onClick={()=>setCollapsed(true)}><IconLayoutSidebar/></button>
-          <button className="narrow icon" title="关闭侧栏" onClick={()=>setDrawer(false)}><IconX/></button>
-          <button className="icon" title="管理工作区" aria-label="更多操作" aria-haspopup="dialog" onClick={()=>setTool('workspace')}><IconDots/></button>
+          <button className="wide icon" title={t('切换侧栏')} onClick={()=>setCollapsed(true)}><IconLayoutSidebar/></button>
+          <button className="narrow icon" title={t('关闭侧栏')} onClick={()=>setDrawer(false)}><IconX/></button>
+          <button className="icon" title={t('管理工作区')} aria-label={t('更多操作')} aria-haspopup="dialog" onClick={()=>setTool('workspace')}><IconDots/></button>
         </header>
         <div className="side-brand" data-tauri-drag-region=""><Brand/></div>
-        <div className="workspace-name" title={workspaceName}>{dirty&&<span aria-label="有未保存变更" title="有未保存变更">● </span>}{workspaceName}</div>
+        <div className="workspace-name" title={workspaceName}>{dirty&&<span aria-label="有未保存变更" title="有未保存变更">● </span>}{workspaceName==='未命名工作区'?t(workspaceName):workspaceName}</div>
         <div className="sidebar-resizer" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={SIDEBAR_MIN} aria-valuemax={SIDEBAR_MAX} aria-valuenow={sidebarWidth} tabIndex="0"
           onPointerDown={beginSidebarResize} onPointerMove={moveSidebarResize} onPointerUp={endSidebarResize} onPointerCancel={endSidebarResize}
           onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();updateSidebarWidth(sidebarWidth+(event.key==='ArrowRight'?10:-10))}}}/>
         <div className="navitems">
-        <button className="all" aria-pressed={!source} onClick={()=>focusSource(null)}><IconList/>全部日志<small className="push">{fmt(sum(files))}</small></button>
-        <button disabled={!!search.progress||unavailable} onClick={()=>{setDrawer(false);setTool('clusters')}}><IconFiles/>异常聚类</button>
-        <button onClick={()=>{setDrawer(false);setAnalysis('')}} disabled={!!search.progress||unavailable}><IconChartBar/>调用分析</button>
-        <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>我的书签 <small className="push">{Object.keys(marks).length}</small></button>
-        <button onClick={()=>setTool('queries')}><IconHistory/>已存查询与历史</button>
+        <button className="all" aria-pressed={!source} onClick={()=>focusSource(null)}><IconList/>{t('全部日志')}<small className="push">{fmt(sum(files))}</small></button>
+        <button disabled={!!search.progress||unavailable} onClick={()=>{setDrawer(false);setTool('clusters')}}><IconFiles/>{t('异常聚类')}</button>
+        <button onClick={()=>{setDrawer(false);setAnalysis('')}} disabled={!!search.progress||unavailable}><IconChartBar/>{t('调用分析')}</button>
+        <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>{t('我的书签')} <small className="push">{Object.keys(marks).length}</small></button>
+        <button onClick={()=>setTool('queries')}><IconHistory/>{t('已存查询与历史')}</button>
         </div>
-        <div className="caption">日志来源　{files.length}<button className="icon push" title="粘贴日志" aria-label="粘贴日志" onClick={showPaste}><IconClipboard/></button><button className="icon" title="添加文件夹" onClick={()=>open('choose_folder')}><IconFolderOpen/></button><button className="icon" title="添加来源" onClick={()=>open('choose')}><IconPlus/></button></div>
-        {files.length>=5&&<input className="source-filter" aria-label="筛选日志来源" placeholder="筛选来源名称…" value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}/>}
+        <div className="caption">{t('日志来源')}　{files.length}<button className="icon push" title={t('粘贴日志')} aria-label={t('粘贴日志')} onClick={showPaste}><IconClipboard/></button><button className="icon" title={t('添加文件夹')} onClick={()=>open('choose_folder')}><IconFolderOpen/></button><button className="icon" title={t('添加来源')} onClick={()=>open('choose')}><IconPlus/></button></div>
+        {files.length>=5&&<input className="source-filter" aria-label={t('筛选日志来源')} placeholder={t('筛选来源名称…')} value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}/>}
         <div className="sources">{files.filter(f=>files.length<5||!sourceFilter||f.name.toLowerCase().includes(sourceFilter.toLowerCase())||f.path?.toLowerCase().includes(sourceFilter.toLowerCase())).map(f=>{
           const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
           const busy=!f.done&&!f.cancelled&&!f.issue
@@ -609,19 +771,19 @@ function App(){
           }}>
             <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
               <Icon/><span>{f.name}</span></button>
-            <button className="icon source-more" aria-label="来源操作" aria-expanded={sourceActions===f.id}
+            <button className="icon source-more" aria-label={t('来源操作')} aria-expanded={sourceActions===f.id}
               onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
             <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
               {!f.live&&canFollow(f)&&<>
-                <button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
-                <button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>stream(f.id,'history')}><IconHistory/></button>
+                <button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
+                <button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>stream(f.id,'history')}><IconHistory/></button>
               </>}
               {!f.live&&<button className="icon" title={busy?'取消索引':'重新载入'} onClick={()=>act(busy?'cancel':'reload')}>
                 {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
-              <button className="icon remove-source" title="移除来源" aria-label="移除来源，不删除文件" onClick={()=>act('remove')}><IconX/></button>
+              <button className="icon remove-source" title={t('移除来源')} aria-label={t('移除来源，不删除文件')} onClick={()=>act('remove')}><IconX/></button>
             </div>
             {f.live&&<LiveControls file={f} run={stream}/>}
-            {f.cancelled&&<small>已取消</small>}
+            {f.cancelled&&<small>{t('已取消')}</small>}
             {f.issue&&<strong>{f.issue}</strong>}
             {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
           </div>
@@ -630,45 +792,46 @@ function App(){
       </aside>
       <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
         <header data-tauri-drag-region="">
-          {collapsed&&<button className="icon wide" title="切换侧栏" onClick={()=>setCollapsed(false)}><IconLayoutSidebar/></button>}
-          <button className="icon narrow" title="管理来源" aria-expanded={drawer} onClick={()=>setDrawer(true)}><IconLayoutSidebar/></button>
-          <h1 data-tauri-drag-region="">{source?subset[0]?.name:'日志浏览'}</h1>
-          <select className="narrow" aria-label="日志来源" value={source||0} onChange={e=>focusSource(Number(e.target.value)||null)}>
-            <option value="0">全部日志</option>{files.map(f=><option key={f.id} value={f.id}>{f.name} · #{f.id}</option>)}</select>
-          <div className="push">{toggle}</div>
-          <button className="icon desktop-action" title="实时跟随" disabled={!subset.some(canFollow)} onClick={()=>setTool('live')}><IconActivityHeartbeat/></button>
-          <button className="icon desktop-action" title="导出" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/></button>
-          <button className="btn compare-open" onClick={()=>setTool('compare')}>对比</button>
-          <button className="btn" title="调用分析" disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}>分析</button>
-          <button className="btn" title="解析规则" disabled={!(file||subset[0])||!!(file||subset[0])?.live} onClick={()=>setRules(file||subset[0])}><IconAdjustmentsHorizontal/><span>解析规则</span></button>
+          {collapsed&&<button className="icon wide" title={t('切换侧栏')} onClick={()=>setCollapsed(false)}><IconLayoutSidebar/></button>}
+          <button className="icon narrow" title={t('管理来源')} aria-expanded={drawer} onClick={()=>setDrawer(true)}><IconLayoutSidebar/></button>
+          <h1 data-tauri-drag-region="">{source?subset[0]?.name:t('日志浏览')}</h1>
+          <select className="narrow" aria-label={t('日志来源')} value={source||0} onChange={e=>focusSource(Number(e.target.value)||null)}>
+            <option value="0">{t('全部日志')}</option>{files.map(f=><option key={f.id} value={f.id}>{f.name} · #{f.id}</option>)}</select>
+          <div className="push phase-tools">{phaseTools}{toggle}</div>
+          <button className="icon desktop-action" title={t('实时跟随')} disabled={!subset.some(canFollow)} onClick={()=>setTool('live')}><IconActivityHeartbeat/></button>
+          <button className="icon desktop-action" title={t('导出')} disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/></button>
+          <button className="btn compare-open" onClick={()=>setTool('compare')}>{t('对比')}</button>
+          <button className="btn" title={t('调用分析')} disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}>{t('分析')}</button>
+          <button className="btn" title={t('解析规则')} disabled={!(file||subset[0])||!!(file||subset[0])?.live} onClick={()=>setRules(file||subset[0])}><IconAdjustmentsHorizontal/><span>{t('解析规则')}</span></button>
           {choose}
         </header>
+        {tabbar}
         <SearchBar key={revision} search={search} jump={jump}/>
         {streams.length>0&&<div className="live-bar" title="暂停显示仍在后台接收；停止读取会中断接收，可能遗漏日志。">
           <span>{receiving.length?'正在接收'+(stopped.length?' · '+stopped.length+' 个已停止':''):stopped.length?'已停止读取':'输入已结束'}
             {paused?' · 显示已暂停':receiving.length>0&&(follow?' · 自动跟随':' · 固定位置')}</span>
           <small>新增 {fmt(unseen+search.behind)}{pending&&!search.behind&&' · '+(pending.partial?'缓存内':'')+'命中 '+fmt(pending.count)} · 已淘汰 {fmt(streams.reduce((total,item)=>total+item.live.evicted,0))}</small>
-          {stopped.length>0&&<button onClick={()=>stopped.forEach(item=>stream(item.id,'read'))}>继续读取</button>}
-          {search.behind>0&&applied.sort&&<button disabled={!!search.progress} onClick={()=>search.submit(applied,false)}>刷新排序</button>}
-          {!follow?<button onClick={latest}>跳到最新</button>:receiving.length>0&&<button onClick={hold}>暂停显示</button>}
+          {stopped.length>0&&<button onClick={()=>stopped.forEach(item=>stream(item.id,'read'))}>{t('继续读取')}</button>}
+          {search.behind>0&&applied.sort&&<button disabled={!!search.progress} onClick={()=>search.submit(applied,false)}>{t('刷新排序')}</button>}
+          {!follow?<button onClick={latest}>{t('跳到最新')}</button>:receiving.length>0&&<button onClick={hold}>{t('暂停显示')}</button>}
         </div>}
         <nav className="tabs">{modes.map(([label,Icon],i)=>
-          <button key={label} aria-pressed={mode===i} onClick={()=>setMode(i)}><Icon/>{label}</button>)}
+          <button key={label} aria-pressed={mode===i} onClick={()=>setMode(i)}><Icon/>{t(label)}</button>)}
           <LevelFilter search={search}/>
-          <small className="total">{scanning?'已索引':'共'} {fmt(count)} 条记录</small>
-          <button className="push order" title="按来源查看" onClick={()=>search.sort('',false)}>{chronological?(applied.desc?'时间倒序':'时间顺序'):result&&applied.sort?'全局排序':'来源顺序'}</button>
-          {canSplit&&<button className="icon split-toggle" title="分屏面板" aria-pressed={split} onClick={()=>toggleSplit(!split)}>分屏</button>}
+          <small className="total">{t(scanning?'已索引':'共')} {fmt(count)} {t('条记录')}</small>
+          <button className="push order" title={t('按来源查看')} onClick={()=>search.sort('',false)}>{t(chronological?(applied.desc?'时间倒序':'时间顺序'):result&&applied.sort?'全局排序':'来源顺序')}</button>
+          {canSplit&&<button className="icon split-toggle" title={t('分屏面板')} aria-pressed={split} onClick={()=>toggleSplit(!split)}>{t('分屏')}</button>}
           <div className="navigation">
-            <button className="icon" title="上一个错误 (Shift+F8)" onClick={()=>findError('previous')}><IconArrowUp/></button>
-            <button className="icon" title="下一个错误 (F8)" onClick={()=>findError('next')}><IconArrowDown/></button>
-            <button className="icon" title="跳转定位 (Ctrl/⌘ + G)" onClick={()=>setTool('jump')}><IconFocus2/></button>
-            <button className="icon" title="表格列" onClick={()=>setTool('columns')}><IconColumns/></button>
-          <button className="icon" title="高亮规则" aria-label="高亮规则" onClick={()=>setTool('highlights')}>高亮</button>
-          <button className="icon" aria-pressed={wrap} title="自动换行" aria-label="自动换行" onClick={()=>setWrap(!wrap)}>换行</button>
+            <button className="icon" title={t('上一个错误 (Shift+F8)')} onClick={()=>findError('previous')}><IconArrowUp/></button>
+            <button className="icon" title={t('下一个错误 (F8)')} onClick={()=>findError('next')}><IconArrowDown/></button>
+            <button className="icon" title={t('跳转定位 (Ctrl/⌘ + G)')} onClick={()=>setTool('jump')}><IconFocus2/></button>
+            <button className="icon" title={t('表格列')} onClick={()=>setTool('columns')}><IconColumns/></button>
+          <button className="icon" title={t('高亮规则')} aria-label={t('高亮规则')} onClick={()=>setTool('highlights')}>{t('高亮')}</button>
+          <button className="icon" aria-pressed={wrap} title={t('自动换行')} aria-label={t('自动换行')} onClick={()=>setWrap(!wrap)}>{t('换行')}</button>
           </div>
-          <button className="icon small-tools" title="定位与列设置" onClick={()=>setTool('navigation')}><IconFocus2/></button>
-          <button className="icon" title={focus?'退出专注':'专注阅读'} onClick={focusReading}>{focus?<IconMinimize/>:<IconMaximize/>}</button>
-          <button className="icon" aria-pressed={compact} title="紧凑行高" onClick={()=>setCompact(!compact)}><IconLineHeight/></button>
+          <button className="icon small-tools" title={t('定位与列设置')} onClick={()=>setTool('navigation')}><IconFocus2/></button>
+          <button className="icon" title={t(focus?'退出专注':'专注阅读')} onClick={focusReading}>{focus?<IconMinimize/>:<IconMaximize/>}</button>
+          <button className="icon" aria-pressed={compact} title={t('紧凑行高')} onClick={()=>setCompact(!compact)}><IconLineHeight/></button>
         </nav>
         {mode===0&&<div className="table head">
           {fields.map(([field,label,left])=>
@@ -683,7 +846,7 @@ function App(){
                 order.splice(layout.order.indexOf(field),0,key)
                 setLayout({...layout,order})
               }} title={'全局排序 · '+label+'（Shift 添加次级排序）'} onClick={event=>field!=='delta'&&search.sort(field,event.shiftKey)}>
-              {field==='time'?'本地时间':label}{result&&applied.sort===field?(applied.desc?' ↓':' ↑'):result&&applied.second===field?(applied.second_desc?' ②↓':' ②↑'):''}
+              {field==='time'?(settings.timezone==='local'?t('本地时间'):settings.timezone):t(label)}{result&&applied.sort===field?(applied.desc?' ↓':' ↑'):result&&applied.second===field?(applied.second_desc?' ②↓':' ②↑'):''}
               <span className="col-resize" role="separator" aria-label={'调整'+label+'宽度'} onClick={event=>event.stopPropagation()}
                 onPointerDown={event=>{
                   event.preventDefault();event.stopPropagation()
@@ -701,7 +864,7 @@ function App(){
         <VirtualList {...{rows,start,count,compact,result,marks,follow,loading}}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
           onWindow={next=>{pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
-          className="list virtual-list" role="grid" aria-label="日志记录" ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
+          className="list virtual-list" role="grid" aria-label={t('日志记录')} ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
           {!unavailable&&displayedRows.map((r,i)=><Row r={r} fields={fields} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
             onContextMenu={event=>{event.preventDefault();setContext({x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
             onClick={()=>{if(follow)hold();detailsOpen&&selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r)}else move(e,i)}}/>)}
@@ -713,28 +876,40 @@ function App(){
           locate(local<0?{kind:'line',id:row.id,line:row.line}:{kind:'position',position:start+local}).catch(reason=>warn(String(reason)))
         }}/>}
         {detailsOpen&&current&&file&&<Detail size={size} expand={setAnalysis} key={selected} r={current} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}>
-          <div className="mark-line"><button title="切换书签 (B)" onClick={()=>toggleMark()}>{Object.hasOwn(marks,selected)?<><IconBookmarkFilled/>移除书签</>:<><IconBookmark/>添加书签</>}</button>
-          {Object.hasOwn(marks,selected)&&<input aria-label="书签备注" placeholder="添加备注…" value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/>}</div>
+          <div className="mark-line">{tabs&&<button title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>}<button title={t('切换书签 (B)')} onClick={()=>toggleMark()}>{Object.hasOwn(marks,selected)?<><IconBookmarkFilled/>{t('移除书签')}</>:<><IconBookmark/>{t('添加书签')}</>}</button>
+          {Object.hasOwn(marks,selected)&&<input aria-label={t('书签备注')} placeholder="添加备注…" value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/>}</div>
         </Detail>}
-        <footer><i className={failed||unavailable?'warn':''}/>{unavailable?'待查询':scanning?'正在索引':failed?'部分读取':'已就绪'}
-          {preview&&<button title="跳至末尾预览" onClick={showTail}>跳至末尾预览</button>}
-          <button title="导出与存储" disabled={!!search.progress||unavailable} onClick={prepareExport}>导出与存储</button>
+        <footer><i className={failed||unavailable?'warn':''}/>{t(unavailable?'待查询':scanning?'正在索引':failed?'部分读取':'已就绪')}
+          {preview&&<button title={t('跳至末尾预览')} onClick={showTail}>{t('跳至末尾预览')}</button>}
+          <button title={t('导出与存储')} disabled={!!search.progress||unavailable} onClick={prepareExport}>{t('导出与存储')}</button>
           <button className="push page-range" title="跳转到记录 (Ctrl/⌘ + G) · PageUp / PageDown 翻页" aria-live="polite" onClick={()=>setTool('jump')}>{count?fmt(start+1)+'–'+fmt(Math.min(count,start+PAGE)):'0'} / {fmt(count)}</button>
-          <button className="icon" title="上一页" disabled={!start} onClick={()=>page(Math.max(0,start-PAGE))}><IconChevronLeft/></button>
-          <button className="icon" title="下一页" disabled={start+PAGE>=count} onClick={()=>page(start+PAGE)}><IconChevronRight/></button>
+          <button className="icon" title={t('上一页')} disabled={!start} onClick={()=>page(Math.max(0,start-PAGE))}><IconChevronLeft/></button>
+          <button className="icon" title={t('下一页')} disabled={start+PAGE>=count} onClick={()=>page(start+PAGE)}><IconChevronRight/></button>
         </footer>
       </main>
     </>}
-    {tool==='paste'&&<Panel title="粘贴日志" close={()=>setTool('')}>
+    {rename&&<Panel title={t('重命名标签页')} close={()=>setRename(null)}><form onSubmit={event=>{
+      event.preventDefault()
+      session('rename_session',{id:rename.id,title:event.currentTarget.elements.title.value})
+      setRename(null)
+    }}><input required name="title" defaultValue={rename.title} aria-label={t('标签页')}/><button className="btn primary">{t('确定')}</button></form></Panel>}
+    {tool==='palette'&&<CommandPalette commands={commands} close={closeTool}/>}
+    {tool==='settings'&&<Settings settings={settings} save={saveSettings} close={closeTool} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}}/>}
+    {tool==='recent'&&<Panel title={t('最近打开')} close={closeTool}>{recentList}</Panel>}
+    {tool==='providers'&&<Providers close={closeTool} attached={async id=>{await refresh();focusSource(id);closeTool()}}/>}
+    {tool==='ai'&&<AiAssistant close={closeTool} settings={settings} configure={panel('settings')} sample={current?.raw??rows[0]?.raw??''}
+      apply={ruleSource&&!ruleSource.live?async rule=>{await change(ruleSource,'reload',rule);closeTool()}:null}
+      filter={expression=>{search.submit({...initial,expression});closeTool()}}/>}
+    {tool==='paste'&&<Panel title={t('粘贴日志')} close={()=>setTool('')}>
       <form onSubmit={event=>{
         event.preventDefault()
         const data=new FormData(event.currentTarget)
         paste(data.get('content'),data.get('title')||null)
       }}>
-        <input name="title" aria-label="来源名称" placeholder="来源名称（可选）"/>
-        <textarea name="content" rows="10" autoFocus required aria-label="日志内容" placeholder="在这里粘贴日志…"/>
+        <input name="title" aria-label={t('来源名称')} placeholder="来源名称（可选）"/>
+        <textarea name="content" rows="10" autoFocus required aria-label={t('日志内容')} placeholder="在这里粘贴日志…"/>
         <small>仅保存在本机临时文件，移除来源后释放。</small>
-        <button className="btn primary">打开粘贴内容</button>
+        <button className="btn primary">{t('打开粘贴内容')}</button>
       </form>
     </Panel>}
     {tool==='compare'&&<Compare files={files} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={row=>{
@@ -748,18 +923,20 @@ function App(){
       })
     }}/>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
-    {tool==='workspace'&&<Panel title="更多操作" close={()=>setTool('')}>
+    {tool==='workspace'&&<Panel title={t('更多操作')} close={()=>setTool('')}>
+      {recentList}
       <div className="workspace-actions">
-        <button onClick={()=>workspace('open')}>打开工作区</button>
-        <button onClick={()=>workspace('save')}>保存工作区</button>
-        <button onClick={()=>workspace('as')}>工作区另存为</button>
-        <button title="快捷键说明 (?)" onClick={()=>setTool('shortcuts')}><IconKeyboard/>快捷键说明</button>
+        {tabs&&['palette','settings','providers','ai'].map((name,index)=><button key={name} onClick={panel(name)}>{t(['命令面板','全局设置','扩展日志源','AI 排障助手'][index])}</button>)}
+        <button onClick={()=>workspace('open')}>{t('打开工作区')}</button>
+        <button onClick={()=>workspace('save')}>{t('保存工作区')}</button>
+        <button onClick={()=>workspace('as')}>{t('工作区另存为')}</button>
+        <button title="快捷键说明 (?)" onClick={()=>setTool('shortcuts')}><IconKeyboard/>{t('快捷键说明')}</button>
         {subscribe}
       </div>
       <small>工作区保存静态来源路径、解析规则、阅读位置、布局、查询及书签。查询和备注可能包含敏感信息。临时来源、实时数据和录制文件不写入工作区。</small>
     </Panel>}
 
-    {tool==='queries'&&<Panel title="已存查询与历史" close={()=>setTool('')}>
+    {tool==='queries'&&<Panel title={t('已存查询与历史')} close={()=>setTool('')}>
       <Toast toast={toast} close={dismiss} undo={undoBookmark}/>
       <form onSubmit={event=>{
         event.preventDefault()
@@ -786,14 +963,14 @@ function App(){
       })}</Panel>}
     {tool==='jump'&&<Jump count={count} files={subset} locate={locate} close={()=>setTool('')}/>}
     {tail&&<Panel title="文件末尾预览" close={()=>setTail(null)}>{tail.length?tail.map(row=><pre key={row.offset}>{row.raw}</pre>):'末尾窗口中没有完整记录'}</Panel>}
-    {tool==='navigation'&&<Panel title="定位与列设置" close={()=>setTool('')}>
-      <div className="lineup"><button className="btn" onClick={()=>setTool('highlights')}>高亮规则</button><button className="btn" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>自动换行</button></div>
-      <div className="lineup"><button className="btn" onClick={()=>setTool('jump')}>跳转定位</button>
-        <button className="btn" onClick={()=>setTool('columns')}>表格列</button></div>
+    {tool==='navigation'&&<Panel title={t('定位与列设置')} close={()=>setTool('')}>
+      <div className="lineup"><button className="btn" onClick={()=>setTool('highlights')}>{t('高亮规则')}</button><button className="btn" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>{t('自动换行')}</button></div>
+      <div className="lineup"><button className="btn" onClick={()=>setTool('jump')}>{t('跳转定位')}</button>
+        <button className="btn" onClick={()=>setTool('columns')}>{t('表格列')}</button></div>
       <div className="lineup">{[['previous','上一个错误'],['next','下一个错误']].map(([kind,label])=>
         <button className="btn" key={kind} onClick={()=>{setTool('');findError(kind)}}>{label}</button>)}</div>
     </Panel>}
-    {tool==='shortcuts'&&<Panel title="快捷键说明" close={()=>setTool('')}>
+    {tool==='shortcuts'&&<Panel title={t('快捷键说明')} close={()=>setTool('')}>
       <div className="shortcuts"><p><kbd>Ctrl/⌘ K</kbd> 聚焦搜索</p><p><kbd>Ctrl/⌘ F</kbd> 结果内查找</p><p><kbd>Ctrl/⌘ O</kbd> 打开日志</p><p><kbd>Ctrl/⌘ G</kbd> 跳转定位</p><p><kbd>↑ ↓</kbd> 浏览记录 · <kbd>Enter</kbd> 打开详情</p><p><kbd>PageUp / PageDown</kbd> 翻页</p><p><kbd>B</kbd> 添加或移除书签 · <kbd>F8 / Shift+F8</kbd> 定位错误</p></div>
     </Panel>}
     {tool==='columns'&&<ColumnPanel layout={layout} setLayout={setLayout} close={()=>setTool('')}/>}
@@ -813,15 +990,15 @@ function App(){
       baseline={()=>{setBaselineRow(context.row);addColumn('delta')}}
       clear={baselineRow&&(()=>setBaselineRow(null))}
       bookmark={()=>toggleMark(context.row)}/>}
-    {tool==='live'&&<Panel title="实时跟随" close={()=>setTool('')}>{subset.filter(canFollow).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title="仅跟新增" aria-label="仅跟新增" onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title="从头跟随" aria-label="从头跟随" onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
+    {tool==='live'&&<Panel title={t('实时跟随')} close={()=>setTool('')}>{subset.filter(canFollow).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
     {tool!=='queries'&&<Toast toast={toast} close={dismiss} undo={undoBookmark}/>}
-    {(choosing||imports>0)&&<div className="scanning" role="status">正在扫描日志来源…</div>}
+    {(choosing||imports>0)&&<div className="scanning" role="status">{t('正在扫描日志来源…')}</div>}
     <ConfirmPanel request={confirm} close={()=>setConfirm(null)}/>
-    {dragging&&<div className="drop-overlay" role="status">释放以导入日志文件或文件夹</div>}
+    {dragging&&<div className="drop-overlay" role="status">{t('释放以导入日志文件或文件夹')}</div>}
     {channels&&<Channels run={(...args)=>{setTool('');setDrawer(false);stream(...args)}} close={()=>setChannels(false)}/>}
     {range&&<Export range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
   </div></HighlightContext.Provider>
 }
-createRoot(document.querySelector('#root')).render(<AppBoundary><App/></AppBoundary>)
+createRoot(document.querySelector('#root')).render(<AppBoundary><Desktop/></AppBoundary>)

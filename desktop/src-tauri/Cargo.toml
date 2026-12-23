@@ -1,16 +1,19 @@
 [package]
 name = "happylog"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 
 [features]
 default = ["desktop"]
 verify = ["desktop", "custom-protocol"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:tauri-plugin-single-instance"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
+tauri-plugin-single-instance = { version = "2", optional = true }
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+url = "2"
 happylog-probe = { path = "../../phase1" }
 serde = {version="1", features= ["derive"] }
 serde_json = {version="1",features= ["arbitrary_precision", "raw_value"] }

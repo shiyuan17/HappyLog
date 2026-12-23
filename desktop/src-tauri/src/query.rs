@@ -298,6 +298,7 @@ struct Job {
 }
 pub(crate) struct Output {
     pub(crate) db: Connection,
+    _scratch: Option<Arc<tempfile::NamedTempFile>>,
     cache: Option<Arc<tempfile::NamedTempFile>>,
     pub(crate) sources: Vec<Arc<Source>>,
     pub(crate) summary: Value,
@@ -652,14 +653,14 @@ impl Job {
             && query.range.is_none()
             && sources.iter().all(|source| source.snapshot.is_none());
         let mut cache = self.cache.clone();
-        let db = if build {
-            let file = Arc::new(tempfile::NamedTempFile::new()?);
-            let database = Connection::open(file.path())?;
-            cache = Some(file);
-            database
-        } else {
-            Connection::open("")?
-        };
+        let (scratch, quota) = crate::settings::cache_file()?;
+        let scratch = Arc::new(scratch);
+        let db = Connection::open(scratch.path())?;
+        if build {
+            cache = Some(scratch.clone())
+        }
+        let page_size: u64 = db.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        db.pragma_update(None, "max_page_count", quota / page_size)?;
         if reuse {
             for source in &sources {
                 source.check()?
@@ -1070,6 +1071,7 @@ impl Job {
             let groups = crate::clusters::finish(&db)?;
             let summary = json!({"count":count,"groups":groups,"errors":errors});
             return Ok(Output {
+                _scratch: Some(scratch),
                 db,
                 sources,
                 summary,
@@ -1085,6 +1087,7 @@ impl Job {
             summary["events"] = json!(count);
             summary["errors"] = json!(errors);
             return Ok(Output {
+                _scratch: Some(scratch),
                 db,
                 sources,
                 summary,
@@ -1147,6 +1150,7 @@ impl Job {
             None
         };
         Ok(Output {
+            _scratch: Some(scratch),
             live,
             db,
             sources,
@@ -1375,6 +1379,7 @@ impl Output {
             count += 1
         }
         Ok(Some(Self {
+            _scratch: None,
             db,
             sources: self.sources.clone(),
             summary: json!({"count":count,"errors":[],"indexed":true}),

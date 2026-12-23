@@ -1,3 +1,4 @@
+import {useT} from './i18n'
 import React,{useEffect,useState} from 'react'
 import {IconX} from '@tabler/icons-react'
 
@@ -5,7 +6,8 @@ import {useDialog} from './Tools'
 const invoke=window.__TAURI__.core.invoke
 const size=bytes=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
 
-function Privacy({refresh}){
+export function Privacy({refresh}){
+  const t=useT()
   const [config,setConfig]=useState(null)
   const [message,notify]=useState('')
   useEffect(()=>{
@@ -20,14 +22,14 @@ function Privacy({refresh}){
     }catch(reason){notify(String(reason))}
   }
   return <details className="privacy">
-    <summary>脱敏设置</summary>
+    <summary>{t('脱敏设置')}</summary>
     {config&&<>
-      <p>内置凭据始终遮盖。以下规则对本次会话的所有来源生效。</p>
+      <p>{t('内置凭据始终遮盖。以下规则对本次会话的所有来源生效。')}</p>
       <div className="pair">{Object.entries({phone:'手机号',email:'邮箱',id_card:'身份证号',bank_card:'银行卡号',private_ip:'内网 IP'}).map(([key,title])=>
-        <label className="check" key={key}><input type="checkbox" checked={config[key]} onChange={event=>setConfig({...config,[key]:event.target.checked})}/>{title}</label>)}</div>
-      <label>自定义字段（逗号分隔）<input value={config.custom_keys.join(',')} onChange={event=>setConfig({...config,custom_keys:event.target.value.split(/[,，]/)})}/></label>
-      <label>自定义正则（每行一条）<textarea value={config.custom_patterns.join('\n')} onChange={event=>setConfig({...config,custom_patterns:event.target.value.split('\n')})}/></label>
-      <button className="btn" onClick={save}>应用脱敏设置</button>
+        <label className="check" key={key}><input type="checkbox" checked={config[key]} onChange={event=>setConfig({...config,[key]:event.target.checked})}/>{t(title)}</label>)}</div>
+      <label>{t('自定义字段（逗号分隔）')}<input value={config.custom_keys.join(',')} onChange={event=>setConfig({...config,custom_keys:event.target.value.split(/[,，]/)})}/></label>
+      <label>{t('自定义正则（每行一条）')}<textarea value={config.custom_patterns.join('\n')} onChange={event=>setConfig({...config,custom_patterns:event.target.value.split('\n')})}/></label>
+      <button className="btn" onClick={save}>{t('应用脱敏设置')}</button>
     </>}
     {message&&<p role="status">{message}</p>}
   </details>

@@ -1,0 +1,32 @@
+.phase-tools,.session-strip,.session-tab,.phase-actions,.recent h3,.recent>div{display:flex;align-items:center}
+.phase-tools{min-width:max-content}
+.session-strip{flex:none;gap:4px;min-width:0;padding:3px var(--pad);background:var(--side);overflow-x:auto;scrollbar-width:thin}
+.session-tab{flex:none;border-radius:6px;background:var(--bg)}
+.session-tab:has([aria-pressed=true]),.phase-actions button[aria-pressed=true],.phase-list button[aria-pressed=true]{background:var(--active);color:var(--mint)}
+.session-tab button:first-child{height:30px;padding-left:10px}
+.session-tab span,.recent span{overflow:hidden;text-overflow:ellipsis;max-width:160px}
+.session-strip>.icon{position:sticky;right:0;background:var(--side)}
+.recent{max-height:24vh;overflow:auto;max-width:400px;margin:20px auto 0}
+.recent h3{margin:0 0 6px;font-size:13px}
+.recent>div{border-top:1px solid var(--edge)}
+.recent>div button:first-child{flex:1;min-width:0;justify-content:flex-start;height:32px}
+.recent span{max-width:none}
+.welcome section{max-width:100%;overflow:auto}
+dialog.tools.phase-panel{width:min(590px,96vw);overflow-wrap:anywhere}
+.phase-panel form,.phase-panel .preferences,.phase-list,.phase-panel .preferences label{display:grid;gap:10px;min-width:0}
+.phase-panel .preferences{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px}
+.phase-panel .preferences label{font-size:13px;gap:4px}
+.phase-panel input:not([type=checkbox]),.phase-panel select{width:100%;min-width:0;padding:6px 9px;background:var(--bg);border:1px solid var(--border);border-radius:6px;height:36px}
+.phase-panel input:focus{outline:1px solid var(--mint)}
+.phase-panel .privacy,.phase-panel p,.phase-panel pre,.phase-panel textarea{margin:12px 0}
+.phase-panel pre{padding:10px;background:var(--bg);max-height:35vh;overflow:auto}
+.phase-panel [role=alert]{color:var(--red)}
+.phase-actions{flex-wrap:wrap;gap:6px;margin:14px 0}
+.phase-list{max-height:52vh;overflow:auto;margin:10px 0;gap:2px}
+.phase-list button{padding:7px 9px;justify-content:flex-start;white-space:normal;text-align:left;border-radius:6px}
+.phase-list button:hover,.recent button:hover{background:var(--wash)}
+.app .event{font-family:var(--log-font);font-size:var(--log-size)}
+@media(max-width:1320px){main .phase-tools .optional-tool{display:none}}
+.reading main .phase-tools .optional-tool{display:none}
+@media(max-width:690px){.phase-tools .optional-tool{display:none}.mac .welcome .phase-tools{margin-left:72px}.phase-tools button.icon{width:24px}.app main>header:has(.phase-tools button:nth-child(2)){gap:4px}.phase-panel .preferences{grid-template-columns:1fr}}
+@media(max-width:560px){.app main>header:has(.phase-tools button:nth-child(2)) .btn{padding:0 5px;gap:2px}.app main>header .phase-tools button.icon{width:21px}.app main>header:has(.phase-tools button:nth-child(2)) .compare-open{display:none}.app.mac .welcome header .brand{font-size:14px}.app.mac .welcome header .brand img{display:none}}

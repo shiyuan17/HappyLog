@@ -1,6 +1,6 @@
 {
   "productName": "HappyLog",
-  "version": "0.5.0",
+  "version": "1.0.0",
   "identifier": "app.happylog.desktop",
   "build": {"beforeBuildCommand":"npm run build","beforeDevCommand":"npm run dev","devUrl":"http://localhost:1420","frontendDist":"../dist"},
   "app": {
@@ -8,5 +8,14 @@
     "windows": [{"title":"HappyLog","width":1240,"height":800,"minWidth":440,"minHeight":480,"center":true,"titleBarStyle":"Overlay","hiddenTitle":true,"trafficLightPosition":{"x":14,"y":18}}],
     "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:"}
   },
-  "bundle":{"resources":{"../examples/":"examples/"},"active":true,"icon":["icons/icon.png","icons/icon.ico"]}
+  "bundle":{
+    "category":"DeveloperTool",
+    "shortDescription":"Offline desktop log explorer",
+    "longDescription":"Search, compare and analyze structured logs, live streams and Windows events in local workspaces.",
+    "fileAssociations":[
+      {"ext":["happylog"],"name":"HappyLog Workspace","role":"Editor"},
+      {"ext":["log"],"name":"Log File","role":"Viewer"},
+      {"ext":["evtx"],"name":"Windows Event Log","role":"Viewer"}
+    ],
+    "resources":{"../examples/":"examples/"},"active":true,"icon":["icons/icon.png","icons/icon.ico"]}
 }

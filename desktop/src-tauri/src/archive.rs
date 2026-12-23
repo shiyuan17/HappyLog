@@ -23,7 +23,10 @@ pub fn paste(title: Option<String>, content: String) -> io::Result<Managed> {
     let logical = title
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "粘贴日志".into());
-    let mut file = NamedTempFile::new()?;
+    let (mut file, quota) = crate::settings::cache_file()?;
+    if content.len() as u64 > quota {
+        return Err(io::Error::other("粘贴内容超过缓存配额"));
+    }
     file.write_all(content.as_bytes())?;
     Ok(Managed {
         file: Arc::new(file),
@@ -63,7 +66,7 @@ impl Bundle<'_> {
         self.copy(name, display, reader)
     }
     fn copy(&mut self, logical: String, name: String, reader: impl Read) -> io::Result<()> {
-        let mut file = NamedTempFile::new()?;
+        let (mut file, _) = crate::settings::cache_file()?;
         let bytes = io::copy(&mut reader.take(ENTRY.min(self.remaining) + 1), &mut file)?;
         if bytes > ENTRY || bytes > self.remaining {
             return Err(limit());
@@ -114,7 +117,8 @@ pub fn expand(path: &Path, warnings: &mut Vec<String>) -> io::Result<Vec<Managed
     let mut bundle = Bundle {
         origin: path,
         name: name.clone(),
-        remaining: TOTAL,
+        remaining: TOTAL
+            .min(u64::from(crate::settings::load().unwrap_or_default().cache_quota_mib) << 20),
         files: vec![],
         warnings,
     };

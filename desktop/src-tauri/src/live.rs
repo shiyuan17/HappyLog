@@ -54,6 +54,8 @@ impl Default for Limits {
 }
 #[derive(Default)]
 struct Buffer {
+    child: Option<ChildGuard>,
+    readers: usize,
     encoding: Option<&'static Encoding>,
     half: Option<u8>,
     limits: Limits,
@@ -79,6 +81,18 @@ struct Buffer {
     recorder: Option<Writer>,
     recorded: u64,
     record_error: String,
+}
+struct ChildGuard(std::process::Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl Streams {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 impl Buffer {
     fn stop_recording(&mut self) {
@@ -221,6 +235,7 @@ impl Drop for Streams {
         for buffer in self.0.values() {
             let mut state = buffer.lock().unwrap();
             state.closed = true;
+            state.child.take();
             if let Some(tx) = &state.wake {
                 let _ = tx.send(());
             }
@@ -253,13 +268,19 @@ fn receive(mut reader: impl Read, buffer: Arc<Mutex<Buffer>>, parser: Parser) {
             return;
         }
         match result {
-            Ok(0) => state.ingest(&[], &parser, true),
+            Ok(0) => (),
             Ok(count) => {
                 state.ingest(&bytes[..count], &parser, false);
                 continue;
             }
             Err(error) => state.warning = format!("输入已中断，缺口数量未知 · {error}"),
         }
+        if state.readers > 1 {
+            state.readers -= 1;
+            return;
+        }
+        state.ingest(&[], &parser, true);
+        state.child.take();
         state.ended = true;
         state.stop_recording();
         return;
@@ -511,6 +532,30 @@ impl Library {
         self.streams.0.insert(id, buffer.clone());
         Ok((id, buffer))
     }
+    pub fn pipe_child(
+        &mut self,
+        name: String,
+        rule: Rule,
+        child: std::process::Child,
+    ) -> Result<u32> {
+        let mut guard = ChildGuard(child);
+        let stdout = guard.0.stdout.take().ok_or("未连接标准输出")?;
+        let stderr = guard.0.stderr.take();
+        let parser = Parser::new(rule.clone())?;
+        let errors = Parser::new(rule.clone())?;
+        let (id, buffer) = self.attach(name.into(), rule, None)?;
+        {
+            let mut state = buffer.lock().unwrap();
+            state.readers = 1 + usize::from(stderr.is_some());
+            state.child = Some(guard);
+        }
+        if let Some(reader) = stderr {
+            let stream = buffer.clone();
+            thread::spawn(move || receive(reader, stream, errors));
+        }
+        thread::spawn(move || receive(stdout, buffer, parser));
+        Ok(id)
+    }
     pub fn pipe(&mut self, reader: impl Read + Send + 'static) -> Result<u32> {
         let (id, buffer) = self.attach("标准输入".into(), Rule::default(), None)?;
         let parser = Parser::new(Rule::default())?;
@@ -555,7 +600,14 @@ impl Library {
         match action {
             "pause" => state.paused = true,
             "resume" => state.paused = false,
-            "stop" => state.stopped = true,
+            "stop" => {
+                state.stopped = true;
+                if state.child.take().is_some() {
+                    state.closed = true;
+                    state.ended = true;
+                    state.stop_recording()
+                }
+            }
             "read" => state.stopped = false,
             "clear" => {
                 state.rows.clear();
@@ -588,6 +640,7 @@ impl Library {
             "finish" => state.stop_recording(),
             "detach" => {
                 state.closed = true;
+                state.child.take();
                 if let Some(tx) = &state.wake {
                     let _ = tx.send(());
                 }

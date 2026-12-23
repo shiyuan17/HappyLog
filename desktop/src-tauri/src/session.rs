@@ -1,0 +1,153 @@
+use crate::{
+    Library, Result,
+    settings::{self, AppSettings},
+};
+use serde_json::{Value, json};
+use std::{
+    ops::{Deref, DerefMut},
+    path::Path,
+    sync::atomic::Ordering::Relaxed,
+};
+
+pub struct Session {
+    pub id: u64,
+    pub title: String,
+    pub library: Library,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        for source in &self.library.sources {
+            source.ctl.cancel.store(true, Relaxed)
+        }
+        for query in &mut self.library.queries {
+            query.clear()
+        }
+    }
+}
+pub struct SessionManager {
+    sessions: Vec<Session>,
+    active_id: u64,
+    serial: u64,
+    limits: (usize, usize),
+}
+impl Default for SessionManager {
+    fn default() -> Self {
+        let config = settings::load().unwrap_or_default();
+        let mut manager = Self {
+            sessions: vec![],
+            active_id: 0,
+            serial: 0,
+            limits: (config.live_max_rows, config.live_max_bytes),
+        };
+        manager.create_session(None).unwrap();
+        manager
+    }
+}
+impl SessionManager {
+    pub fn shutdown(&mut self) {
+        self.sessions.clear()
+    }
+    fn index(&self, id: u64) -> Result<usize> {
+        self.sessions
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| "标签页已关闭".into())
+    }
+    pub fn active(&self) -> &Library {
+        &self.sessions[self.index(self.active_id).unwrap()].library
+    }
+    pub fn active_mut(&mut self) -> &mut Library {
+        let index = self.index(self.active_id).unwrap();
+        &mut self.sessions[index].library
+    }
+    pub fn list_sessions(&self) -> Value {
+        json!({"active":self.active_id,"sessions":self.sessions.iter().map(|s|json!({"id":s.id,"title":s.title,"count":s.library.sources.len(),"liveCount":s.library.streams.len()})).collect::<Vec<_>>()})
+    }
+    pub fn create_session(&mut self, title: Option<String>) -> Result<Value> {
+        let mut library = Library {
+            track_recent: true,
+            ..Default::default()
+        };
+        library.set_live_limits(self.limits.0, self.limits.1)?;
+        self.serial += 1;
+        self.active_id = self.serial;
+        let title = title
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("标签页 {}", self.serial));
+        self.sessions.push(Session {
+            id: self.serial,
+            title,
+            library,
+        });
+        Ok(self.list_sessions())
+    }
+    pub fn switch_session(&mut self, id: u64) -> Result<Value> {
+        self.index(id)?;
+        self.active_id = id;
+        Ok(self.list_sessions())
+    }
+    pub fn rename_session(&mut self, id: u64, title: String) -> Result<Value> {
+        if title.trim().is_empty() {
+            return Err("请输入标签名".into());
+        }
+        let index = self.index(id)?;
+        self.sessions[index].title = title.trim().into();
+        Ok(self.list_sessions())
+    }
+    pub fn close_session(&mut self, id: u64) -> Result<Value> {
+        let index = self.index(id)?;
+        self.sessions.remove(index);
+        if self.sessions.is_empty() {
+            return self.create_session(None);
+        }
+        if self.active_id == id {
+            self.active_id = self.sessions[index.min(self.sessions.len() - 1)].id
+        }
+        Ok(self.list_sessions())
+    }
+    pub fn apply_settings(&mut self, config: &AppSettings) -> Result<()> {
+        self.limits = (config.live_max_rows, config.live_max_bytes);
+        for session in &mut self.sessions {
+            session
+                .library
+                .set_live_limits(self.limits.0, self.limits.1)?;
+        }
+        Ok(())
+    }
+    pub fn open_recent(&mut self, path: &Path, kind: &str) -> Result<Value> {
+        if !path.is_file() {
+            return Err("文件不存在或已移动，可从最近打开中移除".into());
+        }
+        match kind {
+            "workspace" => {
+                let mut value = self.open_workspace(path)?;
+                value["name"] = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref()
+                    .into();
+                Ok(value)
+            }
+            "file" => {
+                let ids = self.add(vec![path.to_owned()]);
+                if ids.is_empty() {
+                    return Err("无法打开日志文件".into());
+                }
+                Ok(json!(ids))
+            }
+            _ => Err("无效的来源类型".into()),
+        }
+    }
+}
+impl Deref for SessionManager {
+    type Target = Library;
+    fn deref(&self) -> &Library {
+        self.active()
+    }
+}
+impl DerefMut for SessionManager {
+    fn deref_mut(&mut self) -> &mut Library {
+        self.active_mut()
+    }
+}

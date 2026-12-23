@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use happylog::{ExportPlan, ExportRequest, ExportStatus, Library, Query, Rule, masked};
+use happylog::{
+    ExportPlan, ExportRequest, ExportStatus, Query, Rule, SessionManager, ai, masked, providers,
+    settings,
+};
 use serde_json::Value;
 use std::{
     path::PathBuf,
@@ -8,7 +11,143 @@ use std::{
 };
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
-type Store = Mutex<Library>;
+type Store = Mutex<SessionManager>;
+
+#[tauri::command]
+fn list_sessions(state: State<Store>) -> Value {
+    state.lock().unwrap().list_sessions()
+}
+#[tauri::command]
+fn create_session(state: State<Store>, title: Option<String>) -> Result<Value, String> {
+    state.lock().unwrap().create_session(title)
+}
+#[tauri::command]
+fn switch_session(state: State<Store>, id: u64) -> Result<Value, String> {
+    state.lock().unwrap().switch_session(id)
+}
+#[tauri::command]
+fn close_session(state: State<Store>, id: u64) -> Result<Value, String> {
+    state.lock().unwrap().close_session(id)
+}
+#[tauri::command]
+fn rename_session(state: State<Store>, id: u64, title: String) -> Result<Value, String> {
+    state.lock().unwrap().rename_session(id, title)
+}
+#[tauri::command]
+fn get_settings() -> Result<Value, String> {
+    settings::get_settings()
+}
+#[tauri::command]
+fn save_settings(state: State<Store>, patch: Value) -> Result<Value, String> {
+    let mut manager = state.lock().unwrap();
+    let result = settings::save_settings(patch)?;
+    manager.apply_settings(&settings::load()?)?;
+    Ok(result)
+}
+#[tauri::command]
+fn reset_settings(state: State<Store>) -> Result<Value, String> {
+    let mut manager = state.lock().unwrap();
+    let result = settings::reset_settings()?;
+    manager.apply_settings(&settings::AppSettings::default())?;
+    Ok(result)
+}
+#[tauri::command]
+fn recent_items() -> Result<Vec<settings::RecentItem>, String> {
+    settings::recent_items()
+}
+#[tauri::command]
+fn clear_recent() -> Result<(), String> {
+    settings::clear_recent()
+}
+#[tauri::command]
+fn remove_recent(path: PathBuf) -> Result<(), String> {
+    settings::remove_recent(&path)
+}
+#[tauri::command]
+async fn open_recent(
+    state: State<'_, Store>,
+    path: PathBuf,
+    kind: String,
+) -> Result<Value, String> {
+    state.lock().unwrap().open_recent(&path, &kind)
+}
+#[tauri::command]
+fn list_providers() -> Value {
+    providers::list_providers()
+}
+#[tauri::command]
+async fn discover_provider(provider: String, options: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || providers::discover_provider(&provider, options))
+        .await
+        .map_err(|_| "发现任务失败")?
+}
+#[tauri::command]
+async fn attach_provider(
+    state: State<'_, Store>,
+    provider: String,
+    target: Value,
+) -> Result<u32, String> {
+    providers::attach_provider(&mut state.lock().unwrap(), &provider, target)
+}
+#[tauri::command]
+async fn ai_prepare(request: ai::AiPrepareRequest) -> Result<Value, String> {
+    ai::ai_prepare(request)
+}
+#[tauri::command]
+async fn ai_execute(request: ai::AiExecuteRequest) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || ai::ai_execute(request))
+        .await
+        .map_err(|_| "模型调用失败")?
+}
+
+#[derive(Default)]
+struct OpenFiles(Mutex<Vec<Vec<PathBuf>>>);
+fn enqueue(app: &AppHandle, paths: Vec<PathBuf>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    if !paths.is_empty() {
+        app.state::<OpenFiles>().0.lock().unwrap().push(paths);
+        let _ = app.emit("happylog://open-files", ());
+    }
+}
+#[tauri::command]
+async fn receive_files(
+    state: State<'_, Store>,
+    queue: State<'_, OpenFiles>,
+) -> Result<Value, String> {
+    let pending = std::mem::take(&mut *queue.0.lock().unwrap());
+    if pending.is_empty() {
+        return Ok(Value::Null);
+    }
+    let mut manager = state.lock().unwrap();
+    let mut views = serde_json::Map::new();
+    let mut errors = Vec::new();
+    for paths in pending {
+        let (workspaces, logs): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("happylog"))
+        });
+        for path in workspaces {
+            let id = manager.create_session(None)?["active"].as_u64().unwrap();
+            match manager.open_recent(&path, "workspace") {
+                Ok(view) => {
+                    views.insert(id.to_string(), view);
+                }
+                Err(error) => {
+                    manager.close_session(id)?;
+                    errors.push(error)
+                }
+            }
+        }
+        if !logs.is_empty() {
+            manager.create_session(None)?;
+            manager.add(logs);
+        }
+    }
+    Ok(serde_json::json!({"tabs":manager.list_sessions(),"views":views,"errors":errors}))
+}
 
 #[tauri::command]
 fn validate_expression(expression: String) -> Value {
@@ -498,23 +637,41 @@ fn report(app: AppHandle, result: String, code: i32) {
 }
 
 fn main() {
-    let mut lib = Library::default();
-    if std::env::args_os()
-        .skip(1)
-        .any(|arg| arg == "--stdin" || arg == "-")
-    {
-        lib.pipe(std::io::stdin()).expect("启动标准输入失败");
-    }
-    lib.add(
-        std::env::args_os()
-            .skip(1)
-            .filter(|arg| arg != "--stdin" && arg != "-")
-            .filter(|s| !s.to_string_lossy().starts_with("-psn_"))
-            .map(PathBuf::from)
-            .collect(),
-    );
     let builder = tauri::Builder::default()
-        .manage(Mutex::new(lib))
+        .manage(Mutex::new(SessionManager::default()))
+        .manage(OpenFiles::default())
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            let root = PathBuf::from(cwd);
+            enqueue(
+                app,
+                args.into_iter()
+                    .skip(1)
+                    .filter(|arg| !arg.starts_with('-'))
+                    .map(|arg| root.join(arg))
+                    .collect(),
+            );
+        }))
+        .setup(|app| {
+            let mut paths = vec![];
+            let state = app.state::<Store>();
+            let mut manager = state.lock().unwrap();
+            for arg in std::env::args_os().skip(1) {
+                if arg == "-" || arg == "--stdin" {
+                    manager.pipe(std::io::stdin())?;
+                } else if !arg.to_string_lossy().starts_with("-psn_") {
+                    paths.push(PathBuf::from(arg))
+                }
+            }
+            if paths.iter().any(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("happylog"))
+            }) {
+                app.state::<OpenFiles>().0.lock().unwrap().push(paths);
+            } else {
+                manager.add(paths);
+            }
+            Ok(())
+        })
         .manage(Transfer::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drag) = event {
@@ -539,6 +696,24 @@ fn main() {
     #[cfg(feature = "verify")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
+            list_sessions,
+            create_session,
+            switch_session,
+            close_session,
+            rename_session,
+            receive_files,
+            get_settings,
+            save_settings,
+            reset_settings,
+            recent_items,
+            clear_recent,
+            remove_recent,
+            open_recent,
+            list_providers,
+            discover_provider,
+            attach_provider,
+            ai_prepare,
+            ai_execute,
             validate_expression,
             facet_values,
             query_metrics,
@@ -589,6 +764,24 @@ fn main() {
         });
     #[cfg(not(feature = "verify"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        list_sessions,
+        create_session,
+        switch_session,
+        close_session,
+        rename_session,
+        receive_files,
+        get_settings,
+        save_settings,
+        reset_settings,
+        recent_items,
+        clear_recent,
+        remove_recent,
+        open_recent,
+        list_providers,
+        discover_provider,
+        attach_provider,
+        ai_prepare,
+        ai_execute,
         validate_expression,
         facet_values,
         query_metrics,
@@ -632,6 +825,20 @@ fn main() {
         read_raw_slice
     ]);
     builder
-        .run(tauri::generate_context!())
-        .expect("启动 HappyLog 失败");
+        .build(tauri::generate_context!())
+        .expect("启动 HappyLog 失败")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                enqueue(
+                    app,
+                    urls.iter()
+                        .filter_map(|url| url.to_file_path().ok())
+                        .collect(),
+                );
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Store>().lock().unwrap().shutdown()
+            }
+        });
 }

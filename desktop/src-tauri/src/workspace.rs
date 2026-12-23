@@ -188,7 +188,15 @@ impl Library {
             .map_err(|error| error.to_string())?;
         temp.persist(path).map_err(|error| error.to_string())?;
         self.workspace = Some(path.to_owned());
+        self.record_workspace(path);
         Ok(())
+    }
+    fn record_workspace(&mut self, path: &Path) {
+        if self.track_recent
+            && let Err(error) = crate::settings::remember(&[path.to_owned()], "workspace")
+        {
+            self.warnings.push(error)
+        }
     }
     pub fn open_workspace(&mut self, path: &Path) -> Result<Value> {
         if self.sources.iter().any(|source| source.snapshot.is_some()) {
@@ -200,6 +208,8 @@ impl Library {
         validate_view(data.version, &data.view)?;
         let mut next = Self {
             workspace: Some(path.to_owned()),
+            track_recent: self.track_recent,
+            limits: self.limits,
             ..Self::default()
         };
         for entry in data.files {
@@ -244,6 +254,7 @@ impl Library {
             next.launch(index)
         }
         *self = next;
+        self.record_workspace(path);
         Ok(json!({"view":data.view,"status":self.status()}))
     }
 }

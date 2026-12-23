@@ -1,2 +1,4 @@
 examples/database.log text eol=lf
 src-tauri/Cargo.lock text eol=lf
+src-tauri/**/*.rs text eol=lf
+src-tauri/build.rs text eol=lf

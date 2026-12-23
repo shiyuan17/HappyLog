@@ -1,3 +1,8 @@
+pub mod ai;
+pub mod providers;
+pub mod session;
+pub mod settings;
+pub use session::SessionManager;
 mod analysis;
 mod clusters;
 mod document;
@@ -468,6 +473,7 @@ impl Source {
 }
 
 pub struct Library {
+    track_recent: bool,
     workspace: Option<PathBuf>,
     streams: live::Streams,
     limits: live::Limits,
@@ -499,6 +505,7 @@ impl Default for Library {
             });
         }
         Self {
+            track_recent: std::env::var_os("HAPPYLOG_CONFIG_DIR").is_some(),
             base: None,
             limits: Default::default(),
             queries: Default::default(),
@@ -596,6 +603,7 @@ impl Library {
             self.warnings.push(error);
             vec![]
         });
+        let mut recent = vec![];
         for path in paths.files {
             let canonical = match path.canonicalize() {
                 Ok(value) => value,
@@ -618,6 +626,7 @@ impl Library {
                 .map(|source| source.id)
                 .collect();
             if !existing.is_empty() {
+                recent.push(path);
                 added.extend(existing);
                 continue;
             }
@@ -632,6 +641,7 @@ impl Library {
             } else {
                 vec![None]
             };
+            let before = added.len();
             for item in entries {
                 let logical = item
                     .as_ref()
@@ -646,6 +656,14 @@ impl Library {
                     Err(error) => self.warnings.push(format!("{} · {error}", path.display())),
                 }
             }
+            if added.len() > before {
+                recent.push(path)
+            }
+        }
+        if self.track_recent
+            && let Err(error) = settings::remember(&recent, "file")
+        {
+            self.warnings.push(error)
         }
         added
     }
