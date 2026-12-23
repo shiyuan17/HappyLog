@@ -41,10 +41,13 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await page.locator('.event').press('Enter')
   await page.getByText('复制原文').click()
   expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(raw)
-  await page.getByTitle('切换浅色').click()
+  if(await page.getByTitle('切换浅色').count())await page.getByTitle('切换浅色').click()
   await page.setViewportSize({width:440,height:540})
   await page.getByTitle('管理来源').click()
   await expect(page.getByTitle('重新载入')).toBeInViewport()
+  await page.locator('.drawer-backdrop').click({position:{x:430,y:3}})
+  await expect(page.locator('.drawer-backdrop')).toHaveCount(0)
+  await page.getByTitle('管理来源').click()
   await page.keyboard.press('Escape')
   await expect(page.locator('aside')).toBeHidden()
   for(const view of ['原文','键值','表格']){
@@ -63,6 +66,38 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await expect(page.locator('.details')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.locator('.event')).toBeFocused()
+})
+
+test('空进度和级别连续切换不会破坏界面',async({page})=>{
+  await page.addInitScript(()=>{
+    const files=[{id:1,name:'levels.log',path:'/demo/levels.log',encoding:'UTF-8',size:100,count:2,done:true,cached:true}]
+    const rows=['DEBUG first','INFO second'].map((message,index)=>({id:1,line:index+1,end:index+1,level:message.split(' ')[0],message,raw:message,time:'',fields:{}}))
+    let query
+    let firstPoll=true
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files,warnings:[]}
+      if(command==='view')return rows
+      if(command==='search'){query=args.query;firstPoll=true;return}
+      if(command==='poll_query'){
+        if(firstPoll){firstPoll=false;return {progress:null}}
+        const selected=query.include?.level||[]
+        const visible=selected.length?rows.filter(row=>selected.includes(row.level)):rows
+        return {summary:{count:visible.length,levelTotal:rows.length,levels:{DEBUG:1,INFO:1},facets:{level:[['DEBUG',1],['INFO',1]]},bins:[],errors:[],columns:{service:false,trace:false,duration:false}}}
+      }
+      if(command==='query_page')return {rows:query.include?.level?.length?rows.filter(row=>query.include.level.includes(row.level)):rows}
+      if(command==='cancel_query')return
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const strip=page.locator('.level-strip')
+  await expect(strip).toBeVisible()
+  await strip.getByText('DEBUG',{exact:true}).click()
+  await expect(page.locator('.event')).toHaveCount(1)
+  await strip.getByText(/^全部/).click()
+  await expect(strip.getByText('DEBUG',{exact:true})).toBeEnabled()
+  await strip.getByText('DEBUG',{exact:true}).click()
+  await expect(page.locator('.event')).toHaveCount(1)
+  await expect(page.getByText('界面加载失败')).toHaveCount(0)
 })
 
 test('文件夹导入后切换来源并取消时不能按未生效的条件导出',async({page})=>{
@@ -221,7 +256,11 @@ test('来源卡片信息和空白都能选择，操作按钮独立',async({page}
   })
   await page.goto(server.resolvedUrls.local[0])
   const sources=page.locator('.source')
-  await sources.first().locator('small').click()
+  await expect(sources.first()).not.toContainText('UTF-8')
+  await expect(sources.first()).not.toContainText('1 条')
+  await expect(sources.first().getByLabel('仅跟新增')).toBeVisible()
+  await expect(sources.first().getByLabel('从头跟随')).toBeVisible()
+  await sources.first().locator('.select').click()
   await expect(page.locator('main h1')).toHaveText('1.log')
   await sources.last().getByTitle('重新载入').click()
   await expect(page.locator('main h1')).toHaveText('1.log')
@@ -247,4 +286,134 @@ test('跨页方向键保持焦点，表格用本地时间',async({browser})=>{
   await page.keyboard.press('ArrowUp')
   await expect(page.locator('[data-key="1-64"]')).toBeFocused()
   await page.close()
+})
+
+test('桌面工作区、书签、跳转和全局同请求',async({page})=>{
+  await page.addInitScript(()=>{
+    const entries=Array.from({length:65},(_,index)=>({
+      id:1,line:index+1,end:index+1,level:index===64?'ERROR':'INFO',time:'10:00:00',service:'orders',trace:'request-one',stamp:1780000000000000+index*1000,
+      fields:{trace:'request-one',service:'orders',kind:'http'},message:index===64?'订单查询超时':'GET /api/v1/orders/4821 200 OK',raw:'INFO sample '+index,ms:index===64?5000:18
+    }))
+    let query
+    let workspace
+    const files=[{id:1,name:'gateway.jsonl',encoding:'UTF-8',size:1500,count:65,done:true,rule:{format:'jsonl'}}]
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='workspace'){
+        if(args.action==='open')return {view:workspace,status:{files,warnings:[]}}
+        workspace=args.view
+        return true
+      }
+      if(command==='status')return {files,warnings:[]}
+      if(command==='search')query=args.query
+      if(command==='context')return entries.slice(-args.radius-1)
+      if(command==='locate')return 64
+      if(command==='view')return entries.slice(args.start,args.start+64)
+      if(!query)return
+      const rows=query.pins?entries.slice(-1):entries
+      if(command==='poll_query')return {summary:{count:rows.length,levelTotal:65,levels:{INFO:64,ERROR:1},columns:{service:true,duration:true,trace:true},
+        facets:{level:[['INFO',64],['ERROR',1]],service:[['orders',65]]},bins:Array.from({length:65},(_,index)=>index===64?{ERROR:1}:{INFO:1}),origin:1780000000000000,width:1000,errors:[],missing:0}}
+      if(command==='query_page')return {rows:rows.slice(args.start,args.start+64)}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await expect(page.locator('.event')).toHaveCount(64)
+  const sidebar=page.locator('aside')
+  const resizeHandle=page.locator('.sidebar-resizer')
+  const beforeWidth=await sidebar.evaluate(element=>element.getBoundingClientRect().width)
+  const handleBox=await resizeHandle.boundingBox()
+  await page.mouse.move(handleBox.x+4,handleBox.y+200)
+  await page.mouse.down()
+  await page.mouse.move(handleBox.x+64,handleBox.y+200)
+  await page.mouse.up()
+  expect(await sidebar.evaluate(element=>element.getBoundingClientRect().width)).toBeGreaterThan(beforeWidth)
+  await page.keyboard.press('Control+k')
+  await expect(page.getByLabel('查询内容')).toBeFocused()
+  await page.keyboard.press('F8')
+  await expect(page.locator('.event.selected')).toHaveAttribute('data-key','1-65')
+  await page.keyboard.press('b')
+  await page.getByLabel('书签备注').fill('超时')
+  await page.getByTitle('管理工作区').click()
+  await page.mouse.click(10,10)
+  await expect(page.getByText('保存工作区',{exact:true})).toHaveCount(0)
+  await page.getByTitle('管理工作区').click()
+  await page.getByText('保存工作区',{exact:true}).click()
+  await page.getByText('完成',{exact:true}).click()
+  await page.getByTitle('上一页',{exact:true}).click()
+  await expect(page.locator('.event')).toHaveCount(64)
+  page.once('dialog',dialog=>dialog.accept())
+  await page.getByTitle('管理工作区').click()
+  await page.getByText('打开工作区',{exact:true}).click()
+  await expect(page.locator('.event.selected')).toHaveAttribute('data-key','1-65')
+  await expect(page.getByLabel('书签备注')).toHaveValue('超时')
+  await page.getByTitle('同请求').click()
+  await expect(page.locator('.trace-row')).toHaveCount(64)
+  await page.locator('.trace-row').first().click()
+  await page.getByText('查看原文与上下文',{exact:true}).click()
+  await expect(page.locator('.evidence .near')).toHaveCount(11)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.evidence')).toHaveCount(0)
+  await expect(page.locator('.trace-row')).toHaveCount(64)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.event.selected')).toHaveAttribute('data-key','1-65')
+  await page.getByText('上下文',{exact:true}).click()
+  await page.getByLabel('上下文范围').selectOption('20')
+  await expect(page.locator('.near')).toHaveCount(21)
+  await page.getByTitle('专注阅读').click()
+  await expect(page.locator('.event.selected')).toHaveClass(/stream/)
+  await page.getByTitle('退出专注').click()
+  await page.getByTitle('关闭详情 (Esc)').click()
+  await page.getByTitle('上一页',{exact:true}).click()
+  await expect(page.locator('.event')).toHaveCount(64)
+  for(const [width,height] of [[1440,900],[1240,800],[980,720],[440,540]]){
+    await page.setViewportSize({width,height})
+    if(await page.getByTitle('切换浅色').count())await page.getByTitle('切换浅色').click()
+    for(const theme of ['light','dark']){
+      if(theme==='dark')await page.getByTitle('切换深色').click()
+      await page.mouse.move(0,0)
+      await page.evaluate(()=>Promise.all(document.getAnimations().map(animation=>animation.finished.catch(()=>{}))))
+      await page.screenshot({path:'test-results/workspace-'+width+'-'+theme+'.png'})
+      await expect(page.locator('.event').first()).toBeInViewport()
+      expect(await page.locator('main').evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true)
+    }
+  }
+})
+
+test('聚类样本回查、排除、恢复及窄窗口定位',async({page})=>{
+  await page.addInitScript(()=>{
+    const files=[{id:1,name:'service.log',size:3000000,count:2,done:true,encoding:'UTF-8'}]
+    const rows=['E502','E504'].map((message,index)=>({id:1,line:index+1,end:index+1,level:'ERROR',fields:{},message,time:'',raw:message+' timeout'}))
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files,warnings:[]}
+      if(command==='view'||command==='context')return rows
+      if(command==='poll_query')return {summary:{groups:2,count:2,errors:[]}}
+      if(command==='cluster_page')return args.group?[1,0]:rows.map((row,index)=>({
+        id:row.line,service:'gateway',message:row.message,total:1,traces:1,start:index,first:1780000000000000,last:1780000001000000
+      }))
+      if(command==='query_page')return {rows:rows.slice(args.start)}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await page.getByText('异常聚类',{exact:true}).click()
+  await page.locator('.pattern').last().click()
+  await page.locator('.members summary').click()
+  await expect(page.locator('.members pre')).toHaveText('E504 timeout')
+  await page.screenshot({path:'test-results/cluster.png'})
+  await page.getByText('查看原文与上下文').click()
+  await expect(page.locator('.evidence .selected')).toContainText('E504 timeout')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.members h2')).toHaveText('E504')
+  await page.getByText('排除此组').click()
+  await expect(page.locator('.members h2')).toHaveText('E502')
+  await expect(page.locator('.patterns strong')).toHaveText('1 组 · 1 条')
+  await page.getByText('恢复已排除的 1 组').click()
+  await expect(page.locator('.pattern')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({width:440,height:540})
+  await page.getByTitle('定位与列设置').click()
+  await page.getByText('跳转定位',{exact:true}).click()
+  await page.getByLabel('定位数值').fill('2')
+  await page.getByText('跳转',{exact:true}).click()
+  await expect(page.locator('.event.selected')).toHaveAttribute('data-key','1-2')
+  await expect(page.locator('.details pre')).toBeInViewport()
+  await page.screenshot({path:'test-results/detail-440.png'})
 })

@@ -12,10 +12,32 @@
     }
   }
   const results=[]
+  window.addEventListener('error',event=>results.push(String(event.error||event.message)))
+  window.addEventListener('unhandledrejection',event=>results.push(String(event.reason)))
   try {
     await until(()=>$('.event'))
     const state = async () => (await invoke('status')).files[0]
     if((await state()).live){
+      if($('.event').textContent.includes('HL-SOAK')){
+        const delays=[]
+        let last=0
+        while(true){
+          const line=$('.event:last-child')?.textContent||''
+          const match=/HL-SOAK (\d+) (\d+)/.exec(line)
+          if(match&&Number(match[1])!==last){
+            last=Number(match[1])
+            if(last<=18000000)delays.push(Date.now()-Number(match[2]))
+          }
+          if(line.includes('tail-marker'))break
+          await sleep(60)
+        }
+        const snapshot=await state()
+        delays.sort((left,right)=>left-right)
+        check(last===snapshot.live.received,'last sequence')
+        check(snapshot.live.retained+snapshot.live.evicted===last,'live accounting')
+        await invoke('report',{result:JSON.stringify({last,samples:delays.length,p95:delays[Math.floor(delays.length*.95)]}),code:0})
+        return
+      }
       await until(()=>$('.live-bar')&&$('.event:last-child').innerText.includes('tail-marker'))
       const current=await state()
       check(current.live.received===1001,'pipe count')
@@ -102,6 +124,13 @@
       await until(()=>$('button[title="同请求"]'))
       $('button[title="同请求"]').click()
       await until(()=>all('.trace-row').length===3)
+      $('.trace-row').click()
+      await until(()=>$('.proof button.btn'))
+      $('.proof button.btn').click()
+      await until(()=>$('.evidence .selected'))
+      check($('.evidence .selected').textContent.includes('A002'),'source proof')
+      $('dialog.tools header button').click()
+      await until(()=>!$('.evidence')&&all('.trace-row').length===3)
       $('button[title="关闭分析"]').click()
       await until(()=>!$('.analysis')&&all('.event').length===1&&$('.event.selected .ERROR'))
       results.push('A09 A10 A12 OK')

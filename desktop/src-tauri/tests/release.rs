@@ -164,7 +164,11 @@ fn export_sorted_selection_cancel_and_replace() {
 fn partial_sources_keep_valid_records_and_require_confirmation() {
     let directory = tempfile::tempdir().unwrap();
     let paths = ["long.log", "bad.xml", "good.log"].map(|name| directory.path().join(name));
-    fs::write(&paths[0], format!("first\n{}", "x".repeat(1048577))).unwrap();
+    fs::write(
+        &paths[0],
+        format!("first\n{}\ncontinued\n", "x".repeat(1048577)),
+    )
+    .unwrap();
     fs::write(&paths[1], r#"<!DOCTYPE root [<!ENTITY ext SYSTEM "file:///missing">]><root><entry>&ext;</entry></root>"#).unwrap();
     fs::write(&paths[2], "healthy\n").unwrap();
     let mut library = Library::default();
@@ -184,7 +188,10 @@ fn partial_sources_keep_valid_records_and_require_confirmation() {
     assert!(state["files"][1]["issue"].is_string());
     let rows = library.view(&ids, 0, false).unwrap();
     assert_eq!(rows[0]["raw"], "first");
-    assert_eq!(rows[1]["raw"], "healthy");
+    assert!(rows[1]["raw"].as_str().unwrap().len() < 9000);
+    assert!(rows[1]["issue"].as_str().unwrap().contains("1 MiB"));
+    assert_eq!(rows[2]["raw"], "continued");
+    assert_eq!(rows[3]["raw"], "healthy");
     assert!(
         library
             .export_plan(ExportRequest {
@@ -208,7 +215,7 @@ fn partial_sources_keep_valid_records_and_require_confirmation() {
             &ExportStatus::default()
         )
         .unwrap(),
-        2
+        4
     );
     fs::remove_file(&paths[0]).unwrap();
     assert_eq!(library.view(&ids, 0, false).unwrap()[0]["raw"], "healthy");

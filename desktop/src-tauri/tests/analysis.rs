@@ -23,6 +23,81 @@ fn run(library: &mut Library, token: u64, mut query: Value) -> (Value, Value) {
         thread::sleep(Duration::from_millis(2))
     }
 }
+
+#[test]
+fn grouped_errors_keep_codes_and_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("errors.jsonl");
+    let logs=(0..70).map(|index|json!({"level":"ERROR","service":"test","trace":index.to_string(),"message":format!("timeout {} from 10.1.0.{index} uuid 6fb282ea-189e-4b1e-8392-{index:012}",if index<67{504}else{502})}).to_string()).collect::<Vec<_>>();
+    fs::write(&file, logs.join("\n")).unwrap();
+    let mut library = Library::default();
+    library.add(vec![file]);
+    assert_eq!(
+        run(&mut library, 1, json!({"cluster":false})).0["groups"],
+        70
+    );
+    assert_eq!(
+        library
+            .cluster_page(1, 64, None)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(run(&mut library, 2, json!({"cluster":true})).0["groups"], 2);
+    let groups = library.cluster_page(2, 0, None).unwrap();
+    assert_eq!(groups[0]["total"], 67);
+    assert_eq!(groups[0]["traces"], 67);
+    assert_eq!(groups[1]["start"], 67);
+    assert_eq!(
+        library.query_page(2, 67, None).unwrap()["rows"][0]["line"],
+        68
+    );
+}
+#[test]
+fn structured_error_codes_and_bookmark_export_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("faults.jsonl");
+    let records=[("E1",502),("E1",504),("E2",502),("E1",502)].map(|(code,status)|{
+        json!({"level":"ERROR","message":"failed password=private_value","errorCode":code,"status":status}).to_string()
+    });
+    fs::write(&path, records.join("\n")).unwrap();
+    let mut library = Library::default();
+    library.add(vec![path]);
+    let (report, rows) = run(&mut library, 1, json!({"cluster":true}));
+    assert_eq!(report["groups"], 3);
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    assert_eq!(groups[0]["total"], 2);
+    assert!(!groups.to_string().contains("private_value"));
+    assert!(!rows.to_string().contains("private_value"));
+    let (report, _) = run(&mut library, 2, json!({"pins":[[1,1],[1,4]]}));
+    assert_eq!(report["count"], 2);
+    let plan = library
+        .export_plan(happylog::ExportRequest {
+            ids: vec![1],
+            filtered: true,
+            token: Some(2),
+            selected: None,
+            partial: false,
+        })
+        .unwrap();
+    let target = dir.path().join("bookmarks.jsonl");
+    assert_eq!(
+        plan.save(&target, true, false, &happylog::ExportStatus::default())
+            .unwrap(),
+        2
+    );
+    let output = fs::read_to_string(target).unwrap();
+    assert!(!output.contains("private_value"));
+    assert_eq!(
+        output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["line"].clone())
+            .collect::<Vec<_>>(),
+        vec![1, 4]
+    );
+}
 fn sample() -> Library {
     let mut library = Library::default();
     library.add(vec![
@@ -87,6 +162,40 @@ fn method_groups_and_duration_rule() {
     assert_eq!(http["stats"]["failed"], 1.);
     assert_eq!(http["stats"]["known"], 2.);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn full_request_across_pages() {
+    for count in [65, 1001] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.jsonl");
+        let mut input = String::new();
+        for index in 0..count {
+            let row = json!({"ts":if index==0 {"2026-03-01T10:00:00Z"} else {"2026-03-01T10:00:01Z"},
+                "level":if index==count-1 {"ERROR"} else {"INFO"},"trace":"many","span":index.to_string(),
+                "parent":if index==0 {""} else {"0"},"duration_ms":if index==0 {2000} else {100}});
+            input.push_str(&format!("{row}\n"));
+        }
+        fs::write(&path, input).unwrap();
+        let mut library = Library::default();
+        library.add(vec![path]);
+        run(&mut library, 1, json!({"sort":"time"}));
+        run(&mut library, 2, json!({"analysis":{"kind":"sql"}}));
+        let (summary, _) = run(&mut library, 3, json!({"related":"many"}));
+        let last = library.query_page(3, count - 1, None).unwrap();
+        assert_eq!(last["rows"][0]["parentMs"], 2000.);
+        assert_eq!(
+            summary["until"].as_i64().unwrap() - summary["from"].as_i64().unwrap(),
+            3_000_000
+        );
+        for target in [
+            json!({"kind":"next","position":0}),
+            json!({"kind":"line","id":1,"line":count}),
+            json!({"kind":"previous","position":0}),
+        ] {
+            assert_eq!(library.locate(1, target).unwrap(), count - 1);
+        }
+    }
 }
 #[test]
 fn builtin_and_custom_concurrent() {

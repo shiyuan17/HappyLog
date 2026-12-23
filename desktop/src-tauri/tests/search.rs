@@ -32,20 +32,37 @@ fn level_counts_columns_and_highlights() {
     let last = dir.path().join("last.jsonl");
     let line = "{\"level\":\"INFO\",\"message\":\"文Document document\",\"type\":\"api\"}\n";
     fs::write(&first, line.repeat(64)).unwrap();
-    fs::write(&last, "{\"level\":\"DEBUG\",\"message\":\"Document\",\"trace\":\"abc\"}\n").unwrap();
+    fs::write(
+        &last,
+        "{\"level\":\"DEBUG\",\"message\":\"Document\",\"trace\":\"abc\"}\n",
+    )
+    .unwrap();
     let mut library = Library::default();
     library.add(vec![first, last]);
     let summary = run(&mut library, 1, json!({})).unwrap();
-    assert_eq!(summary["columns"], json!({"service":false,"trace":true,"duration":false}));
-    let summary = run(&mut library, 2, json!({"include":{"level":["INFO"]},"text":"document"})).unwrap();
+    assert_eq!(
+        summary["columns"],
+        json!({"service":false,"trace":true,"duration":false})
+    );
+    let summary = run(
+        &mut library,
+        2,
+        json!({"include":{"level":["INFO"]},"text":"document"}),
+    )
+    .unwrap();
     assert_eq!(summary["count"], 64);
     assert_eq!(summary["columns"]["trace"], false);
     assert_eq!(summary["levels"], json!({"INFO":64,"DEBUG":1}));
-    assert_eq!(summary["facets"]["type"][0], json!(["api",64]));
+    assert_eq!(summary["facets"]["type"][0], json!(["api", 64]));
     let row = &library.query_page(2, 0, None).unwrap()["rows"][0];
-    assert_eq!(row["messageMarks"], json!([[3,11],[12,20]]));
+    assert_eq!(row["messageMarks"], json!([[3, 11], [12, 20]]));
     assert_eq!(row["fieldMarks"]["message"], row["messageMarks"]);
-    let summary = run(&mut library, 3, json!({"include":{"type":["api"]},"exclude":{"level":["INFO"]}})).unwrap();
+    let summary = run(
+        &mut library,
+        3,
+        json!({"include":{"type":["api"]},"exclude":{"level":["INFO"]}}),
+    )
+    .unwrap();
     assert_eq!(summary["count"], 0);
     assert_eq!(summary["levels"], json!({"INFO":64}));
 }
@@ -58,7 +75,10 @@ fn find_inside_filtered_results() {
     assert_eq!(summary["count"], 2);
     assert_eq!(summary["hits"], 1);
     let page = library.query_page(1, 0, Some(0)).unwrap();
-    assert_eq!(page["rows"][page["focus"].as_u64().unwrap() as usize]["end"], 2);
+    assert_eq!(
+        page["rows"][page["focus"].as_u64().unwrap() as usize]["end"],
+        2
+    );
     query["find"] = json!(false);
     assert_eq!(run(&mut library, 2, query).unwrap()["count"], 1);
 }
@@ -181,4 +201,25 @@ fn cross_page_and_replacement() {
     assert_eq!(page["focus"], 22);
     fs::remove_file(path).unwrap();
     assert!(library.query_page(3, 0, None).is_err());
+}
+
+#[test]
+fn repeat_filter_widens_and_discard_stale_indexes() {
+    let mut library = sample();
+    assert_eq!(run(&mut library, 501, json!({})).unwrap()["count"], 6);
+    let narrow = run(&mut library, 502, json!({"include":{"level":["ERROR"]}})).unwrap();
+    assert_eq!(narrow["reused"], true);
+    assert_eq!(narrow["count"], 1);
+    let wider = run(&mut library, 503, json!({"sort":"duration","desc":true})).unwrap();
+    assert_eq!(wider["reused"], true);
+    assert_eq!(wider["count"], 6);
+    assert_eq!(
+        library.query_page(503, 0, None).unwrap()["rows"][0]["ms"],
+        5000.
+    );
+    let trace = run(&mut library, 504, json!({"related":"A002"})).unwrap();
+    assert_eq!(trace["reused"], true);
+    assert_eq!(trace["count"], 3);
+    library.update(1, "reload", None).unwrap();
+    assert_eq!(run(&mut library, 505, json!({})).unwrap()["reused"], false);
 }
