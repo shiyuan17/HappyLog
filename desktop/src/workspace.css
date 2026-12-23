@@ -24,16 +24,15 @@ main{position:relative;min-width:0}
 .event.table .duration{text-align:right}
 .details .analysis.inline{display:block;width:100%;padding:0;font-size:12px}
 .details .analysis .trace-row{grid-template-columns:26% minmax(0,1fr) 120px}
-.details .content dt button,.details .content>button{color:var(--mint);font-size:12px}
-.details .content dl div{display:block;padding:10px 0;border-bottom:1px solid var(--edge)}
+.details .content>button{color:var(--mint);font-size:12px}
+.details .content dl div{display:block;padding:8px 0;border-bottom:1px solid var(--edge)}
 .details .content .field-row dt{display:flex;align-items:center;gap:10px;min-width:0}
 .details .content .field-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--secondary)}
-.details .content .field-actions{display:flex;align-items:center;gap:4px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
-.details .content .field-action{height:26px;padding:0 7px;border-radius:5px;white-space:nowrap}
-.details .content .field-action.icon{width:28px;padding:0}
-.details .content .field-action:hover{background:var(--hover)}
-.details .content .field-row dd{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.details select{margin-right:12px}
+.field-actions{display:flex;flex:none;gap:2px;margin-left:auto}
+.field-actions .field-action{width:26px;height:26px}
+.field-action svg.tabler-icon{width:16px;height:16px}
+.field-actions .field-action:is(:hover,:focus-visible){color:var(--mint);background:var(--hover)}
+.details .content .field-row dd{margin:2px 0 0;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .details header h3{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 dialog.tools:not([open]){display:none}
 dialog.tools{display:block;width:min(440px,96vw);max-height:85vh;height:auto;padding:0 20px 20px;margin:auto;border-radius:12px;overflow:auto}
@@ -60,13 +59,21 @@ dialog.tools{display:block;width:min(440px,96vw);max-height:85vh;height:auto;pad
 .markdown-preview .markdown-code{margin:0 0 8px;padding:8px;background:var(--bg);border:1px solid var(--edge);border-radius:6px}
 .context-toolbar{padding:6px 12px;border-bottom:1px solid var(--edge);flex-wrap:wrap}
 .context-toolbar output{min-width:42px;text-align:center;color:var(--secondary);font-variant-numeric:tabular-nums}
-.context-toolbar .context-zoom{display:flex;align-items:center;gap:3px;margin-left:auto}
 .context-panel .evidence{--preview-scale:1;overflow:auto;min-height:0;flex:1}
 .context-panel .formatted-preview{font-size:calc(13px * var(--preview-scale));line-height:1.65}
 .context-panel .near{grid-template-columns:58px minmax(0,1fr)}
 .context-panel.maximized{width:96vw;height:94vh;max-height:94vh}
-.details .context-evidence{--preview-scale:1}
-.details .context-evidence .formatted-preview{font-size:calc(13px * var(--preview-scale));line-height:1.65}
+.details .content:has(.context-toolbar){padding-top:0}
+.details .context-toolbar{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;padding:6px 0;font-size:13px}
+.details .context-toolbar select{height:32px;padding:0 6px}
+.details .context-toolbar .push{gap:5px;height:30px}
+.context-evidence .near{grid-template-columns:50px minmax(0,1fr);padding:8px;border-bottom:1px solid var(--edge)}
+.context-evidence .near.selected{box-shadow:inset 3px 0 var(--mint)}
+.context-evidence small{overflow:hidden;text-overflow:ellipsis}
+.details dialog.context-dialog[open]{width:90vw;height:90vh}
+.context-dialog header{margin-bottom:0}
+.context-dialog h2{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.context-dialog .context-evidence{overflow:auto;flex:1}
 @media(min-width:1090px){
  .app.reading main{padding-right:clamp(365px,31vw,480px)}
  .reading .details{position:absolute;right:0;top:0;bottom:0;width:clamp(365px,31vw,480px);height:auto;border-top:0;border-left:1px solid var(--edge);--pad:16px}
@@ -119,8 +126,4 @@ dialog.tools.wide-panel[open]{display:flex;align-items:stretch;flex-direction:co
  .timeline{border:1px solid var(--edge);border-radius:10px;padding:11px 15px 8px;margin:10px var(--pad) 0}
  .bars{height:clamp(62px,9vh,100px)}
  .app.reading .timeline{margin-right:var(--pad)}
-}
-@media(max-width:980px){
- .details .content dt{display:flex;flex-wrap:wrap;align-items:center}
- .details .content dt button{padding-block:4px}
 }

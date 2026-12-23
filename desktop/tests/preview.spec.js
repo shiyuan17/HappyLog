@@ -5,6 +5,62 @@ let server
 test.beforeAll(async()=>{server=await preview({preview:{host:'127.0.0.1',port:0}})})
 test.afterAll(async()=>{await server.close()})
 
+test('快捷筛选编辑只保存参数，重新打开后按需查询',async({page})=>{
+  await page.setViewportSize({width:440,height:540})
+  await page.addInitScript(()=>{
+    const file={id:1,name:'api.log',count:1,encoding:'UTF-8',cached:true,done:true}
+    window.queries=[]
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='view')return []
+      if(command==='search')window.queries.push(args.query.expression)
+      if(command==='poll_query')return {summary:{count:0}}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const open=page.getByLabel('快捷筛选',{exact:true})
+  const menu=page.locator('.quick-options')
+  const save=menu.getByText('保存',{exact:true})
+  const threshold=menu.getByLabel('耗时阈值',{exact:true})
+  await open.click()
+  await expect(menu.getByTitle('编辑慢 SQL')).toBeVisible()
+  await menu.getByTitle('编辑慢 SQL').click()
+  await expect(menu).toBeInViewport({ratio:1})
+  await menu.getByLabel('时间单位').selectOption('s')
+  await expect(threshold).toHaveValue('0.5')
+  await threshold.fill('0')
+  await expect(save).toBeDisabled()
+  await threshold.press('Enter')
+  await threshold.fill('1.25')
+  await menu.getByLabel('比较符').selectOption('>')
+  await save.click()
+  await expect(menu).toContainText('> 1.25 s')
+  await menu.getByTitle('编辑慢接口').click()
+  await menu.getByLabel('时间单位').selectOption('ms')
+  await expect(threshold).toHaveValue('1000')
+  await menu.getByText('取消').click()
+  await expect(menu).toContainText('≥ 1 s')
+  await menu.getByTitle('编辑错误与异常').click()
+  for(const level of ['ERROR','FATAL'])await menu.getByText(level,{exact:true}).click()
+  await expect(save).toBeDisabled()
+  await menu.getByText('WARN',{exact:true}).click()
+  await save.click()
+  expect(await page.evaluate(()=>window.queries)).toEqual([])
+  await page.reload()
+  await open.click()
+  await expect(menu).toContainText('> 1.25 s')
+  await menu.getByText('慢 SQL',{exact:true}).click()
+  await expect(page.locator('.tag')).toContainText('kind = sql AND duration > 1.25s')
+  await open.click()
+  await menu.getByTitle('编辑慢 SQL').click()
+  await menu.getByText('恢复默认').click()
+  await save.click()
+  await expect(menu).toContainText('≥ 500 ms')
+  await menu.getByText('错误与异常',{exact:true}).click()
+  await expect(page.locator('.tag')).toContainText('level IN (WARN)')
+  expect(await page.evaluate(()=>window.queries)).toEqual(['kind = sql AND duration > 1.25s','level IN (WARN)'])
+})
+
 test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{
   await page.addInitScript(()=>{
     const row={id:1,line:1,end:1,raw:'{"level":"INFO","service":"api","message":"hello"}',level:'INFO',service:'api',message:'hello',time:'',fields:{service:'api',message:'hello'}}
@@ -23,10 +79,73 @@ test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{
   await expect(page.locator('.details')).toBeVisible()
   await expect(page.locator('.content pre[data-format="json"]')).toContainText('"level": "INFO"')
   await page.getByText('字段',{exact:true}).click()
+  const actions=page.locator('.field-actions').first().getByRole('button')
+  await expect(actions).toHaveCount(4)
+  expect(await actions.evaluateAll(buttons=>buttons.every(button=>button.querySelector('svg')&&!button.textContent&&button.offsetTop===buttons[0].offsetTop))).toBe(true)
   await page.getByTitle('包含 service').click()
   await expect(page.locator('.details')).toBeVisible()
   await expect(page.locator('.query-tags')).toContainText('服务 · api')
   await page.getByTitle('包含 message').click()
   await expect(page.locator('.details')).toBeVisible()
   await expect(page.locator('.query-tags')).toContainText('消息 · hello')
+})
+
+test('上下文单行操作、弹窗定位与返回',async({page,context})=>{
+  await context.grantPermissions(['clipboard-read','clipboard-write'])
+  await page.setViewportSize({width:1240,height:800})
+  await page.addInitScript(()=>{
+    const file={id:1,name:'backend.log',count:101,encoding:'UTF-8',cached:true,done:true}
+    const rows=Array.from({length:101},(_,index)=>({id:1,line:index+1,end:index+1,raw:JSON.stringify({index}),message:String(index),time:'',fields:{}}))
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='view')return [rows[50]]
+      if(command==='context')return rows.slice(50-args.radius,51+args.radius)
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await page.locator('.event').first().click()
+  await page.getByText('上下文',{exact:true}).click()
+  const bar=page.locator('.details .context-toolbar').first()
+  await bar.getByRole('combobox').selectOption('50')
+  await expect(page.locator('.context-evidence .near')).toHaveCount(101)
+  expect(await bar.evaluate(element=>element.scrollWidth<=element.clientWidth&&element.offsetHeight<=46)).toBe(true)
+  await expect(bar.getByRole('button')).toHaveCount(2)
+  await bar.getByTitle('全屏查看上下文').click()
+  const dialog=page.getByRole('dialog')
+  await expect(dialog.locator('.near.selected')).toBeInViewport()
+  await expect(dialog.locator('.near.selected pre')).toContainText('"index": 50')
+  await dialog.getByRole('combobox').selectOption('3')
+  await expect(dialog.locator('.near')).toHaveCount(7)
+  await dialog.getByText('复制上下文').click()
+  expect((await page.evaluate(()=>navigator.clipboard.readText())).split('\n')).toHaveLength(7)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(bar.getByRole('combobox')).toHaveValue('3')
+  await expect(bar.getByTitle('全屏查看上下文')).toBeFocused()
+})
+
+test('高级筛选按请求方法多选、组合级别并重置',async({page})=>{
+  await page.addInitScript(()=>{
+    const file={id:1,name:'api.log',count:1,size:100,encoding:'UTF-8',cached:true,done:true}
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='search')window.lastQuery=args.query
+      if(command==='poll_query')return {summary:{count:0}}
+      if(command==='view')return []
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const advanced=page.getByTitle('高级筛选',{exact:true})
+  await advanced.click()
+  const form=page.getByRole('form',{name:'高级筛选条件'})
+  await expect(form.getByRole('group',{name:'请求方法'}).getByRole('button')).toHaveText(['GET','POST','PUT','DELETE'])
+  await expect(form.getByRole('group',{name:'日志级别'}).getByText('TRACE',{exact:true})).toBeVisible()
+  for(const name of ['INFO','GET','POST'])await form.getByRole('button',{name,exact:true}).click({timeout:3000})
+  await form.getByText('应用筛选').click()
+  await expect(page.locator('.query-tags')).toContainText('请求方法 · GET')
+  expect(await page.evaluate(()=>window.lastQuery.include)).toEqual({level:['INFO'],method:['GET','POST']})
+  await advanced.click()
+  await form.getByText('重置').click()
+  await form.getByText('应用筛选').click()
+  await expect.poll(()=>page.evaluate(()=>window.lastQuery.include)).toEqual({})
 })
