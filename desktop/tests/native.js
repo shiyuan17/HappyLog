@@ -75,7 +75,11 @@
       await until(()=>$('.bars')&&!$('dialog'))
       const count=number=>until(()=>!$('.query-state')&&all('.event').length===number)
       const facet=async value=>{
-        if(!$('.filter-menu'))$('.filter-toggle').click()
+        if(!$('.filter-menu')){
+          $('.filter-toggle').click()
+          await until(()=>$('.advanced'))
+          $('.facets-toggle').click()
+        }
         await until(()=>all('.filter-menu .facet span').some(span=>span.textContent===value))
         all('.filter-menu .facet span').find(span=>span.textContent===value).click()
       }

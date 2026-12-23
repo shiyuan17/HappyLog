@@ -62,7 +62,7 @@ const button=(page,name)=>page.getByRole('button',{name,exact:true}).first()
 const last=(page,command)=>page.evaluate(command=>window.calls.filter(call=>call.command===command).at(-1)?.args,command)
 
 test('字段、运算符与分面值键盘补全，Unicode 错误和管道排序',async({page})=>{
-  await button(page,'高级筛选').click()
+  await button(page,'筛选').click()
   await page.getByText('自定义条件表达式').click()
   const input=page.getByLabel('条件表达式',{exact:true})
   await input.fill('serv')
@@ -84,7 +84,8 @@ test('字段、运算符与分面值键盘补全，Unicode 错误和管道排序
   await expect(page.locator('.stats-table tbody tr').first()).toContainText('db')
 })
 test('添加、检索 Top 25 外的分面值与移除',async({page})=>{
-  await button(page,'级别和字段筛选').click()
+  await button(page,'筛选').click()
+  await button(page,'字段分面').click()
   await page.getByLabel('添加自定义分面').fill('request.id')
   await page.locator('.facet-add button').first().click()
   await page.getByLabel('搜索分面值 request.id').fill('rare')

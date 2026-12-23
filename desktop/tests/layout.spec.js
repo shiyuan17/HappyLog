@@ -112,7 +112,8 @@ test('欢迎页品牌居中，多文件仅滚动来源列表，筛选始终可�
   await page.getByLabel('快捷筛选').click()
   await page.getByText('慢 SQL',{exact:true}).click()
   await expect(page.locator('.tag')).toContainText('kind = sql AND duration >= 500ms')
-  await page.getByLabel('级别和字段筛选').click()
+  await page.getByLabel('筛选',{exact:true}).click()
+  await page.getByText('字段分面',{exact:true}).click()
   const menu=page.locator('.filter-menu')
   await menu.getByText('orders').click()
   await expect(page.locator('.tag')).toHaveCount(2)
@@ -139,23 +140,43 @@ test('空进度和级别连续切换不会破坏界面',async({page})=>{
       if(command==='poll_query'){
         if(firstPoll){firstPoll=false;return {progress:null}}
         const selected=query.include?.level||[]
-        const visible=selected.length?rows.filter(row=>selected.includes(row.level)):rows
-        return {summary:{count:visible.length,levelTotal:rows.length,levels:{DEBUG:1,INFO:1},facets:{level:[['DEBUG',1],['INFO',1]]},bins:[],errors:[],columns:{service:false,trace:false,duration:false}}}
+        const visible=query.text==='none'?[]:selected.length?rows.filter(row=>selected.includes(row.level)):rows
+        return {summary:{count:visible.length,levelTotal:rows.length,levels:{DEBUG:1,INFO:1},facets:{level:[['DEBUG',1],['INFO',1]]},bins:visible.length?[{DEBUG:1,INFO:1}]:[],origin:0,width:1000000,errors:[],columns:{service:false,trace:false,duration:false}}}
       }
       if(command==='query_page')return {rows:query.include?.level?.length?rows.filter(row=>query.include.level.includes(row.level)):rows}
       if(command==='cancel_query')return
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
-  const strip=page.locator('.level-strip')
+  const strip=page.locator('.timeline .legend')
   await expect(strip).toBeVisible()
-  await strip.getByText('DEBUG',{exact:true}).click()
+  await page.evaluate(async()=>{
+    await document.fonts.ready
+    window.headerPositions=new Set()
+    const sample=()=>{
+      window.headerPositions.add(document.querySelector('.head').getBoundingClientRect().top)
+      window.sampleFrame=requestAnimationFrame(sample)
+    }
+    sample()
+  })
+  await strip.locator('.DEBUG').click()
   await expect(page.locator('.event')).toHaveCount(1)
   await strip.getByText(/^全部/).click()
-  await expect(strip.getByText('DEBUG',{exact:true})).toBeEnabled()
-  await strip.getByText('DEBUG',{exact:true}).click()
+  await expect(strip.getByRole('button',{name:/DEBUG/})).toBeEnabled()
+  await strip.locator('.DEBUG').click()
   await expect(page.locator('.event')).toHaveCount(1)
   await expect(page.getByText('界面加载失败')).toHaveCount(0)
+  await page.getByTitle('清空',{exact:true}).click()
+  await expect(page.locator('.event')).toHaveCount(2)
+  await expect(page.locator('main>.query-tags,main>.tabs .filter-toggle')).toHaveCount(0)
+  await expect(page.getByTitle('撤销',{exact:true})).toBeVisible()
+  await page.getByLabel('查询内容').fill('none')
+  await page.getByLabel('查询内容').press('Enter')
+  await expect(page.locator('.empty-chart')).toBeVisible()
+  expect(await page.evaluate(()=>{
+    cancelAnimationFrame(window.sampleFrame)
+    return [...window.headerPositions]
+  })).toHaveLength(1)
 })
 
 test('文件夹导入后切换来源并取消时不能按未生效的条件导出',async({page})=>{
@@ -179,7 +200,8 @@ test('文件夹导入后切换来源并取消时不能按未生效的条件导�
   await page.getByText('打开文件夹').click()
   const input=page.getByLabel('查询内容')
   await input.fill('A002')
-  await page.getByLabel('级别和字段筛选').click()
+  await page.getByLabel('筛选',{exact:true}).click()
+  await page.getByText('字段分面',{exact:true}).click()
   await page.locator('.filter-menu .facet span').click()
   await expect(page.locator('.event')).toHaveCount(1)
   await expect(input).toHaveValue('A002')
@@ -214,15 +236,15 @@ test('关键词、级别多选、空列和悬浮统计随查询同步',async({pa
   const input=page.getByLabel('查询内容')
   await input.fill('Document')
   await input.press('Enter')
-  const strip=page.locator('.level-strip')
-  await strip.getByText('INFO').click()
+  const strip=page.locator('.timeline .legend')
+  await strip.locator('.INFO').click()
   await expect(page.locator('.event')).toHaveCount(1)
   await expect(page.locator('.head button')).toHaveCount(3)
   for(const mode of ['表格','原文','键值']){
     await page.getByText(mode,{exact:true}).click()
     await expect(page.locator('.event mark')).toHaveText(['Document','document'])
   }
-  await strip.getByText('DEBUG').click()
+  await strip.locator('.DEBUG').click()
   await expect(page.locator('.event')).toHaveCount(2)
   await strip.getByText(/全部/).click()
   await expect(page.locator('.query-tags .tag')).toHaveText(['筛选 Document'])
@@ -236,8 +258,9 @@ test('关键词、级别多选、空列和悬浮统计随查询同步',async({pa
   await expect(page.getByRole('tooltip')).toHaveCount(0)
   await page.mouse.up()
   await page.setViewportSize({width:440,height:480})
-  await page.getByLabel('级别和字段筛选').click()
-  await expect(page.locator('.filter-menu')).toBeInViewport({ratio:1})
+  await page.getByLabel('筛选',{exact:true}).click()
+  await page.getByText('字段分面',{exact:true}).click()
+  await expect(page.locator('.advanced')).toBeInViewport({ratio:1})
   await page.locator('.filter-menu').getByText('http').click()
   await expect(page.locator('.query-tags')).toContainText('类型 · type · http')
   await page.keyboard.press('Escape')
@@ -287,7 +310,7 @@ test('单框筛选、查找跳转和高级筛选保留当前范围',async({page}
   await expect(page.locator('.finder')).toBeInViewport({ratio:1})
   await page.getByTitle('仅显示命中项').click()
   await expect(page.locator('.tag')).toHaveText(['筛选 INFO','筛选 request'])
-  await page.getByTitle('高级筛选',{exact:true}).click()
+  await page.getByTitle('筛选',{exact:true}).click()
   const panel=page.locator('.advanced')
   await expect(panel).toBeInViewport({ratio:1})
   await panel.getByLabel('搜索范围').selectOption('message')
@@ -300,7 +323,11 @@ test('单框筛选、查找跳转和高级筛选保留当前范围',async({page}
   await expect(panel).toHaveCount(0)
   expect(await page.evaluate(()=>window.lastQuery)).toMatchObject({text:'request',field:'message',expression:'status = 200',
     include:{level:['INFO'],service:['api'],trace:['A002']},within:[{text:'INFO'}]})
-  await page.getByText('清空',{exact:true}).click()
+  await page.getByRole('button',{name:'已选条件'}).click()
+  await expect(page.locator('.tag-list .tag').last()).toBeVisible()
+  await page.locator('.tag-list .tag').last().click()
+  await expect(page.locator('.tag')).toHaveCount(5)
+  await page.getByRole('button',{name:'清空',exact:true}).click()
   await expect(input).toHaveValue('')
   await expect(page.locator('.tag')).toHaveCount(0)
 })

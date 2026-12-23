@@ -16,7 +16,7 @@ import Rules from './Rules'
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
-import {initial,SearchBar,LevelFilter,useSearch,day} from './Search'
+import {initial,SearchBar,useSearch,day} from './Search'
 import {Row,Detail,keyOf,useDetailSize} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
@@ -817,7 +817,6 @@ function App({settings,saveSettings}){
         </div>}
         <nav className="tabs">{modes.map(([label,Icon],i)=>
           <button key={label} aria-pressed={mode===i} onClick={()=>setMode(i)}><Icon/>{t(label)}</button>)}
-          <LevelFilter search={search}/>
           <small className="total">{t(scanning?'已索引':'共')} {fmt(count)} {t('条记录')}</small>
           <button className="push order" title={t('按来源查看')} onClick={()=>search.sort('',false)}>{t(chronological?(applied.desc?'时间倒序':'时间顺序'):result&&applied.sort?'全局排序':'来源顺序')}</button>
           {canSplit&&<button className="icon split-toggle" title={t('分屏面板')} aria-pressed={split} onClick={()=>toggleSplit(!split)}>{t('分屏')}</button>}

@@ -141,12 +141,22 @@ export function useSearch(files,revision,reset,warn,frozen){
     }
     submit(options)
   }
+  function clearLevels(){
+    const include={...draft.include},exclude={...draft.exclude}
+    delete include.level
+    delete exclude.level
+    submit({...draft,include,exclude})
+  }
   const chips=tagsFor(applied,submit,toggle)
-  return {applied,draft,restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,chips,
+  return {applied,draft,restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
     filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.some(file=>!file.live),
     behind:active?Math.max(0,visible-active.visible):0,
     release:()=>{cancel(true);reset();setEdits(null);setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
-    clear:()=>{cancel(true);reset();setPrevious(applied);setApplied({...initial,sort:automatic});setResult(null);setError('');if(small)submit({...initial,sort:automatic},false)}}
+    clear:()=>{
+      const next={...initial,sort:automatic}
+      if(small)return submit(next)
+      cancel(true);reset();setPrevious(applied);setApplied(next);setResult(null);setError('')
+    }}
 }
 
 function Facet({search,field,entries,counts,children}){
@@ -173,32 +183,13 @@ function Facet({search,field,entries,counts,children}){
 
 const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
 const commonMethods=['GET','POST','PUT','DELETE']
-export function LevelFilter({search}){
+function FieldFacets({search}){
   const [custom,setCustom]=useState('')
   const fields=search.applied.facet_fields??[]
   function updateFields(list){
     submit({...applied,facet_fields:list});setCustom('')
   }
   const {draft:applied,result,toggle,submit,progress}=search
-  const [open,setOpen]=useState(false)
-  const root=useRef(null)
-  useEffect(()=>{
-    if(!open)return
-    function dismiss(event){
-      if(event.type==='keydown'){
-        if(event.key!=='Escape')return
-        event.stopPropagation()
-        root.current.querySelector('.filter-toggle').focus()
-      }else if(root.current.contains(event.target))return
-      setOpen(false)
-    }
-    document.addEventListener('pointerdown',dismiss)
-    document.addEventListener('keydown',dismiss,true)
-    return ()=>{
-      document.removeEventListener('pointerdown',dismiss)
-      document.removeEventListener('keydown',dismiss,true)
-    }
-  },[open])
   const counts=result?.levels??{}
   const filterCount=[...Object.values(applied.include),...Object.values(applied.exclude)].flat().length
   const chosen=applied.include.level??[]
@@ -206,25 +197,11 @@ export function LevelFilter({search}){
   const levels=new Set([...Object.keys(counts),...chosen,...excluded])
   const options=result?[...commonLevels.filter(level=>levels.has(level)),...[...levels].filter(level=>!commonLevels.includes(level))]:commonLevels
   const active=!!(chosen.length||excluded.length)
-  function clearLevels(){
-    const include={...applied.include},exclude={...applied.exclude}
-    delete include.level
-    delete exclude.level
-    submit({...applied,include,exclude})
-  }
-  const all=<button className="level-choice" aria-pressed={!active} disabled={!!progress} onClick={clearLevels}>全部{result&&<small className="level-count">{fmt(result.levelTotal??result.count)}</small>}</button>
-  return <div ref={root} className="level-filter">
-    {result&&options.length>0&&options.length<=5&&options.every(level=>commonLevels.includes(level))&&<div className="level-strip">
-      {all}
-      {options.map(level=><button className="level-choice" key={level} aria-pressed={chosen.includes(level)} disabled={!!progress}
-        onClick={()=>toggle('include','level',level)}><span className={'level-label '+level}>{level}</span><small className="level-count">{fmt(counts[level]??0)}</small></button>)}
-    </div>}
-    <button className="filter-toggle" aria-label="级别和字段筛选" aria-expanded={open} onClick={()=>setOpen(!open)}>
-      <IconFilter/><span>筛选</span>{filterCount>0&&<b>{filterCount}</b>}
-    </button>
-    {open&&<div className="filter-menu">
-      <div className="filter-heading">字段筛选
-        <button className="push" disabled={!filterCount||!!progress} onClick={()=>submit({...applied,include:{},exclude:{}})}>清空</button>
+
+  const all=<button className="level-choice" aria-pressed={!active} disabled={!!progress} onClick={search.clearLevels}>全部{result&&<small className="level-count">{fmt(result.levelTotal??result.count)}</small>}</button>
+  return <div className="filter-menu">
+      <div className="filter-heading">点选立即生效
+        <button className="push" disabled={!filterCount||!!progress} onClick={()=>submit({...applied,include:{},exclude:{}})}>清空字段</button>
       </div>
       <div className="facet-add">
         <input list="known" aria-label="添加自定义分面" placeholder="添加自定义分面" value={custom} onChange={event=>setCustom(event.target.value)}/>
@@ -235,7 +212,6 @@ export function LevelFilter({search}){
       {options.length>0&&<Facet search={search} field="level" entries={options} counts={counts}>{all}</Facet>}
       {result&&Object.entries(search.choices).map(([field,entries])=>field!=='level'&&(entries.length>0||fields.includes(field))&&
         <Facet key={field} search={search} field={field} entries={entries} counts={Object.fromEntries(result.facets[field]??[])}/>)}
-    </div>}
   </div>
 }
 
@@ -245,7 +221,24 @@ function MatchOptions({term,update}){
     <button key={field} type="button" title={title} aria-pressed={term[field]} onClick={()=>update({[field]:!term[field]})}>{label}</button>)
 }
 
-function Advanced({result,draft,choices,apply,close,error}){
+function Advanced({search,apply,close}){
+  const {result,draft,choices,error}=search
+  const [facets,setFacets]=useState(false)
+  const t=useT()
+  return <section className="advanced">
+    <div>
+      <strong>{t('筛选')}</strong>
+      <button aria-pressed={!facets} onClick={()=>setFacets(false)}>{t('条件编辑')}</button>
+      <button className="facets-toggle" aria-pressed={facets} onClick={()=>setFacets(true)}>{t('字段分面')}</button>
+      <button className="push" title={t('关闭筛选')} onClick={close}><IconX/></button>
+    </div>
+    {facets&&<FieldFacets search={search}/>}
+    <div hidden={facets}>
+      <ConditionEditor key={JSON.stringify([draft.include,draft.exclude,draft.expression])} {...{result,draft,choices,apply,error}}/>
+    </div>
+  </section>
+}
+function ConditionEditor({result,draft,choices,apply,error}){
   const t=useT()
   const [field,setField]=useState(draft.field)
   const [custom,setCustom]=useState(!!field&&!Object.hasOwn(names,field))
@@ -265,11 +258,10 @@ function Advanced({result,draft,choices,apply,close,error}){
     setInclude({});setExclude({})
     setNotice('已重置字段、级别、包含与排除条件及表达式，提交后生效。')
   }
-  return <form className="advanced" aria-label={t('高级筛选条件')} onSubmit={event=>{
+  return <form className="conditions" aria-label={t('高级筛选条件')} onSubmit={event=>{
     event.preventDefault()
     apply({field:field.trim(),expression:expression.trim(),include,exclude:Object.fromEntries(Object.entries(exclude).filter(([,values])=>values.length))})
   }}>
-    <div><strong>{t('高级筛选')}</strong><button type="button" className="push" title={t('关闭高级筛选')} onClick={close}><IconX/></button></div>
     <label>搜索范围<select value={custom?'custom':field} onChange={event=>{
       const other=event.target.value==='custom'
       setCustom(other);setField(other?'':event.target.value)
@@ -387,7 +379,6 @@ export function SearchBar({search,jump}){
   const [find,setFind]=useState(null)
   const main=useRef(null)
   const finder=useRef(null)
-  const root=useRef(null)
   const term=find??applied.locate
   const ready=!!applied.locate&&!find&&!progress&&!!result
   function openFind(){
@@ -414,7 +405,8 @@ export function SearchBar({search,jump}){
     }
     function outside(event){
       if(panel==='quick'&&!event.target.closest('.quick-filter'))setPanel('')
-      if(panel==='advanced'&&!root.current.contains(event.target))setPanel('')
+      if(panel==='advanced'&&!event.target.closest('.advanced,.filter-toggle'))setPanel('')
+      if(panel==='tags'&&!event.target.closest('.query-tags'))setPanel('')
     }
     document.addEventListener('keydown',key,true)
     document.addEventListener('pointerdown',outside)
@@ -437,23 +429,44 @@ export function SearchBar({search,jump}){
   const quick=panel==='quick'
   const timeOpen=panel==='time'
   return <>
-    <div className="search-wrap" ref={root}>
+    <div className="search-wrap">
       <form className="search" onSubmit={event=>{event.preventDefault();apply({})}}>
         <button type="submit" title={t('执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)')}><IconSearch/></button>
         {draft.field&&<button type="button" className="scope" title={t('清除字段限制')} onClick={()=>update({field:''})}>{names[draft.field]||draft.field}<IconX/></button>}
         <input ref={main} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容，按回车筛选…')} value={draft.text} onChange={event=>update({text:event.target.value})}/>
         {edits&&<small className="draft">{t('回车应用')}</small>}
+        {(chips.length>0||previous||result?.errors.length>0)&&<div className="query-tags">
+          {result?.errors.length>0&&<strong className="danger" title={t('部分来源未完成')}>!</strong>}
+          {chips.length>0&&<div className="tag-list" data-open={panel==='tags'}>
+            {chips.map(([label,remove],index)=><button type="button" className="tag" title={label} key={index} onClick={()=>{setPanel('');remove()}}><span>{label}</span><IconX/></button>)}
+          </div>}
+          {chips.length>0&&<button type="button" className="tag-more" aria-label={t('已选条件')} aria-expanded={panel==='tags'} onClick={()=>setPanel(panel==='tags'?'':'tags')}>
+            {chips.length>2&&<span>+{chips.length-2}</span>}<b>+{chips.length}</b>
+          </button>}
+          {previous&&<button type="button" title={t('撤销')} onClick={()=>{setPanel('');submit(previous)}}><IconArrowBackUp/></button>}
+          {chips.length>0&&<button type="button" className="clear-query" aria-label={t('清空')} title={t('清空')} onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}><span>{t('清空')}</span><IconX/></button>}
+        </div>}
         <MatchOptions term={draft} update={update}/>
         <div className="quick-filter">
           <button type="button" title={t('快捷筛选')} aria-label={t('快捷筛选')} aria-expanded={quick} onClick={()=>setPanel(quick?'':'quick')}><IconBolt/><span>{t('快捷筛选')}</span></button>
           {quick&&<QuickFilters active={applied.expression} apply={expression=>apply({expression:applied.expression===expression?'':expression})}/>}
         </div>
-        <button type="button" title={t('高级筛选')} aria-label={t('高级筛选')} aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>{t('高级筛选')}</span></button>
+        <button type="button" className="filter-toggle" title={t('筛选')} aria-label={t('筛选')} aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</button>
         <button type="button" title={t('查找 (Ctrl/⌘ + F)')} aria-label={t('查找')} aria-expanded={!!term} onClick={term?closeFind:openFind}><IconFileSearch/><span>{t('查找')}</span></button>
         <button title={t('时间范围')} type="button" aria-pressed={timeOpen} onClick={()=>setPanel(timeOpen?'':'time')}><IconClock/></button>
         <button title={t('时间分布')} type="button" aria-pressed={chart} onClick={()=>setChart(!chart)}><IconChartHistogram/></button>
       </form>
-      {advanced&&<Advanced result={result} key={JSON.stringify([applied.include,applied.exclude,applied.expression])} draft={draft} choices={search.choices} apply={apply} close={()=>setPanel('')} error={error}/>}
+      {progress&&<div className="query-state">
+        <progress aria-label={t('查询进度')} value={progress.total?progress.read/progress.total:undefined}/>
+        <div>
+          {progress.sorting?'正在排序和汇总':progress.total?'扫描 '+Math.floor(progress.read/progress.total*100)+'%':'准备查询'}
+          <span>{(progress.find?progress.hits:progress.count)?'已发现 '+fmt(progress.find?progress.hits:progress.count):'暂未命中'}{result&&' · 当前列表保留上次结果'}</span>
+          {!!progress.estimate&&<span>临时库 {Math.ceil(progress.disk/1048576)||0} MiB · 粗估 {Math.ceil(progress.estimate/1048576)} MiB</span>}
+          {progress.leaders?.length>0&&<span title="文件编号 / 起始行">暂定最慢 {progress.leaders.map(([ms,id,line])=>ms+' ms (#'+id+'/'+line+')').join(' · ')}</span>}
+          <button className="push" onClick={()=>cancel()}>{t('取消查询')}</button>
+        </div>
+      </div>}
+      {advanced&&<Advanced search={search} apply={apply} close={()=>setPanel('')}/>}
       {term&&<form className="finder" aria-label={t('在结果中查找')} onSubmit={event=>{event.preventDefault();locate(1)}}>
         <input autoFocus ref={finder} aria-label={t('查找内容')} placeholder={t('在当前结果中查找')} value={term.text}
           onChange={event=>setFind({...term,text:event.target.value})}
@@ -472,24 +485,11 @@ export function SearchBar({search,jump}){
     </div>
     {timeOpen&&<TimeRange applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/>}
     {error&&<details className="query-error" role="alert"><summary>{error.includes('regex')?'正则表达式无效，请检查括号及转义':/[\u4e00-\u9fff]/.test(error)?error:'查询失败，请检查条件和可用空间'} · 查看详情</summary><pre>{error}</pre></details>}
-    {progress&&<div className="query-state">
-      {progress.sorting?'正在排序和汇总':progress.total?'扫描 '+Math.floor(progress.read/progress.total*100)+'%':'准备查询'}
-      <span>{(progress.find?progress.hits:progress.count)?'已发现 '+fmt(progress.find?progress.hits:progress.count):'暂未命中'}{result&&' · 当前列表保留上次结果'}</span>
-      {!!progress.estimate&&<span>临时库 {Math.ceil(progress.disk/1048576)||0} MiB · 粗估 {Math.ceil(progress.estimate/1048576)} MiB</span>}
-      {progress.leaders?.length>0&&<span title="文件编号 / 起始行">暂定最慢 {progress.leaders.map(([ms,id,line])=>ms+' ms (#'+id+'/'+line+')').join(' · ')}</span>}
-      <button className="push" onClick={()=>cancel()}>{t('取消查询')}</button>
-    </div>}
-    {(chips.length>0||previous||result?.errors.length>0)&&<div className="query-tags">
-      {result?.errors.length>0&&<strong className="danger">{t('部分来源未完成')}</strong>}
-      {chips.map(([label,remove],index)=><button className="tag" title={label} key={index} onClick={remove}>{label}<IconX/></button>)}
-      {previous&&<button className="push" title={t('撤销')} onClick={()=>submit(previous)}><IconArrowBackUp/></button>}
-      <button onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}>{t('清空')}</button>
-    </div>}
     {result?.statsTable&&<StatsTable key={'stats-'+result.token} table={result.statsTable}/>}
-    {chart&&result&&<div className="chart-switch"><button aria-pressed={!metrics} onClick={()=>setMetrics(false)}>{t('日志分布')}</button><button aria-pressed={metrics} onClick={()=>setMetrics(true)}>{t('指标趋势 (P50/P95/P99)')}</button></div>}
+    {chart&&(result||search.canGenerate)&&<div className="chart-switch"><button disabled={!result} aria-pressed={!metrics||!result} onClick={()=>setMetrics(false)}>{t('日志分布')}</button><button disabled={!result} aria-pressed={metrics&&!!result} onClick={()=>setMetrics(true)}>{t('指标趋势 (P50/P95/P99)')}</button></div>}
     {chart&&result&&metrics&&<MetricsChart result={result} apply={apply}/>}
-    {chart&&result&&!metrics&&<Timeline search={search} key={result.token} result={result} apply={range=>apply({range})}/>}
-    {chart&&search.canGenerate&&!progress&&<div className="time-note"><button onClick={()=>submit(applied)}>{t('生成时间图和字段统计')}</button> · 将扫描当前来源，可取消</div>}
+    {chart&&(search.canGenerate||result&&!metrics)&&<Timeline search={search} key={result?.token} result={result} apply={range=>apply({range})}/>}
+
   </>
 }
 
@@ -525,20 +525,24 @@ function TimeRange({apply,applied,result,close}){
 }
 
 function Timeline({result,apply,search}){
-  const {origin,width,bins,missing}=result
+  const t=useT()
+  const {origin,width,bins=[],missing}=result??{}
   const [drag,setDrag]=useState(null)
   const [hover,setHover]=useState(null)
-  if(!bins.length)return <small className="time-note">{missing?'无可用时间':'没有匹配记录'}</small>
-  const peak=Math.max(...bins.map(bin=>Object.values(bin).reduce((sum,count)=>sum+count,0)))
+
+  const peak=Math.max(1,...bins.map(bin=>Object.values(bin).reduce((sum,count)=>sum+count,0)))
   function index(event){
     const box=event.currentTarget.getBoundingClientRect()
     return Math.min(bins.length-1,Math.max(0,Math.floor((event.clientX-box.left)*bins.length/box.width)))
   }
   return <section className="timeline">
     <div className="legend"><IconChartHistogram/>日志分布
-      {Object.entries(result.levels??{}).map(([level,value])=><button key={level} aria-pressed={!!search.applied.include.level?.includes(level)} onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level} <small>{fmt(value)}</small></button>)}
+      {result&&<button disabled={!!search.progress} aria-pressed={!search.applied.include.level&&!search.applied.exclude.level} onClick={search.clearLevels}>全部</button>}
+      {Object.entries(result?.levels??{}).map(([level,value])=><button disabled={!!search.progress} key={level} aria-pressed={!!search.applied.include.level?.includes(level)} onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level} <small>{fmt(value)}</small></button>)}
     </div>
-    <div className="bars" onPointerDown={event=>{
+    {!bins.length?<div className="bars empty-chart">
+      {!result?<span className="time-note"><button disabled={!!search.progress} onClick={()=>search.submit(search.applied)}>{t('生成时间图和字段统计')}</button> · 将扫描当前来源，可取消</span>:missing?'无可用时间':'没有匹配记录'}
+    </div>:<div className="bars" onPointerDown={event=>{
       event.currentTarget.setPointerCapture(event.pointerId)
       setHover(null)
       setDrag([index(event),index(event)])
@@ -557,7 +561,7 @@ function Timeline({result,apply,search}){
         {Object.entries(bins[hover]).map(([level,count])=><p key={level}><span className={level}>{level||'未知'}</span>{fmt(count)}</p>)}
         <p>合计 <b>{fmt(Object.values(bins[hover]).reduce((sum,count)=>sum+count,0))}</b></p>
       </section>}
-    </div>
-    <small>{dateTime(origin)}<span>本地时间 · 拖选时段{missing>0?' · 排除无时间 '+fmt(missing)+' 条':''}</span>{dateTime(origin+bins.length*width)}</small>
+    </div>}
+    <small style={{visibility:bins.length?undefined:'hidden'}}>{dateTime(origin||0)}<span>本地时间 · 拖选时段{missing>0?' · 排除无时间 '+fmt(missing)+' 条':''}</span>{dateTime(bins.length?origin+bins.length*width:0)}</small>
   </section>
 }

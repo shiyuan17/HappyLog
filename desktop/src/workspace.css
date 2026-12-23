@@ -114,7 +114,6 @@ dialog.tools{display:block;width:min(440px,96vw);max-height:85vh;height:auto;pad
 @media(max-width:1210px){.navigation button:nth-child(-n+2),.reading header .btn span{display:none}}
 @media(max-width:1089px){.desktop-action,.legend small,.navigation button:nth-child(-n+2){display:none}.legend{gap:8px}}
 @media(max-width:820px){.navigation,.legend,.order{display:none}}
-@container(max-width:1080px){.reading .tabs .level-strip{display:none}}
 @container(max-width:710px){
  .reading .tabs .navigation{display:none}
  .reading .tabs .small-tools{display:flex}
