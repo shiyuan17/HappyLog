@@ -2,11 +2,12 @@
 .app.light{--bg:white;--side:#f6f8fc;--panel:#fff;--mint:#235fe9;--blue:#235fe9;--active:#e6eeff;--wash:#f0f5ff;--text:#17233a;--main:#344156;--edge:#e3e8ef;--hair:#edf0f5;--muted:#64738a;--border:#dbe2ed}
 .app .btn.primary{background:#2766f2;color:white;border:1px solid #245deb}
 main{position:relative;min-width:0}
-.navitems,.shortcuts{display:grid;gap:3px;padding:8px 12px}
-.navitems button,.shortcuts button{justify-content:flex-start;height:34px;border-radius:7px;padding:0 12px;margin:0;font-size:13px}
-.navitems button:hover,.shortcuts button:hover,.navitems button[aria-pressed=true]{background:var(--active);color:var(--mint)}
-.shortcuts{border-block:1px solid var(--edge);padding:12px 0;margin:14px 0}
-.shortcuts small{padding:0 12px}
+.navitems,.workspace-actions{display:grid;gap:3px;padding:8px 12px}
+.navitems button,.workspace-actions button{justify-content:flex-start;height:34px;border-radius:7px;padding:0 12px;margin:0;font-size:13px}
+.navitems button:hover,.workspace-actions button:hover,.navitems button[aria-pressed=true]{background:var(--active);color:var(--mint)}
+.tools:has(.workspace-actions){width:276px;margin:40px 0 0 max(12px,calc(var(--sidebar-width) - 44px));padding:0 14px 14px}
+.workspace-actions{padding:0 0 12px}
+@media(max-width:920px){.tools:has(.workspace-actions){margin-left:32px}}
 .navigation,.legend{display:flex;align-items:center;gap:4px}
 .legend{gap:12px;font-size:12px;margin:0 0 8px}
 .legend i{width:8px;height:8px;border-radius:2px;background:currentColor}

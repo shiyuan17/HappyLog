@@ -1,7 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import logo from './happylog.svg'
-import {IconBookmark,IconBookmarkFilled,IconHistory,IconDeviceFloppy,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
+import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
  IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
  IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconShieldCheck,IconPlus,IconFiles} from '@tabler/icons-react'
 import Clusters from './Clusters'
@@ -9,7 +9,7 @@ import Rules from './Rules'
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
-import {initial,SearchBar,Facets,LevelFilter,useSearch,day} from './Search'
+import {initial,SearchBar,LevelFilter,useSearch,day} from './Search'
 import {Row,Detail,keyOf} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
@@ -336,7 +336,7 @@ function App(){
     localStorage.theme=light?'dark':'light';setLight(!light)
   }}>{light?<IconMoon/>:<IconSun/>}</button>
   const choose=<button className="btn primary" onClick={()=>open('choose')}><IconFolderOpen/>打开文件</button>
-  const subscribe=/Win/i.test(navigator.platform)&&<button className="btn" title="Windows 本机事件" onClick={()=>setChannels(true)}>事件订阅</button>
+  const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setTool('');setDrawer(false);setChannels(true)}}>事件订阅</button>
   return <div style={{'--sidebar-width':sidebarWidth+'px'}} className={'app '+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(current?' reading':'')}>
     {platform==='windows'&&window.__TAURI__.window&&<WindowControls/>}
     {!files.length?<div className="welcome">
@@ -348,8 +348,14 @@ function App(){
       </section>
       <footer><IconShieldCheck/>仅在本机读取 · 离线可用</footer>
     </div>:<>
-      {drawer&&<button className="drawer-backdrop" aria-label="关闭侧栏" onClick={()=>setDrawer(false)}/>}<aside className={drawer?'drawer':''}>
-        <header data-tauri-drag-region=""><Brand/><button className="narrow icon push" title="关闭侧栏" onClick={()=>setDrawer(false)}><IconX/></button></header>
+      {drawer&&<button className="drawer-backdrop" aria-label="关闭侧栏" onClick={()=>setDrawer(false)}/>}
+      <aside className={drawer?'drawer':''}>
+        <header data-tauri-drag-region="">
+          <button className="wide icon" title="切换侧栏" onClick={()=>setCollapsed(true)}><IconLayoutSidebar/></button>
+          <button className="narrow icon" title="关闭侧栏" onClick={()=>setDrawer(false)}><IconX/></button>
+          <button className="icon" title="管理工作区" aria-label="更多操作" aria-haspopup="dialog" onClick={()=>setTool('workspace')}><IconDots/></button>
+        </header>
+        <div className="side-brand" data-tauri-drag-region=""><Brand/></div>
         <div className="sidebar-resizer" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={SIDEBAR_MIN} aria-valuemax={SIDEBAR_MAX} aria-valuenow={sidebarWidth} tabIndex="0"
           onPointerDown={beginSidebarResize} onPointerMove={moveSidebarResize} onPointerUp={endSidebarResize} onPointerCancel={endSidebarResize}
           onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();updateSidebarWidth(sidebarWidth+(event.key==='ArrowRight'?10:-10))}}}/>
@@ -380,14 +386,11 @@ function App(){
             {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
           </div>
         })}
-        <section className="shortcuts"><small>快捷筛选</small>
-          {[['错误与异常','level IN (ERROR, FATAL)'],['慢 SQL','kind = sql AND duration >= 500ms'],['慢接口','kind = http AND duration >= 1s']].map(([title,expression])=>
-            <button key={title} onClick={()=>{setDrawer(false);search.submit({...applied,expression})}}>{title}</button>)}
-        </section><Facets search={search}/></div>
-        <footer><button title="管理工作区" onClick={()=>setTool('workspace')}><IconDeviceFloppy/>工作区</button>{subscribe}</footer>
+        </div>
       </aside>
       <main style={{'--columns':grid}}>
-        <header data-tauri-drag-region=""><button className="icon wide" title="切换侧栏" onClick={()=>setCollapsed(!collapsed)}><IconLayoutSidebar/></button>
+        <header data-tauri-drag-region="">
+          {collapsed&&<button className="icon wide" title="切换侧栏" onClick={()=>setCollapsed(false)}><IconLayoutSidebar/></button>}
           <button className="icon narrow" title="管理来源" aria-expanded={drawer} onClick={()=>setDrawer(true)}><IconLayoutSidebar/></button>
           <h1 data-tauri-drag-region="">{source?subset[0]?.name:'日志浏览'}</h1>
           <select className="narrow" aria-label="日志来源" value={source||0} onChange={e=>focusSource(Number(e.target.value)||null)}>
@@ -448,11 +451,15 @@ function App(){
       </main>
     </>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
-    {tool==='workspace'&&<Panel title="工作区" close={()=>setTool('')}>
-      <p>保存静态来源路径、解析规则、阅读位置、布局、查询及书签。查询和备注可能包含敏感信息。实时数据和录制文件不写入工作区。</p>
-      <div className="lineup"><button className="btn" onClick={()=>workspace('open')}>打开工作区</button>
-      <button className="btn" onClick={()=>workspace('as')}>另存为</button>
-      <button className="btn primary" onClick={()=>workspace('save')}>保存工作区</button></div></Panel>}
+    {tool==='workspace'&&<Panel title="更多操作" close={()=>setTool('')}>
+      <div className="workspace-actions">
+        <button onClick={()=>workspace('open')}>打开工作区</button>
+        <button onClick={()=>workspace('save')}>保存工作区</button>
+        <button onClick={()=>workspace('as')}>工作区另存为</button>
+        {subscribe}
+      </div>
+      <small>工作区保存静态来源路径、解析规则、阅读位置、布局、查询及书签。查询和备注可能包含敏感信息。实时数据和录制文件不写入工作区。</small>
+    </Panel>}
     {tool==='saved'&&<Panel title="工作区已保存" close={()=>setTool('')}><button className="btn" onClick={()=>setTool('')}>完成</button></Panel>}
     {tool==='queries'&&<Panel title="已存查询与历史" close={()=>setTool('')}>
       <form onSubmit={event=>{event.preventDefault();const name=event.target.elements.title.value.trim();if(name)setSaved([{name,query:applied},...saved.filter(item=>item.name!==name)])}}>

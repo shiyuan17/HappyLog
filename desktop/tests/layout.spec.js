@@ -68,6 +68,62 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   await expect(page.locator('.event')).toBeFocused()
 })
 
+test('欢迎页品牌居中，多文件仅滚动来源列表，筛选始终可用',async({page})=>{
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
+    const files=[]
+    const rows=[{id:1,line:1,end:1,raw:'ERROR',message:'ERROR',level:'ERROR',time:'',fields:{}}]
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files,warnings:[]}
+      if(command==='sample')for(let id=1;id<=40;id++)files.push({id,name:id+'.log',size:120,count:1,done:true})
+      if(command==='view')return rows
+      if(command==='search')window.lastQuery=args.query
+      if(command==='poll_query')return {summary:{count:1,levels:{ERROR:1},facets:{service:[['orders',1]],status:[['401',1]]}}}
+      if(command==='query_page')return {rows}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const brand=page.locator('.welcome .brand')
+  await expect(brand).toBeVisible()
+  await page.evaluate(()=>document.fonts.ready)
+  for(const width of [440,1240]){
+    await page.setViewportSize({width,height:800})
+    const box=await brand.boundingBox()
+    expect(Math.abs(box.x+box.width/2-width/2)).toBeLessThan(1)
+  }
+  await page.getByText('查看示例').click()
+  const side=page.locator('aside')
+  await expect(side.locator('.source')).toHaveCount(40)
+  await expect(side.locator('footer,.facet,.shortcuts')).toHaveCount(0)
+  const logo=await side.locator('.brand').boundingBox()
+  const collapse=side.getByTitle('切换侧栏')
+  const control=await collapse.boundingBox()
+  expect(logo.y).toBeGreaterThanOrEqual(control.y+control.height)
+  expect(logo.x).toBeLessThanOrEqual(24)
+  await side.locator('.source').last().scrollIntoViewIfNeeded()
+  await expect(side.locator('.source').first()).not.toBeInViewport()
+  await expect(side.locator('.caption')).toBeInViewport()
+  await expect(collapse).toBeInViewport()
+  await collapse.click()
+  await expect(side).toBeHidden()
+  await page.locator('main').getByTitle('切换侧栏').click()
+  await page.getByLabel('快捷筛选').click()
+  await page.getByText('慢 SQL',{exact:true}).click()
+  await expect(page.locator('.tag')).toContainText('kind = sql AND duration >= 500ms')
+  await page.getByLabel('级别和字段筛选').click()
+  const menu=page.locator('.filter-menu')
+  await menu.getByText('orders').click()
+  await expect(page.locator('.tag')).toHaveCount(2)
+  await menu.getByTitle('排除 401').click()
+  await expect(page.locator('.tag')).toHaveCount(3)
+  expect(await page.evaluate(()=>window.lastQuery)).toMatchObject({include:{service:['orders']},exclude:{status:['401']},expression:'kind = sql AND duration >= 500ms'})
+  await menu.getByText('服务',{exact:true}).click()
+  await expect(menu.getByText('orders')).toBeHidden()
+  await page.getByLabel('查询内容').click()
+  await expect(menu).toBeHidden()
+  await expect(side.locator('.source').last()).toBeInViewport()
+})
+
 test('空进度和级别连续切换不会破坏界面',async({page})=>{
   await page.addInitScript(()=>{
     const files=[{id:1,name:'levels.log',path:'/demo/levels.log',encoding:'UTF-8',size:100,count:2,done:true,cached:true}]
@@ -121,7 +177,8 @@ test('文件夹导入后切换来源并取消时不能按未生效的条件导�
   await page.getByText('打开文件夹').click()
   const input=page.getByLabel('查询内容')
   await input.fill('A002')
-  await page.locator('.facet span').click()
+  await page.getByLabel('级别和字段筛选').click()
+  await page.locator('.filter-menu .facet span').click()
   await expect(page.locator('.event')).toHaveCount(1)
   await expect(input).toHaveValue('A002')
   await page.locator('.select').first().click()

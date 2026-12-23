@@ -26,7 +26,7 @@
 .advanced .level-options button[aria-pressed=true]{border-color:var(--mint)}
 @container (max-width:680px){
  .search{gap:3px}
- .search button span,.search .draft{display:none}
+ .search>button span,.quick-filter>button span,.search .draft{display:none}
  .search-wrap .search button,.finder button{padding:0 3px}
 }
 .draft{white-space:nowrap;color:var(--amber)}
@@ -41,8 +41,8 @@
 .query-tags svg.tabler-icon,.facet svg.tabler-icon{width:14px;height:14px}
 .query-state{color:var(--mint)}
 .query-error{white-space:pre-wrap;max-height:70px;overflow:auto}
-.facet{border-top:1px solid var(--edge);margin:12px;padding-top:12px}
-.facet h3{font-size:12px;color:var(--muted);margin:0 10px 6px}
+.facet{border-top:1px solid var(--edge);padding-top:8px}
+.facet summary{font-size:12px;color:var(--secondary);margin:0 6px 6px;cursor:pointer}
 .facet button{font-size:12px;min-width:0;height:28px;padding:0 6px;border-radius:5px}
 .facet button:hover{background:var(--hover)}
 .facet button:first-child{flex:1;justify-content:start;padding-left:10px}
@@ -75,8 +75,16 @@ main>.tabs{container-type:inline-size;gap:14px}
 .tabs .level-filter button{height:26px;padding:0 6px;gap:5px;font-size:12px;border:0;border-radius:5px}
 .level-filter button:hover{background:var(--hover)}
 .level-filter button[aria-pressed=true],.level-filter button[aria-expanded=true]{background:var(--active);color:var(--mint)}
-.level-strip+.filter-toggle span{display:none}
-.filter-menu{position:absolute;left:0;top:calc(100% + 6px);z-index:2;width:256px;max-height:min(42vh,340px);overflow:auto;padding:8px;background:var(--raised);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 24px #0004}
+.filter-toggle:has(b){color:var(--mint);background:var(--active)}
+.filter-heading{display:flex;align-items:center;padding-left:6px;font-size:13px;font-weight:600}
+.filter-menu,.quick-options{position:absolute;top:calc(100% + 6px);z-index:2;padding:8px;background:var(--raised);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 24px #0004}
+.filter-menu{left:0;width:256px;max-height:min(42vh,340px);overflow:auto}
+.quick-filter{position:relative;flex:none}
+.quick-options{right:0;width:216px;display:grid;gap:2px}
+.search .quick-options button{height:32px;padding:0 8px}
+@container (max-width:680px){
+ .quick-options{right:-80px}
+}
 .level-options{flex-wrap:wrap}
 .level-options button{max-width:100%}
 .level-options span{overflow:hidden;text-overflow:ellipsis}
@@ -86,16 +94,15 @@ main>.tabs{container-type:inline-size;gap:14px}
 }
 @container (max-width:960px){
  .level-strip:has(button:nth-child(5)){display:none}
- .level-strip:has(button:nth-child(5))+.filter-toggle span{display:inline}
 }
 @container (max-width:780px){
  .level-strip{display:none}
- .level-strip+.filter-toggle span{display:inline}
 }
 @container (max-width:600px){
  .level-filter{padding-left:4px}
  .filter-menu{left:-90px;max-height:35vh}
  .tabs .level-filter button.filter-toggle{padding:0 2px;gap:0}
+ .filter-toggle span{display:none}
 }
 @media(max-width:520px){
  main>.tabs{gap:8px}

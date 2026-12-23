@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {IconSearch,IconFilter,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock} from '@tabler/icons-react'
+import {IconSearch,IconFilter,IconBolt,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock} from '@tabler/icons-react'
 const invoke=window.__TAURI__.core.invoke
 const keyword={text:'',field:'',regex:false,sensitive:false}
 export const initial={...keyword,locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
@@ -19,7 +19,7 @@ function normalizeSummary(value){
   const facets=Object.fromEntries(Object.entries(summary.facets&&typeof summary.facets==='object'?summary.facets:{}).map(([field,entries])=>[
     field,Array.isArray(entries)?entries.filter(entry=>Array.isArray(entry)&&entry.length>1):[]
   ]))
-  return {...summary,facets,levels:summary.levels&&typeof summary.levels==='object'?summary.levels:{},bins:Array.isArray(summary.bins)?summary.bins:[],errors:Array.isArray(summary.errors)?summary.errors:[]}
+  return {...summary,facets,levels:summary.levels&&typeof summary.levels==='object'?summary.levels:Object.fromEntries(facets.level??[]),bins:Array.isArray(summary.bins)?summary.bins:[],errors:Array.isArray(summary.errors)?summary.errors:[]}
 }
 function normalizeProgress(value,previous,find){
   const progress=value&&typeof value==='object'?value:{}
@@ -132,19 +132,19 @@ export function useSearch(files,revision,reset,warn,frozen){
     clear:()=>{cancel(true);reset();setPrevious(applied);setApplied({...initial,sort:automatic});setResult(null);setError('');if(small)submit({...initial,sort:automatic},false)}}
 }
 
-export function Facets({search,skipLevel=false}){
-  const {applied,result,toggle}=search
-  if(!result)return null
-  return Object.entries(search.choices).map(([field,entries])=>entries.length>0&&(!skipLevel||field!=='level')&&
-    <section className="facet" key={field}>
-      <h3>{names[field]}</h3>
-      {entries.map(value=><div key={value}>
-        <button aria-pressed={!!applied.include[field]?.includes(value)} onClick={()=>toggle('include',field,value)}>
-          <span className={field==='level'?value:''}>{value}</span><small className="push">{fmt(result.facets[field]?.find(([name])=>name===value)?.[1]??0)}</small>
-        </button>
-        <button title={'排除 '+value} onClick={()=>toggle('exclude',field,value)}><IconMinus/></button>
-      </div>)}
-    </section>)
+function Facet({search,field,entries,counts,children}){
+  const {applied,result,toggle,progress}=search
+  return <details className="facet" open>
+    <summary>{names[field]}</summary>
+    {children}
+    {entries.map(value=><div key={value}>
+      <button disabled={!!progress} aria-pressed={!!applied.include[field]?.includes(value)} onClick={()=>toggle('include',field,value)}>
+        <span className={field==='level'?value:''}>{value}</span>
+        {result&&<small className="push">{fmt(counts[value]??0)}</small>}
+      </button>
+      <button disabled={!!progress} aria-pressed={!!applied.exclude[field]?.includes(value)} title={'排除 '+value} onClick={()=>toggle('exclude',field,value)}><IconMinus/></button>
+    </div>)}
+  </details>
 }
 
 const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
@@ -169,7 +169,8 @@ export function LevelFilter({search}){
       document.removeEventListener('keydown',dismiss,true)
     }
   },[open])
-  const counts=result?.levels??Object.fromEntries(result?.facets.level??[])
+  const counts=result?.levels??{}
+  const filterCount=[...Object.values(applied.include),...Object.values(applied.exclude)].flat().length
   const chosen=applied.include.level??[]
   const excluded=applied.exclude.level??[]
   const levels=new Set([...Object.keys(counts),...chosen,...excluded])
@@ -181,19 +182,23 @@ export function LevelFilter({search}){
     delete exclude.level
     submit({...applied,include,exclude})
   }
-  const buttons=<>
-    <button aria-pressed={!active} disabled={!!progress} onClick={clearLevels}>全部 {result&&fmt(result.levelTotal??result.count)}</button>
-    {options.map(level=><button key={level} aria-pressed={chosen.includes(level)} disabled={!!progress}
-      onClick={()=>toggle('include','level',level)}><span className={commonLevels.includes(level)?level:''}>{level}</span>{result&&fmt(counts[level]??0)}</button>)}
-  </>
+  const all=<button aria-pressed={!active} disabled={!!progress} onClick={clearLevels}>全部 {result&&fmt(result.levelTotal??result.count)}</button>
   return <div ref={root} className="level-filter">
-    {result&&options.length>0&&options.length<=5&&options.every(level=>commonLevels.includes(level))&&<div className="level-strip">{buttons}</div>}
+    {result&&options.length>0&&options.length<=5&&options.every(level=>commonLevels.includes(level))&&<div className="level-strip">
+      {all}
+      {options.map(level=><button key={level} aria-pressed={chosen.includes(level)} disabled={!!progress}
+        onClick={()=>toggle('include','level',level)}><span className={level}>{level}</span>{fmt(counts[level]??0)}</button>)}
+    </div>}
     <button className="filter-toggle" aria-label="级别和字段筛选" aria-expanded={open} onClick={()=>setOpen(!open)}>
-      <span>级别</span><IconChevronDown/>
+      <IconFilter/><span>筛选</span>{filterCount>0&&<b>{filterCount}</b>}
     </button>
     {open&&<div className="filter-menu">
-      <div className="level-options">{buttons}</div>
-      <Facets search={search} skipLevel/>
+      <div className="filter-heading">字段筛选
+        <button className="push" disabled={!filterCount||!!progress} onClick={()=>submit({...applied,include:{},exclude:{}})}>清空</button>
+      </div>
+      {options.length>0&&<Facet search={search} field="level" entries={options} counts={counts}>{all}</Facet>}
+      {result&&Object.entries(search.choices).map(([field,entries])=>field!=='level'&&entries.length>0&&
+        <Facet key={field} search={search} field={field} entries={entries} counts={Object.fromEntries(result.facets[field]??[])}/>)}
     </div>}
   </div>
 }
@@ -258,6 +263,11 @@ function Advanced({draft,choices,apply,close,error}){
   </form>
 }
 
+const shortcuts=[
+  ['错误与异常','level IN (ERROR, FATAL)','ERROR / FATAL'],
+  ['慢 SQL','kind = sql AND duration >= 500ms','≥ 500 ms'],
+  ['慢接口','kind = http AND duration >= 1s','≥ 1 s']
+]
 export function SearchBar({search,jump}){
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
   const [edits,setEdits]=useState(null)
@@ -293,6 +303,7 @@ export function SearchBar({search,jump}){
       }
     }
     function outside(event){
+      if(panel==='quick'&&!event.target.closest('.quick-filter'))setPanel('')
       if(panel==='advanced'&&!root.current.contains(event.target))setPanel('')
     }
     document.addEventListener('keydown',key,true)
@@ -316,6 +327,7 @@ export function SearchBar({search,jump}){
     if(await submit({...applied,locate:term}))setFind(current=>current===term?null:current)
   }
   const advanced=panel==='advanced'
+  const quick=panel==='quick'
   const timeOpen=panel==='time'
   return <>
     <div className="search-wrap" ref={root}>
@@ -325,6 +337,15 @@ export function SearchBar({search,jump}){
         <input ref={main} type="search" aria-label="查询内容" placeholder="搜索日志内容，按回车筛选…" value={draft.text} onChange={event=>update({text:event.target.value})}/>
         {edits&&<small className="draft">回车应用</small>}
         <MatchOptions term={draft} update={update}/>
+        <div className="quick-filter">
+          <button type="button" title="快捷筛选" aria-label="快捷筛选" aria-expanded={quick} onClick={()=>setPanel(quick?'':'quick')}><IconBolt/><span>快捷筛选</span></button>
+          {quick&&<div className="quick-options">
+            {shortcuts.map(([title,expression,hint])=>
+              <button key={title} type="button" aria-pressed={applied.expression===expression} onClick={()=>{setPanel('');submit({...applied,expression})}}>
+                <span>{title}</span><small className="push">{hint}</small>
+              </button>)}
+          </div>}
+        </div>
         <button type="button" title="高级筛选" aria-label="高级筛选" aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>高级筛选</span></button>
         <button type="button" title="查找 (Ctrl/⌘ + F)" aria-label="查找" aria-expanded={!!term} onClick={term?closeFind:openFind}><IconFileSearch/><span>查找</span></button>
         <button title="时间范围" type="button" aria-pressed={timeOpen} onClick={()=>setPanel(timeOpen?'':'time')}><IconClock/></button>

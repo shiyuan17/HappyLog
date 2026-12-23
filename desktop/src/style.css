@@ -17,12 +17,9 @@ body{font-family:Inter,'PingFang SC','Microsoft YaHei',sans-serif;background:#10
 .app.compact{--row:32px}
 [data-tauri-drag-region]{user-select:none}
 [data-tauri-drag-region] .brand{pointer-events:none}
-.mac aside header,.mac .welcome header,.mac.collapsed main>header{padding-left:88px}
-.mac aside .brand{font-size:17px;gap:6px}
-.mac aside .brand img{width:23px;height:23px}
-.mac aside header{padding-right:8px}
-.mac aside header,.mac .welcome header{position:relative}
-.mac aside header .brand{position:static;transform:none;margin:0}
+.mac.collapsed main>header{padding-left:88px}
+.welcome header{position:relative}
+.welcome header .brand{position:absolute;left:50%;transform:translateX(-50%)}
 .window-controls{position:absolute;right:0;top:0;display:flex;height:50px;z-index:1}
 .window-controls button{width:40px;font-size:16px;-webkit-app-region:no-drag}
 .window-controls button:hover{background:var(--hover)}
@@ -78,7 +75,10 @@ button.primary:hover:not(:disabled){background:#80ead6;color:#102822}
 .art i:nth-child(3){width:75px}
 .art div:last-child i:nth-child(3){width:45px}
 aside{position:relative;background:var(--side);border-right:1px solid var(--edge);width:var(--sidebar-width,220px);flex:none}
-aside header{padding:0 20px}
+aside header{height:40px;justify-content:flex-end;gap:4px;padding:0 12px}
+.side-brand{display:flex;align-items:center;height:48px;flex:none;padding:0 22px}
+.side-brand .brand{font-size:19px;gap:8px}
+.side-brand img{width:26px;height:26px}
 .sidebar-resizer{position:absolute;top:0;right:-4px;bottom:0;width:8px;cursor:col-resize;z-index:2;touch-action:none}
 .sidebar-resizer:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
 .drawer-backdrop{display:none}
@@ -87,7 +87,7 @@ aside header{padding:0 20px}
 .all{justify-content:start;height:40px;gap:12px}
 .all[aria-pressed=true],.selected,.selected:hover{background:var(--active);color:var(--mint)}
 .caption{margin:12px 16px 0;border-top:1px solid var(--edge);padding:12px 0 0 6px;display:flex;align-items:center}
-.sources{flex:1;overflow:auto}
+.sources{flex:1;min-height:0;overflow:auto}
 .source{display:grid;grid-template-columns:minmax(0,1fr) 24px 24px;align-items:center;padding:7px 8px 7px 12px;margin-top:4px}
 .source button.icon{width:24px;height:24px;color:var(--muted)}
 .source .icon svg{width:14px}
@@ -166,7 +166,6 @@ dialog footer{height:64px}
 [role=alert]{background:var(--raised);padding:12px 20px;color:var(--red);max-height:25vh;overflow:auto}
 .warning{position:absolute;bottom:48px;right:20px;display:flex;gap:14px;max-width:90%;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 28px #0003}
 @media(max-width:1080px){
- .mac aside .brand img{display:none}
  .app{--pad:16px}
  main{--col-time:113px;--col-level:70px;--col-service:92px;--col-trace:84px;--col-duration:80px}
  aside{width:var(--sidebar-width,195px)}
@@ -188,6 +187,8 @@ dialog footer{height:64px}
  .stream{grid-template-columns:44px 1fr}
 }
 @media(max-width:520px){
+ .windows .welcome .brand{font-size:16px;gap:5px}
+ .windows .welcome .brand img{width:22px;height:22px}
  .mac main>header,.windows main>header{gap:5px}
  .windows main>header .btn,.mac main>header .btn{padding:0 6px}
  .app{--pad:10px}
