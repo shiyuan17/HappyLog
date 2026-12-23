@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {IconSearch,IconFilter,IconBolt,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock} from '@tabler/icons-react'
+import {IconSearch,IconFilter,IconBolt,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock,IconPencil,IconArrowLeft} from '@tabler/icons-react'
 const invoke=window.__TAURI__.core.invoke
 const keyword={text:'',field:'',regex:false,sensitive:false}
 export const initial={...keyword,locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
@@ -7,7 +7,7 @@ function narrow(options){
   const {text,field,sensitive,regex,within,locate}=options
   return {...options,...locate,locate:null,within:text?[...within,{text,field,sensitive,regex}]:within}
 }
-const names={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',status:'状态码',kind:'类型 · kind',type:'类型 · type'}
+const names={time:'时间',level:'级别',method:'请求方法',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',status:'状态码',kind:'类型 · kind',type:'类型 · type'}
 const fmt=value=>value.toLocaleString('zh-CN')
 const localClock=new Intl.DateTimeFormat('zh-CN',{hourCycle:'h23',fractionalSecondDigits:3,hour:'2-digit',minute:'2-digit',second:'2-digit'})
 const localDate=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit'})
@@ -114,6 +114,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     }else submit({...applied,manual:true,sort:field,desc:applied.sort===field?!applied.desc:field==='duration',second:'',second_desc:false})
   }
   function toggle(group,field,value){
+    if(field==='method')value=value.toUpperCase()
     const options={...applied}
     for(const side of ['include','exclude']){
       const current=applied[side][field]||[]
@@ -148,6 +149,7 @@ function Facet({search,field,entries,counts,children}){
 }
 
 const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
+const commonMethods=['GET','POST','PUT','DELETE']
 export function LevelFilter({search}){
   const {applied,result,toggle,submit,progress}=search
   const [open,setOpen]=useState(false)
@@ -223,7 +225,7 @@ function Advanced({draft,choices,apply,close,error}){
   }
   function reset(){
     setField('');setCustom(false);setExpression('')
-    const keep=group=>Object.fromEntries(Object.entries(group).filter(([key])=>!['service','trace','level'].includes(key)))
+    const keep=group=>Object.fromEntries(Object.entries(group).filter(([key])=>!['service','trace','level','method'].includes(key)))
     setInclude(keep(include));setExclude(keep(exclude))
   }
   return <form className="advanced" aria-label="高级筛选条件" onSubmit={event=>{
@@ -240,14 +242,17 @@ function Advanced({draft,choices,apply,close,error}){
       <option value="custom">自定义字段路径</option>
     </select></label>
     {custom&&<label>字段路径<input required pattern=".*\\S.*" placeholder="例如 request.id" value={field} onChange={event=>setField(event.target.value)}/></label>}
-    <div className="advanced-levels">日志级别<div className="level-options">
-      {[...new Set([...commonLevels,...choices.level||[],...include.level||[]])].map(level=>{
-        const levels=include.level||[]
-        const selected=levels.includes(level)
-        return <button type="button" className={level} key={level} aria-pressed={selected}
-          onClick={()=>change('level',selected?levels.filter(item=>item!==level):[...levels,level])}>{level}</button>
-      })}
-    </div></div>
+    {[['level','日志级别',commonLevels],['method','请求方法',commonMethods]].map(([key,label,defaults])=>{
+      const values=include[key]||[]
+      const options=key==='method'?defaults:[...new Set([...defaults,...choices[key]||[],...values])]
+      return <div key={key} className="advanced-levels" role="group" aria-label={label}>{label}<div className="level-options">
+        {options.map(value=>{
+          const selected=values.includes(value)
+          return <button type="button" className={key==='level'?value:undefined} key={value} aria-pressed={selected}
+            onClick={()=>change(key,selected?values.filter(item=>item!==value):[...values,value])}>{value}</button>
+        })}
+      </div></div>
+    })}
     {['service','trace'].map(key=><label key={key}>{names[key]}
       {include[key]?.length>1?<div className="level-options">{include[key].map(value=>
         <button type="button" key={value} onClick={()=>change(key,include[key].filter(item=>item!==value))}>{value}<IconX/></button>
@@ -263,11 +268,76 @@ function Advanced({draft,choices,apply,close,error}){
   </form>
 }
 
-const shortcuts=[
-  ['错误与异常','level IN (ERROR, FATAL)','ERROR / FATAL'],
-  ['慢 SQL','kind = sql AND duration >= 500ms','≥ 500 ms'],
-  ['慢接口','kind = http AND duration >= 1s','≥ 1 s']
-]
+const quickTitles={errors:'错误与异常',sql:'慢 SQL',http:'慢接口'}
+const quickDefaults={
+  errors:{levels:['ERROR','FATAL']},
+  sql:{operator:'>=',value:500,unit:'ms'},
+  http:{operator:'>=',value:1,unit:'s'}
+}
+function readQuickFilters(){
+  try{
+    const saved=JSON.parse(localStorage.getItem('quickFilters'))
+    return {...quickDefaults,...saved}
+  }catch{return quickDefaults}
+}
+function QuickFilters({active,apply}){
+  const [filters,setFilters]=useState(readQuickFilters)
+  const [editing,setEditing]=useState('')
+  const [draft,setDraft]=useState(null)
+  if(!editing)return <div className="quick-options">
+    {Object.entries(quickTitles).map(([key,title])=>{
+      const {levels,operator,value,unit}=filters[key]
+      const expression=levels?'level IN ('+levels.join(', ')+')':'kind = '+key+' AND duration '+operator+' '+value+unit
+      const hint=levels?levels.join(' / '):(operator==='>='?'≥':'>')+' '+value+' '+unit
+      return <div key={key} className="quick-row">
+        <button type="button" aria-pressed={active===expression} onClick={()=>apply(expression)}>
+          <span>{title}</span><small className="push" title={hint}>{hint}</small>
+        </button>
+        <button type="button" title={'编辑'+title} aria-label={'编辑'+title} onClick={()=>{setEditing(key);setDraft(filters[key])}}><IconPencil/></button>
+      </div>
+    })}
+  </div>
+  const {levels,operator,value,unit}=draft
+  const valid=levels?levels.length>0:Number.isFinite(+value)&&+value>0
+  function save(){
+    if(!valid)return
+    const next={...filters,[editing]:levels?draft:{...draft,value:+value}}
+    localStorage.setItem('quickFilters',JSON.stringify(next))
+    setFilters(next);setEditing('')
+  }
+  function convert(nextUnit){
+    const converted=value===''?'':Number((nextUnit==='s'?value/1000:value*1000).toPrecision(15))
+    setDraft({...draft,unit:nextUnit,value:converted})
+  }
+  return <div className="quick-options quick-editor">
+    <div className="inline">
+      <button type="button" title="返回快捷筛选" onClick={()=>setEditing('')}><IconArrowLeft/></button>
+      <strong>编辑{quickTitles[editing]}</strong>
+    </div>
+    <div>{levels?'日志级别':'耗时阈值'}</div>
+    {levels?<div className="quick-levels">{commonLevels.map(level=>{
+      const selected=levels.includes(level)
+      return <button type="button" key={level} aria-pressed={selected} onClick={()=>
+        setDraft({levels:commonLevels.filter(item=>item===level?!selected:levels.includes(item))})}>{level}</button>
+    })}</div>:<div className="quick-duration">
+      <select aria-label="比较符" value={operator} onChange={event=>setDraft({...draft,operator:event.target.value})}>
+        <option value=">=">≥</option><option value=">">&gt;</option>
+      </select>
+      <input autoFocus type="number" step="any" aria-label="耗时阈值" value={value} aria-invalid={!valid}
+        onChange={event=>setDraft({...draft,value:event.target.value})}
+        onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();save()}}}/>
+      <select aria-label="时间单位" value={unit} onChange={event=>convert(event.target.value)}>
+        <option>ms</option><option>s</option>
+      </select>
+    </div>}
+    {!valid&&<small role="alert">{levels?'请至少选择一个日志级别':'耗时必须大于 0'}</small>}
+    <div className="inline">
+      <button type="button" onClick={()=>setDraft(quickDefaults[editing])}>恢复默认</button>
+      <button type="button" className="push" onClick={()=>setEditing('')}>取消</button>
+      <button type="button" className="primary" disabled={!valid} onClick={save}>保存</button>
+    </div>
+  </div>
+}
 export function SearchBar({search,jump}){
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
   const [edits,setEdits]=useState(null)
@@ -339,12 +409,7 @@ export function SearchBar({search,jump}){
         <MatchOptions term={draft} update={update}/>
         <div className="quick-filter">
           <button type="button" title="快捷筛选" aria-label="快捷筛选" aria-expanded={quick} onClick={()=>setPanel(quick?'':'quick')}><IconBolt/><span>快捷筛选</span></button>
-          {quick&&<div className="quick-options">
-            {shortcuts.map(([title,expression,hint])=>
-              <button key={title} type="button" aria-pressed={applied.expression===expression} onClick={()=>{setPanel('');submit({...applied,expression})}}>
-                <span>{title}</span><small className="push">{hint}</small>
-              </button>)}
-          </div>}
+          {quick&&<QuickFilters active={applied.expression} apply={expression=>{setPanel('');submit({...applied,expression})}}/>}
         </div>
         <button type="button" title="高级筛选" aria-label="高级筛选" aria-expanded={advanced} onClick={()=>setPanel(advanced?'':'advanced')}><IconFilter/><span>高级筛选</span></button>
         <button type="button" title="查找 (Ctrl/⌘ + F)" aria-label="查找" aria-expanded={!!term} onClick={term?closeFind:openFind}><IconFileSearch/><span>查找</span></button>
