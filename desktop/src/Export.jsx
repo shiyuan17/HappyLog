@@ -37,7 +37,16 @@ export default function Export({range,close,clear,refresh}){
   const dialog=useDialog(cancel)
   const [one,setOne]=useState(!!range.selected)
   const [partial,setPartial]=useState(false)
-  const [jsonl,setJsonl]=useState(true)
+  const [format,setFormat]=useState('jsonl')
+  const jsonl=format==='jsonl'
+  async function report(format){
+    const {token,ids,conditions,bookmarks}=range
+    setSaving(true);setFailed(false);setMessage('')
+    try{
+      const result=await invoke('export_report',{request:{token,ids,conditions,bookmarks,format}})
+      if(result)setMessage('排障报告已生成')
+    }catch(reason){setFailed(true);setMessage(String(reason))}finally{setSaving(false)}
+  }
   const [original,setOriginal]=useState(false)
   const [preview,setPreview]=useState(null)
   const [storage,setStorage]=useState(null)
@@ -65,7 +74,7 @@ export default function Export({range,close,clear,refresh}){
     setSaving(true);setWritten(0);setMessage('');setFailed(false)
     const timer=setInterval(()=>invoke('export_progress',{cancel:false}).then(setWritten),180)
     try{
-      const count=await invoke('write_export',{version:preview.version,jsonl,original})
+      const count=await invoke('write_export',{version:preview.version,jsonl,original,...(['csv','tsv'].includes(format)?{format,columns:range.columns}:{})})
       if(count!=null){setMessage('导出完成 · '+count.toLocaleString()+' 条');setPreview(null)}
     }catch(reason){
       setMessage(String(reason)+'。请另选新文件名重试。')
@@ -89,10 +98,13 @@ export default function Export({range,close,clear,refresh}){
         {range.conditions.length>0&&<p>当前条件　{range.conditions.join(' · ')}</p>}
         {range.hits!=null&&<p>查找命中 {range.hits.toLocaleString()} 条。「当前列表全部」也包含未命中项。仅导出命中项请返回列表切换为筛选。</p>}
         {range.incomplete&&!one&&<label className="check"><input type="checkbox" checked={partial} onChange={event=>setPartial(event.target.checked)}/>仅导出已处理部分，或关闭后等待来源就绪</label>}
-        <label>格式<select value={jsonl?'jsonl':'txt'} onChange={event=>setJsonl(event.target.value==='jsonl')}>
+        <label>格式<select value={format} onChange={event=>setFormat(event.target.value)}>
           <option value="jsonl">JSONL · 原文、字段、来源及位置</option>
+          <option value="csv">CSV · 当前可见列</option><option value="tsv">TSV · 当前可见列</option>
           <option value="txt">TXT · 原文、来源及位置</option>
         </select></label>
+        <h3>生成排障报告 · 全部匹配记录与书签（强制脱敏）</h3>
+        <div className="lineup"><button className="btn" onClick={()=>report('md')}>Markdown 报告</button><button className="btn" onClick={()=>report('html')}>HTML 报告</button></div>
         <Privacy refresh={()=>{refresh();retry(value=>value+1)}}/>
         {preview&&<>
           <h3>已固定 {preview.total.toLocaleString()} 条 · 首条脱敏预览</h3>

@@ -1,3 +1,4 @@
+import Compare from './Compare'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import logo from './happylog.svg'
@@ -50,7 +51,7 @@ const PAGE=64
 const modes=[['表格',IconTable],['原文',IconTerminal2],['键值',IconListDetails]]
 const fmt=n=>Number(n??0).toLocaleString('zh-CN')
 const sum=files=>files.reduce((n,f)=>n+Number(f.count??0),0)
-const canFollow=item=>!item.temporary&&(item.live||item.encoding==='UTF-8'&&!['array','xml','evtx'].includes(item.rule?.format))
+const canFollow=item=>!item.temporary&&(item.live||!['array','xml','evtx'].includes(item.rule?.format))
 const SIDEBAR_MIN=180
 const SIDEBAR_MAX=420
 const clampSidebar=value=>Math.min(SIDEBAR_MAX,Math.max(SIDEBAR_MIN,value))
@@ -269,7 +270,10 @@ function App(){
   const scanning=!result&&subset.some(f=>!f.done&&!f.cancelled&&!f.issue)
   const failed=result?result.errors?.length>0:subset.some(f=>f.issue||f.cancelled)
   function prepareExport(){
-    setRange({ids:subset.map(item=>item.id),token:result?.token,selected:current?[current.id,current.line]:null,incomplete:scanning||failed,filtered:search.filtered,count,hits:applied.locate?result?.hits:null,conditions:search.chips.map(([label])=>label)})
+    setRange({columns:fields.map(([key])=>key),bookmarks:Object.entries(marks).map(([key,note])=>{
+      const [id,line]=key.split('-').map(Number)
+      return {id,line,note}
+    }),ids:subset.map(item=>item.id),token:result?.token,selected:current?[current.id,current.line]:null,incomplete:scanning||failed,filtered:search.filtered,count,hits:applied.locate?result?.hits:null,conditions:search.chips.map(([label])=>label)})
   }
   function updateMarks(updated){
     setMarks(updated)
@@ -299,7 +303,7 @@ function App(){
   async function workspace(action,confirmed=false){
     if(action==='open'&&files.length&&!confirmed){setConfirm({message:'打开工作区会替换当前来源及未保存的排障记录。继续打开？',onConfirm:()=>workspace(action,true)});return}
     try{
-      const view={...snapshot,source,query:applied,start,selected,detailsOpen,scroll:list.current?.scrollTop}
+      const view={...snapshot,source,facetFields:applied.facet_fields??[],query:applied,start,selected,detailsOpen,scroll:list.current?.scrollTop}
       const response=await invoke('workspace',{action,view:action==='open'?null:view})
       if(!response)return
       setTool('');setDrawer(false)
@@ -325,7 +329,7 @@ function App(){
       setWrap(loaded.wrap);setHighlights(loaded.highlights);setBaselineRow(null);toggleSplit(false);setLayout(loaded.layout);setCompact(loaded.compact);setCollapsed(loaded.collapsed);setMode(loaded.mode)
       setMarks(loaded.marks);setSaved(loaded.saved);updateSidebarWidth(loaded.sidebarWidth)
       setBaseline(fingerprint(status.files,loaded));previous.current={};initialRules.current.clear()
-      search.restore({...initial,...state.query})
+      search.restore({...initial,facet_fields:state.facetFields??[],...state.query})
       restored.current=status.warnings.length?null:state
       setRevision(value=>value+1)
       if(status.warnings.length)warn(status.warnings.join('\n'))
@@ -371,7 +375,7 @@ function App(){
     poll()
     return ()=>{stop=true;clearTimeout(timer)}
   },[])
-  const signature=result?.token??JSON.stringify(subset.map(f=>[f.id,Math.min(f.count,start+PAGE),f.cached,f.rule,f.issue,f.live?.revision]))
+  const signature=result?.token!=null?result.token+':'+result.count:JSON.stringify(subset.map(f=>[f.id,Math.min(f.count,start+PAGE),f.cached,f.rule,f.issue,f.live?.revision]))
   useEffect(()=>{
     if(follow)setStart(Math.max(0,Math.floor((count-1)/PAGE)*PAGE))
     else if(start>=count&&start>0)setStart(0)
@@ -634,6 +638,7 @@ function App(){
           <div className="push">{toggle}</div>
           <button className="icon desktop-action" title="实时跟随" disabled={!subset.some(canFollow)} onClick={()=>setTool('live')}><IconActivityHeartbeat/></button>
           <button className="icon desktop-action" title="导出" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/></button>
+          <button className="btn compare-open" onClick={()=>setTool('compare')}>对比</button>
           <button className="btn" title="调用分析" disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}>分析</button>
           <button className="btn" title="解析规则" disabled={!(file||subset[0])||!!(file||subset[0])?.live} onClick={()=>setRules(file||subset[0])}><IconAdjustmentsHorizontal/><span>解析规则</span></button>
           {choose}
@@ -732,6 +737,16 @@ function App(){
         <button className="btn primary">打开粘贴内容</button>
       </form>
     </Panel>}
+    {tool==='compare'&&<Compare files={files} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={row=>{
+      if(!row)return
+      setTool('')
+      locate({kind:'line',id:row.id,line:row.line}).catch(()=>{
+        focusSource(row.id)
+        search.restore({...initial,pins:[[row.id,row.line]]},false)
+        restored.current={start:0,selected:keyOf(row),detailsOpen:true}
+        setRevision(value=>value+1)
+      })
+    }}/>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
     {tool==='workspace'&&<Panel title="更多操作" close={()=>setTool('')}>
       <div className="workspace-actions">

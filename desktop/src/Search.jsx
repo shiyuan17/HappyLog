@@ -1,8 +1,10 @@
+import QueryInput,{StatsTable,useValues} from './QueryInput'
+import MetricsChart from './MetricsChart'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconSearch,IconFilter,IconBolt,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock,IconPencil,IconArrowLeft} from '@tabler/icons-react'
 const invoke=window.__TAURI__.core.invoke
 const keyword={text:'',field:'',regex:false,sensitive:false}
-export const initial={...keyword,locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
+export const initial={...keyword,facet_fields:[],locate:null,within:[],expression:'',include:{},exclude:{},range:null,sort:'',manual:false,desc:false,second:'',second_desc:false}
 function narrow(options){
   const {text,field,sensitive,regex,within,locate}=options
   return {...options,...locate,locate:null,within:text?[...within,{text,field,sensitive,regex}]:within}
@@ -108,9 +110,22 @@ export function useSearch(files,revision,reset,warn,frozen){
   },[scope])
   useEffect(()=>{
     if(frozen||!generation||!active||generation===active.generation||progress||error)return
-    const refresh=setTimeout(()=>submit(applied,false),applied.sort?1000:100)
-    return ()=>clearTimeout(refresh)
-  },[!!generation&&generation!==active?.generation,active?.token,frozen,!!progress,!!error])
+    let valid=true
+    const refresh=setTimeout(async()=>{
+      try{
+        const update=await invoke('refresh_live_query',{token:active.token})
+        if(!valid)return
+        if(update?.incremental&&update.summary){
+          const summary=normalizeSummary(update.summary)
+          setResult({...active,...summary,generation,visible})
+          setChoices(Object.fromEntries(Object.entries(summary.facets).map(([key,items])=>[key,items.map(([value])=>value)])))
+          return
+        }
+      }catch{}
+      if(valid)submit(applied,false)
+    },applied.sort?1000:100)
+    return ()=>{valid=false;clearTimeout(refresh)}
+  },[!!generation&&generation!==active?.generation,active?.generation,active?.token,frozen,!!progress,!!error])
   function sort(field,shift){
     if(shift&&applied.sort&&field!==applied.sort){
       submit({...applied,manual:true,second:field,second_desc:field===applied.second?!applied.second_desc:false})
@@ -138,8 +153,15 @@ export function useSearch(files,revision,reset,warn,frozen){
 
 function Facet({search,field,entries,counts,children}){
   const {applied,result,toggle,progress}=search
+  const [prefix,setPrefix]=useState('')
+  const remote=useValues(result?.token,prefix?field:null,prefix)
+  if(prefix){
+    entries=remote?.map(([value])=>value)??entries.filter(value=>value.toLowerCase().includes(prefix.toLowerCase()))
+    if(remote)counts=Object.fromEntries(remote)
+  }
   return <details className={'facet '+(field==='level'?'level-facet':'')} open>
-    <summary>{names[field]}</summary>
+    <summary>{names[field]??field}</summary>
+    <input aria-label={'搜索分面值 '+field} placeholder="搜索分面值…" value={prefix} onChange={event=>setPrefix(event.target.value)}/>
     {children}
     {entries.map(value=><div key={value}>
       <button disabled={!!progress} aria-pressed={!!applied.include[field]?.includes(value)} onClick={()=>toggle('include',field,value)}>
@@ -154,6 +176,11 @@ function Facet({search,field,entries,counts,children}){
 const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
 const commonMethods=['GET','POST','PUT','DELETE']
 export function LevelFilter({search}){
+  const [custom,setCustom]=useState('')
+  const fields=search.applied.facet_fields??[]
+  function updateFields(list){
+    submit({...applied,facet_fields:list});setCustom('')
+  }
   const {draft:applied,result,toggle,submit,progress}=search
   const [open,setOpen]=useState(false)
   const root=useRef(null)
@@ -201,8 +228,14 @@ export function LevelFilter({search}){
       <div className="filter-heading">字段筛选
         <button className="push" disabled={!filterCount||!!progress} onClick={()=>submit({...applied,include:{},exclude:{}})}>清空</button>
       </div>
+      <div className="facet-add">
+        <input list="known" aria-label="添加自定义分面" placeholder="添加自定义分面" value={custom} onChange={event=>setCustom(event.target.value)}/>
+        <datalist id="known">{result?.knownFields?.map(field=><option key={field}>{field}</option>)}</datalist>
+        <button disabled={!!progress||!custom.trim()||fields.includes(custom.trim())} onClick={()=>updateFields([...fields,custom.trim()])}>添加</button>
+        {fields.map(field=><button key={field} aria-label={'移除分面 '+field} onClick={()=>updateFields(fields.filter(name=>name!==field))}>{field} ×</button>)}
+      </div>
       {options.length>0&&<Facet search={search} field="level" entries={options} counts={counts}>{all}</Facet>}
-      {result&&Object.entries(search.choices).map(([field,entries])=>field!=='level'&&entries.length>0&&
+      {result&&Object.entries(search.choices).map(([field,entries])=>field!=='level'&&(entries.length>0||fields.includes(field))&&
         <Facet key={field} search={search} field={field} entries={entries} counts={Object.fromEntries(result.facets[field]??[])}/>)}
     </div>}
   </div>
@@ -213,7 +246,7 @@ function MatchOptions({term,update}){
     <button key={field} type="button" title={title} aria-pressed={term[field]} onClick={()=>update({[field]:!term[field]})}>{label}</button>)
 }
 
-function Advanced({draft,choices,apply,close,error}){
+function Advanced({result,draft,choices,apply,close,error}){
   const [field,setField]=useState(draft.field)
   const [custom,setCustom]=useState(!!field&&!Object.hasOwn(names,field))
   const [expression,setExpression]=useState(draft.expression)
@@ -265,7 +298,7 @@ function Advanced({draft,choices,apply,close,error}){
     </label>)}
     <datalist id="services">{choices.service?.map(service=><option key={service} value={service}/>)}</datalist>
     <details open={!!draft.expression}><summary>自定义条件表达式</summary>
-      <input aria-label="条件表达式" value={expression} onChange={event=>setExpression(event.target.value)} placeholder="service = report AND level IN (WARN, ERROR)"/>
+      <QueryInput value={expression} change={setExpression} choices={choices} result={result}/>
     </details>
     {notice&&<span role="status">{notice}</span>}
     {error&&!notice&&<small>{error}</small>}
@@ -344,6 +377,7 @@ function QuickFilters({active,apply}){
   </div>
 }
 export function SearchBar({search,jump}){
+  const [metrics,setMetrics]=useState(false)
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
   const {edits,setEdits,draft}=search
   const [chart,setChart]=useState(true)
@@ -367,7 +401,7 @@ export function SearchBar({search,jump}){
   }
   useEffect(()=>{
     function key(event){
-      if(event.isComposing||document.querySelector('dialog[open]'))return
+      if(event.isComposing||document.querySelector('dialog[open]')||event.target.closest('.query-editor')?.querySelector('[role=listbox]'))return
       if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='f'){
         event.preventDefault();openFind()
       }else if(event.key==='Escape'&&(panel||term)){
@@ -417,7 +451,7 @@ export function SearchBar({search,jump}){
         <button title="时间范围" type="button" aria-pressed={timeOpen} onClick={()=>setPanel(timeOpen?'':'time')}><IconClock/></button>
         <button title="时间分布" type="button" aria-pressed={chart} onClick={()=>setChart(!chart)}><IconChartHistogram/></button>
       </form>
-      {advanced&&<Advanced key={JSON.stringify([applied.include,applied.exclude,applied.expression])} draft={draft} choices={search.choices} apply={apply} close={()=>setPanel('')} error={error}/>}
+      {advanced&&<Advanced result={result} key={JSON.stringify([applied.include,applied.exclude,applied.expression])} draft={draft} choices={search.choices} apply={apply} close={()=>setPanel('')} error={error}/>}
       {term&&<form className="finder" aria-label="在结果中查找" onSubmit={event=>{event.preventDefault();locate(1)}}>
         <input autoFocus ref={finder} aria-label="查找内容" placeholder="在当前结果中查找" value={term.text}
           onChange={event=>setFind({...term,text:event.target.value})}
@@ -449,7 +483,10 @@ export function SearchBar({search,jump}){
       {previous&&<button className="push" title="撤销" onClick={()=>submit(previous)}><IconArrowBackUp/></button>}
       <button onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}>清空</button>
     </div>}
-    {chart&&result&&<Timeline search={search} key={result.token} result={result} apply={range=>apply({range})}/>}
+    {result?.statsTable&&<StatsTable key={'stats-'+result.token} table={result.statsTable}/>}
+    {chart&&result&&<div className="chart-switch"><button aria-pressed={!metrics} onClick={()=>setMetrics(false)}>日志分布</button><button aria-pressed={metrics} onClick={()=>setMetrics(true)}>指标趋势 (P50/P95/P99)</button></div>}
+    {chart&&result&&metrics&&<MetricsChart result={result} apply={apply}/>}
+    {chart&&result&&!metrics&&<Timeline search={search} key={result.token} result={result} apply={range=>apply({range})}/>}
     {chart&&search.canGenerate&&!progress&&<div className="time-note"><button onClick={()=>submit(applied)}>生成时间图和字段统计</button> · 将扫描当前来源，可取消</div>}
   </>
 }

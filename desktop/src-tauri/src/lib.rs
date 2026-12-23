@@ -3,15 +3,19 @@ mod clusters;
 mod document;
 mod engine;
 mod export;
-pub use export::{ExportPlan, ExportRequest, ExportStatus};
+pub use export::{Bookmark, ExportPlan, ExportRequest, ExportStatus, ReportRequest};
 mod archive;
 pub mod presets;
 pub mod privacy;
 pub use privacy::{PrivacyConfig, masked, privacy_config, strip_ansi};
-mod filter;
+mod compare;
+pub mod filter;
+mod metrics;
+pub use compare::CompareRequest;
 mod live;
 mod parse;
 mod query;
+mod waterfall;
 mod workspace;
 use encoding_rs::{Encoding, GB18030, UTF_8, UTF_16BE, UTF_16LE};
 use happylog_probe::Control;
@@ -52,6 +56,7 @@ struct Progress {
 pub struct Source {
     managed: Option<archive::Managed>,
     snapshot: Option<live::Snapshot>,
+    watermark: (u64, u64, u64),
     id: u32,
     path: PathBuf,
     meta: Option<Metadata>,
@@ -106,8 +111,8 @@ impl Source {
             "shift_jis" | "shift-jis" | "sjis" => encoding_rs::SHIFT_JIS,
             "windows-1252" | "windows1252" => encoding_rs::WINDOWS_1252,
             "utf8" => UTF_8,
-            "utf16le" => UTF_16LE,
-            "utf16be" => UTF_16BE,
+            "utf16le" | "utf-16le" => UTF_16LE,
+            "utf16be" | "utf-16be" => UTF_16BE,
             _ => return Err("不支持此编码".into()),
         };
         let logical = managed
@@ -143,6 +148,7 @@ impl Source {
             managed,
             meta: Some(meta),
             snapshot: None,
+            watermark: Default::default(),
             document: Default::default(),
             encoding,
             bom: bom as u64,
@@ -464,6 +470,7 @@ impl Source {
 pub struct Library {
     workspace: Option<PathBuf>,
     streams: live::Streams,
+    limits: live::Limits,
     base: Option<query::Base>,
     queries: [query::Queries; 3],
     sources: Vec<Arc<Source>>,
@@ -493,6 +500,7 @@ impl Default for Library {
         }
         Self {
             base: None,
+            limits: Default::default(),
             queries: Default::default(),
             workspace: None,
             streams: Default::default(),

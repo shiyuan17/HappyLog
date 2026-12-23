@@ -1,5 +1,5 @@
 use crate::{
-    Library, Result, Source, masked,
+    Library, Result, Source, clusters, privacy,
     query::{Fallible, Output},
 };
 use serde::Deserialize;
@@ -201,7 +201,7 @@ impl ExportPlan {
         for key in ["matched", "marks", "stamp"] {
             row.as_object_mut().unwrap().remove(key);
         }
-        if original { row } else { masked(row) }
+        if original { row } else { privacy::public(row) }
     }
     pub fn preview(&self) -> Result<Value> {
         let mut first = Value::Null;
@@ -219,34 +219,92 @@ impl ExportPlan {
         original: bool,
         status: &ExportStatus,
     ) -> Result<usize> {
+        self.save_format(
+            path,
+            if jsonl { "jsonl" } else { "txt" },
+            None,
+            original,
+            status,
+        )
+    }
+    pub fn save_format(
+        &self,
+        path: &Path,
+        format: &str,
+        columns: Option<Vec<String>>,
+        original: bool,
+        status: &ExportStatus,
+    ) -> Result<usize> {
+        let columns = columns.filter(|list| !list.is_empty()).unwrap_or_else(|| {
+            ["time", "level", "service", "trace", "duration", "message"]
+                .map(String::from)
+                .to_vec()
+        });
         let save = || -> Fallible<usize> {
             if path.exists() {
                 return Err("文件已存在，请更换名称".into());
             }
             let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("保存位置无效")?)?;
             let mut writer = BufWriter::new(temp.as_file_mut());
-            self.visit(|row| {
+            let delimited = match format {
+                "csv" | "tsv" => {
+                    if format == "csv" {
+                        writer.write_all(b"\xef\xbb\xbf")?
+                    }
+                    true
+                }
+                "txt" | "jsonl" => false,
+                _ => return Err("未知格式".into()),
+            };
+            let mut table = csv::WriterBuilder::new()
+                .delimiter(if format == "csv" { b',' } else { b'\t' })
+                .from_writer(&mut writer);
+            if delimited {
+                table.write_record(columns.iter().map(|key| privacy::display("", key)))?;
+            }
+            let emit = |row| -> Fallible<Value> {
                 if status.cancel.load(Relaxed) {
                     return Err("已取消导出".into());
                 }
-                let data = self.record(row, original);
-                if jsonl {
-                    serde_json::to_writer(&mut writer, &data)?;
-                    writeln!(writer)?
-                } else {
-                    writeln!(
-                        writer,
-                        "[{} #{} {}–{}] {}",
-                        data["source"].as_str().unwrap_or_default(),
-                        data["id"],
-                        data["line"],
-                        data["end"],
-                        crate::strip_ansi(data["raw"].as_str().unwrap_or_default())
-                    )?
-                }
-                status.written.fetch_add(1, Relaxed);
-                Ok(true)
-            })?;
+                Ok(self.record(row, original))
+            };
+            if delimited {
+                self.visit(|row| {
+                    let data = emit(row)?;
+
+                    table.write_record(columns.iter().map(|key| {
+                        let name = if key == "duration" { "ms" } else { key };
+                        let value = data.get(name).unwrap_or(&data["fields"][name]);
+                        crate::strip_ansi(&cell(value))
+                    }))?;
+
+                    status.written.fetch_add(1, Relaxed);
+                    Ok(true)
+                })?;
+                table.flush()?;
+            }
+            drop(table);
+            if !delimited {
+                self.visit(|row| {
+                    let data = emit(row)?;
+                    if format == "jsonl" {
+                        serde_json::to_writer(&mut writer, &data)?;
+                        writeln!(writer)?
+                    } else {
+                        writeln!(
+                            writer,
+                            "[{} #{} {}–{}] {}",
+                            data["source"].as_str().unwrap_or_default(),
+                            data["id"],
+                            data["line"],
+                            data["end"],
+                            crate::strip_ansi(data["raw"].as_str().unwrap_or_default())
+                        )?
+                    }
+                    status.written.fetch_add(1, Relaxed);
+                    Ok(true)
+                })?;
+            }
             writer.flush()?;
             drop(writer);
             temp.as_file().sync_all()?;
@@ -268,6 +326,252 @@ impl ExportPlan {
                 status.written.load(Relaxed),
                 self.total
             )
+        })
+    }
+}
+fn cell(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        _ => value.to_string(),
+    }
+}
+fn atomic<T>(path: &Path, write: impl FnOnce(&mut std::fs::File) -> Fallible<T>) -> Result<T> {
+    let save = || -> Fallible<T> {
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("保存位置无效")?)?;
+        let result = write(temp.as_file_mut())?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(path)?;
+        Ok(result)
+    };
+    save().map_err(|error| error.to_string())
+}
+
+#[derive(Deserialize)]
+pub struct Bookmark {
+    pub id: u32,
+    pub line: u64,
+    #[serde(default)]
+    pub note: String,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ReportRequest {
+    pub ids: Vec<u32>,
+    pub token: Option<u64>,
+    pub conditions: Vec<String>,
+    pub bookmarks: Vec<Bookmark>,
+    pub format: String,
+    pub title: Option<String>,
+}
+fn escape(text: &str) -> String {
+    privacy::display("", text)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+impl Library {
+    pub fn export_analysis(&self, token: u64, path: &Path, format: &str) -> Result<usize> {
+        let (_, active) = self.queries[1]
+            .current
+            .as_ref()
+            .filter(|(key, _)| *key == token)
+            .ok_or("分析已更新")?;
+        atomic(path, |file| {
+            let result = active.lock().unwrap();
+            let mut rows = vec![];
+            if let Some(groups) = result.summary["groups"]
+                .as_array()
+                .filter(|_| result.summary["analysisKind"] != "errors")
+            {
+                rows = groups.clone()
+            } else if result.summary["groups"].is_number() {
+                let mut stmt=result.db.prepare("SELECT service,label,total,first,last,traces FROM groups JOIN patterns ON patterns.rowid=pattern ORDER BY groups.rowid")?;
+                for row in stmt.query_map([],|row|Ok(json!({"service":row.get::<_,String>(0)?,"message":row.get::<_,String>(1)?,"total":row.get::<_,u64>(2)?,"first":row.get::<_,Option<i64>>(3)?,"last":row.get::<_,Option<i64>>(4)?,"traces":row.get::<_,usize>(5)?})))?{rows.push(row?)}
+            } else {
+                for start in (0..result.summary["count"].as_u64().unwrap_or_default() as usize)
+                    .step_by(crate::PAGE)
+                {
+                    rows.extend(
+                        result.page(start, None)?["rows"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .cloned(),
+                    )
+                }
+            }
+            let count = rows.len();
+            let data = privacy::public(json!({"stats":result.summary["stats"],"rows":rows}));
+            match format {
+                "json" => serde_json::to_writer_pretty(file, &data)?,
+                "csv" => {
+                    file.write_all(b"\xef\xbb\xbf")?;
+                    let mut writer = csv::Writer::from_writer(file);
+                    if let Some(first) = data["rows"][0].as_object() {
+                        writer.write_record(first.keys())?;
+                        for row in data["rows"].as_array().unwrap() {
+                            writer.write_record(first.keys().map(|key| cell(&row[key])))?;
+                        }
+                    }
+                    writer.flush()?;
+                }
+                _ => return Err("未知分析格式".into()),
+            }
+            Ok(count)
+        })
+    }
+    pub fn export_report(&self, request: ReportRequest, path: &Path) -> Result<Value> {
+        if !matches!(request.format.as_str(), "md" | "html") {
+            return Err("未知报告格式".into());
+        }
+        atomic(path, |file| {
+            let plan = self.export_plan(ExportRequest {
+                ids: request.ids,
+                token: request.token,
+                filtered: request.token.is_some(),
+                partial: true,
+                selected: None,
+            })?;
+            let mut sections = vec![];
+            let generated: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
+            let files = plan
+                .sources
+                .iter()
+                .map(|(source, _)| format!("#{} {}", source.id, source.display_path()))
+                .collect::<Vec<_>>();
+            sections.push((
+                "来源与筛选条件",
+                format!(
+                    "生成时间：{generated}\n{}\n{}",
+                    files.join("\n"),
+                    request.conditions.join("\n")
+                ),
+            ));
+            let db = rusqlite::Connection::open("")?;
+            clusters::init(&db)?;
+            db.execute_batch("BEGIN")?;
+            let mut drain = clusters::Drain::default();
+            let mut levels = std::collections::BTreeMap::new();
+            let mut times = std::collections::BTreeMap::new();
+            let mut examples = vec![];
+            let mut errors = 0usize;
+            let mut durations = vec![];
+            plan.visit(|row| {
+                let event: crate::Event = serde_json::from_value(privacy::public(row))?;
+                *levels.entry(event.level.clone()).or_insert(0usize) += 1;
+                if let Some(time) = event.order {
+                    *times
+                        .entry(time.div_euclid(3_600_000_000))
+                        .or_insert(0usize) += 1;
+                }
+                if let Some(ms) = event.ms {
+                    durations.push(ms)
+                }
+                if matches!(event.level.as_str(), "ERROR" | "FATAL")
+                    || crate::analysis::STACK.is_match(&event.raw)
+                {
+                    drain.record(
+                        &db,
+                        event.id as usize,
+                        &event,
+                        &clusters::Settings::Legacy(true),
+                    )?;
+                    errors += 1;
+                    if examples.len() < 3 {
+                        examples.push((event.id, event.line))
+                    }
+                }
+                Ok(true)
+            })?;
+            durations.sort_unstable_by(f64::total_cmp);
+            let hourly = times
+                .iter()
+                .map(|(hour, count)| {
+                    format!(
+                        "{} · {count}",
+                        chrono::DateTime::from_timestamp(hour * 3600, 0)
+                            .map_or_else(|| hour.to_string(), |time| time.to_string())
+                    )
+                })
+                .collect::<Vec<_>>();
+            sections.push((
+                "关键指标 · 级别与时间分布",
+                format!(
+                    "共 {} 条 · 异常 {errors} · P95 {} ms\n{}\n{}",
+                    plan.total,
+                    json!(crate::metrics::percentile(&durations, 95)),
+                    json!(levels),
+                    hourly.join("\n")
+                ),
+            ));
+            clusters::finish(&db)?;
+            let top=db.prepare("SELECT service,label,total FROM groups JOIN patterns ON pattern=patterns.rowid ORDER BY total DESC LIMIT 10")?.query_map([],|row|{
+                let total=row.get::<_,usize>(2)?;
+                Ok(format!("{} · {} · {total} 次 ({:.1}%)",row.get::<_,String>(0)?,row.get::<_,String>(1)?,100.*total as f64/errors as f64))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            sections.push(("Top 10 异常聚类", top.join("\n")));
+            let evidence = |id, line| -> String {
+                match self.context_radius(id, line, 2) {
+                    Ok(rows) => privacy::public(rows)
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|row| format!("#{}:{} {}", id, row["line"], cell(&row["raw"])))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    Err(_) => format!("#{id}:{line} 记录不可用"),
+                }
+            };
+            sections.push((
+                "书签与备注",
+                request
+                    .bookmarks
+                    .iter()
+                    .map(|mark| {
+                        format!(
+                            "#{}:{} · {}\n{}",
+                            mark.id,
+                            mark.line,
+                            mark.note,
+                            evidence(mark.id, mark.line)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ));
+            sections.push((
+                "代表性错误日志上下文",
+                examples
+                    .into_iter()
+                    .map(|(id, line)| evidence(id, line))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ));
+            let title = escape(request.title.as_deref().unwrap_or("HappyLog 排障报告"))
+                .replace(['\r', '\n'], " ");
+            if request.format == "html" {
+                writeln!(
+                    file,
+                    "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{title}</title><style>body{{font:16px/1.7 system-ui;max-width:960px;margin:auto;padding:3vw;color:#163441;background:#f3f7fa}}h2{{font-size:18px;color:#087669}}pre{{padding:20px;background:white;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}}</style><body><h1>{title}</h1>"
+                )?;
+                for (heading, body) in sections {
+                    writeln!(file, "<h2>{heading}</h2><pre>{}</pre>", escape(&body))?
+                }
+                writeln!(file, "</body></html>")?;
+            } else {
+                writeln!(file, "# {title}")?;
+                for (heading, body) in sections {
+                    writeln!(
+                        file,
+                        "\n## {heading}\n\n    {}",
+                        escape(&body).replace('\n', "\n    ")
+                    )?
+                }
+            }
+            Ok(json!({"count":plan.total,"errors":errors}))
         })
     }
 }

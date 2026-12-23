@@ -1,6 +1,6 @@
 [package]
 name = "happylog"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 publish = false
 
@@ -17,11 +17,12 @@ serde_json = {version="1",features= ["arbitrary_precision", "raw_value"] }
 quick-xml = "0.38"
 evtx = { version="0.17", default-features=false }
 tempfile = "3"
+notify = "8"
 same-file = "1"
 regex = "1"
 rayon = "1"
 memchr = "2"
-rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.37", features = ["bundled", "hooks", "functions"] }
 encoding_rs = "0.8"
 chardetng = "0.1"
 flate2 = "1"

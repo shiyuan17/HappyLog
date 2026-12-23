@@ -68,6 +68,43 @@ static DIAG: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
+pub(crate) fn normalized(event: &Event, normalize: bool) -> (String, String) {
+    let mut label = event.message.clone();
+    let mut signature = String::new();
+
+    if normalize {
+        label.clear();
+        let mut start = 0;
+        for part in DIAG.find_iter(&event.message) {
+            label.push_str(&DYNAMIC.replace_all(&event.message[start..part.start()], "<*>"));
+            signature.push_str(part.as_str());
+            signature.push('\n');
+            label.push_str(part.as_str());
+            start = part.end();
+        }
+        label.push_str(&DYNAMIC.replace_all(&event.message[start..], "<*>"));
+    }
+    for keys in [
+        &[
+            "exception.type",
+            "exceptionType",
+            "exception_type",
+            "error.type",
+        ][..],
+        &["error.code", "errorCode", "error_code", "code"][..],
+        &["status", "statusCode", "status_code", "http.status_code"][..],
+    ] {
+        if let Some((name, value)) = keys
+            .iter()
+            .find_map(|name| event.fields.get(*name).map(|value| (name, value)))
+        {
+            signature.push_str(&format!(" · {name}={value}"));
+            label.push_str(&format!(" · {name}={value}"));
+        }
+    }
+
+    (label, signature)
+}
 struct Template {
     id: i64,
     tokens: Vec<String>,
@@ -85,39 +122,8 @@ impl Drain {
         event: &Event,
         settings: &Settings,
     ) -> rusqlite::Result<()> {
-        let mut label = event.message.clone();
-        let mut signature = String::new();
         let threshold = settings.threshold();
-        if threshold.is_some() {
-            label.clear();
-            let mut start = 0;
-            for part in DIAG.find_iter(&event.message) {
-                label.push_str(&DYNAMIC.replace_all(&event.message[start..part.start()], "<*>"));
-                signature.push_str(part.as_str());
-                signature.push('\n');
-                label.push_str(part.as_str());
-                start = part.end();
-            }
-            label.push_str(&DYNAMIC.replace_all(&event.message[start..], "<*>"));
-        }
-        for keys in [
-            &[
-                "exception.type",
-                "exceptionType",
-                "exception_type",
-                "error.type",
-            ][..],
-            &["error.code", "errorCode", "error_code", "code"][..],
-            &["status", "statusCode", "status_code", "http.status_code"][..],
-        ] {
-            if let Some((name, value)) = keys
-                .iter()
-                .find_map(|name| event.fields.get(*name).map(|value| (name, value)))
-            {
-                signature.push_str(&format!(" · {name}={value}"));
-                label.push_str(&format!(" · {name}={value}"));
-            }
-        }
+        let (label, signature) = normalized(event, threshold.is_some());
         let insert_pattern = |label: &str| {
             db.prepare_cached("INSERT INTO patterns VALUES(?,?)")?
                 .insert(params![event.service, label])

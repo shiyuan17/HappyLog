@@ -30,3 +30,40 @@ dialog.analysis{width:min(850px,100%);background:var(--bg);font-size:13px}
  main>header .narrow{max-width:24%}
  main>header{gap:6px}
 }
+.water-scroll{overflow:auto}
+.water-row{display:grid;grid-template-columns:26% minmax(0,1fr) 186px;gap:10px;align-items:center;border-bottom:1px solid var(--edge);padding:8px 0;font-size:12px}
+.water-row:hover{background:var(--hover)}
+.water-row>div,.water-row small,.service-key{display:flex;align-items:center;gap:4px}
+.water-row small{justify-content:space-between;color:var(--muted)}
+.water-row button{min-width:0;white-space:normal;text-align:left;overflow-wrap:anywhere;flex-wrap:wrap}
+.water-row>div button:last-child{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.water-row strong,.compare .new,.compare .bottleneck b{color:var(--red)}
+.service-key{flex-wrap:wrap;padding:8px 0}
+.service-key button,.waterfall .lineup button,.compare nav button{padding:5px 8px;border-radius:6px}
+.service-key button[aria-pressed=true],.compare nav button[aria-pressed=true]{background:var(--active);color:var(--mint)}
+dialog.compare{width:min(710px,100%);max-width:100%;height:100dvh;max-height:100dvh;margin:0 0 0 auto;border-radius:0;background:var(--side);font-size:13px}
+.compare>section{overflow:auto;min-width:0;padding:16px var(--pad) 32px;overflow-wrap:anywhere}
+.compare nav{display:flex;gap:6px;margin-bottom:14px}
+.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:10px 0 14px}
+.compare article,.compare-lane{padding:12px;border:1px solid var(--border);background:var(--bg);border-radius:10px}
+.compare small,.compare p{color:var(--secondary);font-size:12px;margin:6px 0}
+.compare article :is(input,select){width:100%;min-width:0;display:block;background:var(--raised);border:1px solid var(--border);padding:6px;border-radius:6px;margin-top:6px;font:12px var(--mono)}
+.compare h3{font-size:14px;margin:20px 0 8px;color:var(--text)}
+.compare article h3{font-size:20px;margin-top:12px}
+.compare .delta{padding:10px;background:var(--active);border-radius:6px;margin-top:12px}
+.compare .stage{padding:10px;border-radius:8px}
+.compare .bottleneck{background:color-mix(in srgb,var(--red) 9%,transparent)}
+.compare .stage button,.compare .diff button{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;width:100%;text-align:left;font-size:12px;padding:6px 0;white-space:normal}
+.compare .stage button span{height:6px;background:var(--border);border-radius:5px}
+.compare .stage i,.relative-bins i{display:block;height:100%;background:var(--mint);border-radius:4px}
+.compare .stage button:last-child i,.compare-grid>div:last-child i{background:var(--blue)}
+.compare .diff{max-height:220px;overflow:auto}
+.compare .diff button,.compare-lane button{border-bottom:1px solid var(--edge);padding:8px 4px}
+.compare button:not(.primary):hover{background:var(--hover)}
+.compare .surge{color:var(--amber)}
+.compare-lane{max-height:310px;overflow:auto;padding:6px}
+.compare-lane button,.compare-lane small{display:block;text-align:left;width:100%;white-space:normal;overflow-wrap:anywhere}
+.compare-lane small:last-child{color:var(--blue)}
+.relative-bins{height:36px;display:flex;align-items:end;gap:2px;margin:8px 0}
+.relative-bins i{flex:1}
+@media(max-width:600px){.compare-grid{gap:6px}.compare article{padding:7px}.compare nav{gap:1px}.app main>header .compare-open{padding:0 4px}}

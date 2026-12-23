@@ -10,6 +10,99 @@ use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
 type Store = Mutex<Library>;
 
+#[tauri::command]
+fn validate_expression(expression: String) -> Value {
+    match happylog::filter::validate(&expression) {
+        Ok(pipeline) => serde_json::json!({"ok":true,"has_pipeline":pipeline}),
+        Err(error) => {
+            serde_json::json!({"ok":false,"start":error.start,"end":error.end,"message":error.message})
+        }
+    }
+}
+#[tauri::command]
+async fn facet_values(
+    state: State<'_, Store>,
+    token: u64,
+    field: String,
+    prefix: String,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    state
+        .lock()
+        .unwrap()
+        .facet_values(token, &field, &prefix, limit.unwrap_or(50))
+}
+#[tauri::command]
+async fn query_metrics(
+    state: State<'_, Store>,
+    token: u64,
+    field: Option<String>,
+    group_by: Option<String>,
+    top_n: Option<usize>,
+) -> Result<Value, String> {
+    state.lock().unwrap().query_metrics(
+        token,
+        field.as_deref().unwrap_or("duration"),
+        group_by.as_deref(),
+        top_n.unwrap_or(10),
+    )
+}
+#[tauri::command]
+async fn compare_logs(
+    state: State<'_, Store>,
+    request: happylog::CompareRequest,
+) -> Result<Value, String> {
+    state.lock().unwrap().compare_logs(request)
+}
+#[tauri::command]
+fn live_config(
+    state: State<Store>,
+    max_rows: Option<usize>,
+    max_bytes: Option<usize>,
+) -> Result<Value, String> {
+    state.lock().unwrap().live_config(max_rows, max_bytes)
+}
+#[tauri::command]
+async fn refresh_live_query(state: State<'_, Store>, token: u64) -> Result<Value, String> {
+    state.lock().unwrap().refresh_live_query(token)
+}
+#[tauri::command]
+async fn export_analysis(
+    state: State<'_, Store>,
+    token: u64,
+    format: String,
+) -> Result<Option<usize>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name(format!("HappyLog-analysis.{format}"))
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    state
+        .lock()
+        .unwrap()
+        .export_analysis(token, file.path(), &format)
+        .map(Some)
+}
+#[tauri::command]
+async fn export_report(
+    state: State<'_, Store>,
+    request: happylog::ReportRequest,
+) -> Result<Option<Value>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name(format!("HappyLog-report.{}", request.format))
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    state
+        .lock()
+        .unwrap()
+        .export_report(request, file.path())
+        .map(Some)
+}
 #[derive(Default)]
 struct Transfer {
     plan: Mutex<(u64, Option<ExportPlan>)>,
@@ -59,17 +152,20 @@ async fn write_export(
     transfer: State<'_, Transfer>,
     version: u64,
     jsonl: bool,
+    format: Option<String>,
+    columns: Option<Vec<String>>,
     original: bool,
 ) -> Result<Option<usize>, String> {
     let status = Arc::new(ExportStatus::default());
     *transfer.status.lock().unwrap() = status.clone();
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("导出到新文件")
-        .set_file_name(if jsonl {
-            "HappyLog.jsonl"
-        } else {
-            "HappyLog.txt"
-        })
+        .set_file_name(format!(
+            "HappyLog.{}",
+            format
+                .as_deref()
+                .unwrap_or(if jsonl { "jsonl" } else { "txt" })
+        ))
         .save_file()
         .await
     else {
@@ -83,7 +179,15 @@ async fn write_export(
         slot.1.take().ok_or("请重新预览导出范围")?
     };
     let (plan, result) = tauri::async_runtime::spawn_blocking(move || {
-        let result = plan.save(file.path(), jsonl, original, &status);
+        let result = plan.save_format(
+            file.path(),
+            format
+                .as_deref()
+                .unwrap_or(if jsonl { "jsonl" } else { "txt" }),
+            columns,
+            original,
+            &status,
+        );
         (plan, result)
     })
     .await
@@ -435,6 +539,14 @@ fn main() {
     #[cfg(feature = "verify")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
+            validate_expression,
+            facet_values,
+            query_metrics,
+            compare_logs,
+            live_config,
+            refresh_live_query,
+            export_analysis,
+            export_report,
             privacy_config,
             reveal_event,
             paste_log,
@@ -477,6 +589,14 @@ fn main() {
         });
     #[cfg(not(feature = "verify"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        validate_expression,
+        facet_values,
+        query_metrics,
+        compare_logs,
+        live_config,
+        refresh_live_query,
+        export_analysis,
+        export_report,
         privacy_config,
         reveal_event,
         paste_log,

@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react'
 import {Panel,SourceContext} from './Tools'
-import {useReport} from './Analysis'
+import {useReport,AnalysisExport} from './Analysis'
 import {day,clock} from './Search'
 
 const invoke=window.__TAURI__.core.invoke
@@ -42,7 +42,7 @@ function Groups({query,files}){
     return ()=>{active=false}
   },[current,offset,token])
   function move(value){page(0);select(null);setGroups(null);setStart(value)}
-  return <>{message}{error&&<p role="alert">{error}</p>}
+  return <>{summary&&<AnalysisExport token={token}/>}{message}{error&&<p role="alert">{error}</p>}
     {summary&&<div className="cluster-grid">
       <div className="patterns">
         <div className="lineup"><strong>{summary.groups-skip.length} 组 · {total} 条</strong>

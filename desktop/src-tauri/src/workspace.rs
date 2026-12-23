@@ -79,6 +79,15 @@ fn validate_view(version: u32, view: &Value) -> Result<()> {
     {
         return Err("工作区书签或阅读位置无效".into());
     }
+    if version == 2
+        && view.get("facetFields").is_some_and(|items| {
+            items
+                .as_array()
+                .is_none_or(|fields| !fields.iter().all(Value::is_string))
+        })
+    {
+        return Err("自定义分面无效".into());
+    }
     if let Some(highlights) = view.get("highlights") {
         let entries = highlights.as_array().ok_or("高亮规则无效")?;
         if entries.iter().any(|entry| {

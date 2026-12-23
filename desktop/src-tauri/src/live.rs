@@ -1,4 +1,6 @@
 use crate::{Control, LIMIT, Library, Mark, Parser, Progress, Result, Rule, STEP, Source, UTF_8};
+use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
+use notify::Watcher;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -37,8 +39,25 @@ impl Writer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    rows: usize,
+    bytes: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            rows: MAX_ROWS,
+            bytes: MAX_BYTES,
+        }
+    }
+}
 #[derive(Default)]
 struct Buffer {
+    encoding: Option<&'static Encoding>,
+    half: Option<u8>,
+    limits: Limits,
+    wake: Option<std::sync::mpsc::Sender<()>>,
     rows: VecDeque<Arc<Row>>,
     bytes: usize,
     line: u64,
@@ -70,15 +89,44 @@ impl Buffer {
         }
     }
     fn ingest(&mut self, input: &[u8], parser: &Parser, eof: bool) {
-        for part in input.split_inclusive(|byte| *byte == b'\n') {
-            if self.pending.len() + part.len() > LIMIT as usize {
-                self.oversized = true
+        if let Some(encoding) = self
+            .encoding
+            .filter(|encoding| *encoding == UTF_16LE || *encoding == UTF_16BE)
+        {
+            let newline = if encoding == UTF_16LE {
+                [10, 0]
+            } else {
+                [0, 10]
+            };
+            for &byte in input {
+                if let Some(first) = self.half.take() {
+                    if self.pending.len() >= LIMIT as usize {
+                        self.oversized = true
+                    }
+                    if !self.oversized {
+                        self.pending.extend([first, byte])
+                    }
+                    if [first, byte] == newline {
+                        self.complete(parser)
+                    }
+                } else {
+                    self.half = Some(byte)
+                }
             }
-            if !self.oversized {
-                self.pending.extend_from_slice(part)
+            if eof && let Some(last) = self.half.take() {
+                self.pending.push(last)
             }
-            if part.ends_with(b"\n") {
-                self.complete(parser)
+        } else {
+            for part in input.split_inclusive(|byte| *byte == b'\n') {
+                if self.pending.len() + part.len() > LIMIT as usize {
+                    self.oversized = true
+                }
+                if !self.oversized {
+                    self.pending.extend_from_slice(part)
+                }
+                if part.ends_with(b"\n") {
+                    self.complete(parser)
+                }
             }
         }
         if eof && (!self.pending.is_empty() || self.oversized) {
@@ -86,13 +134,7 @@ impl Buffer {
         }
     }
     fn complete(&mut self, parser: &Parser) {
-        let mut bytes = std::mem::take(&mut self.pending);
-        if bytes.ends_with(b"\n") {
-            bytes.pop();
-            if bytes.ends_with(b"\r") {
-                bytes.pop();
-            }
-        }
+        let bytes = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.oversized) {
             self.warning = format!("第 {} 行超过 1 MiB，已跳过", self.line + 1);
             self.line += 1;
@@ -102,10 +144,17 @@ impl Buffer {
         self.push(&bytes, parser)
     }
     fn push(&mut self, bytes: &[u8], parser: &Parser) {
+        let (decoded, malformed) = self
+            .encoding
+            .unwrap_or(UTF_8)
+            .decode_without_bom_handling(bytes);
+        let text = decoded
+            .trim_start_matches('\u{feff}')
+            .trim_end_matches(['\n', '\r']);
         if let Some(writer) = &mut self.recorder {
             match writer
                 .file
-                .write_all(bytes)
+                .write_all(text.as_bytes())
                 .and_then(|_| writer.file.write_all(b"\n"))
             {
                 Ok(()) => self.recorded += 1,
@@ -118,11 +167,9 @@ impl Buffer {
         }
         self.line += 1;
         self.revision += 1;
-        let text = String::from_utf8_lossy(bytes);
-        let malformed = matches!(text, std::borrow::Cow::Owned(_));
         let join = !self.break_event
             && parser.rule.format != "xml"
-            && parser.continuation(&text)
+            && parser.continuation(text)
             && self
                 .rows
                 .back()
@@ -131,7 +178,7 @@ impl Buffer {
         if join {
             let last = Arc::make_mut(self.rows.back_mut().unwrap());
             last.raw.push('\n');
-            last.raw.push_str(&text);
+            last.raw.push_str(text);
             last.end = self.line;
             last.malformed |= malformed;
             self.bytes += text.len() + 1
@@ -141,7 +188,7 @@ impl Buffer {
             self.rows.push_back(Arc::new(Row {
                 line: self.line,
                 end: self.line,
-                raw: text.into_owned(),
+                raw: text.to_owned(),
                 malformed,
                 received: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -149,17 +196,20 @@ impl Buffer {
                     .as_millis() as u64,
             }));
         }
-        while self.rows.len() > MAX_ROWS || self.bytes > MAX_BYTES {
+        self.trim()
+    }
+    fn trim(&mut self) {
+        while self.rows.len() > self.limits.rows || self.bytes > self.limits.bytes {
             let oldest = self.rows.pop_front().unwrap();
             self.bytes -= oldest.raw.len();
             self.evicted += 1;
         }
     }
     fn info(&self) -> Value {
-        json!({"received":self.received,"revision":self.published,"unseen":self.received.saturating_sub(self.visible),
+        json!({"maxRows":self.limits.rows,"maxBytes":self.limits.bytes,"received":self.received,"revision":self.published,"unseen":self.received.saturating_sub(self.visible),
             "evicted":self.evicted,"retained":self.rows.len(),"bytes":self.bytes,"paused":self.paused,"stopped":self.stopped,
             "ended":self.ended,"recording":self.recorder.is_some(),"recorded":self.recorded,"recordError":self.record_error,
-            "warning":self.warning,"rotations":self.rotations,"backlog":self.backlog,"partial":!self.pending.is_empty(),
+            "warning":self.warning,"rotations":self.rotations,"backlog":self.backlog,"partial":!self.pending.is_empty()||self.half.is_some(),
             "first":self.rows.front().map(|row|row.received),"last":self.rows.back().map(|row|row.received)})
     }
 }
@@ -171,6 +221,9 @@ impl Drop for Streams {
         for buffer in self.0.values() {
             let mut state = buffer.lock().unwrap();
             state.closed = true;
+            if let Some(tx) = &state.wake {
+                let _ = tx.send(());
+            }
             state.stop_recording()
         }
     }
@@ -220,6 +273,21 @@ fn tail(
 ) -> std::io::Result<()> {
     let mut bytes = [0u8; 65536];
     let mut position = file.stream_position()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.lock().unwrap().wake = Some(tx.clone());
+    let watched = path.clone();
+    let _watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| !event.kind.is_access() && event.paths.contains(&watched)) {
+            let _ = tx.send(());
+        }
+    })
+    .and_then(|mut watcher| {
+        watcher.watch(
+            path.parent().unwrap_or(std::path::Path::new(".")),
+            notify::RecursiveMode::NonRecursive,
+        )?;
+        Ok(watcher)
+    });
     loop {
         {
             let state = buffer.lock().unwrap();
@@ -238,6 +306,9 @@ fn tail(
             position = 0;
             let mut state = buffer.lock().unwrap();
             state.pending.clear();
+            state.half = None;
+            state.rotations += 1;
+            state.revision += 1;
             state.oversized = false;
             state.break_event = true;
             state.warning = "检测到截断，已从头读取，缺口数量未知".into();
@@ -260,6 +331,7 @@ fn tail(
                     state.ingest(&[], &parser, true);
                     state.break_event = true;
                     state.rotations += 1;
+                    state.revision += 1;
                     state.warning = format!("第 {} 行后轮转，旧文件后续写入可能遗漏", state.line);
                     file = replacement;
                     position = 0;
@@ -271,7 +343,8 @@ fn tail(
             }
             _ => {}
         }
-        thread::sleep(TICK)
+        let _ = rx.recv_timeout(Duration::from_millis(400));
+        while rx.try_recv().is_ok() {}
     }
 }
 impl Source {
@@ -304,11 +377,36 @@ impl Source {
             ctl,
             progress: Mutex::new(progress),
             document: Default::default(),
+            watermark: Default::default(),
             snapshot: Some(rows),
         })
     }
 }
 impl Library {
+    pub fn set_live_limits(&mut self, max_rows: usize, max_bytes: usize) -> Result<Value> {
+        self.live_config(Some(max_rows), Some(max_bytes))
+    }
+    pub fn live_config(
+        &mut self,
+        max_rows: Option<usize>,
+        max_bytes: Option<usize>,
+    ) -> Result<Value> {
+        let rows = max_rows.unwrap_or(self.limits.rows).clamp(MAX_ROWS, 500000);
+        let bytes = max_bytes
+            .unwrap_or(self.limits.bytes)
+            .clamp(MAX_BYTES, 256 * 1024 * 1024);
+        self.limits = Limits { rows, bytes };
+        for buffer in self.streams.0.values() {
+            let mut state = buffer.lock().unwrap();
+            state.limits = self.limits;
+            let before = state.evicted;
+            state.trim();
+            if before != state.evicted {
+                state.revision += 1
+            }
+        }
+        Ok(json!({"maxRows":rows,"maxBytes":bytes}))
+    }
     pub fn pending_matches(&self, query: crate::Query) -> Result<Value> {
         let condition = query.condition()?;
         let term = if query.regex {
@@ -406,7 +504,10 @@ impl Library {
         } else {
             self.sources.push(item)
         }
-        let buffer = Arc::new(Mutex::new(Buffer::default()));
+        let buffer = Arc::new(Mutex::new(Buffer {
+            limits: self.limits,
+            ..Default::default()
+        }));
         self.streams.0.insert(id, buffer.clone());
         Ok((id, buffer))
     }
@@ -418,12 +519,8 @@ impl Library {
     }
     pub fn follow(&mut self, id: u32, history: bool) -> Result<()> {
         let source = &self.sources[self.find(id)?];
-        if source.managed.is_some()
-            || source.structured()
-            || source.snapshot.is_some()
-            || source.encoding != UTF_8
-        {
-            return Err("文件跟随支持 UTF-8 文本和 JSONL".into());
+        if source.managed.is_some() || source.structured() || source.snapshot.is_some() {
+            return Err("文件跟随仅支持文本和 JSONL".into());
         }
         let path = source.path.clone();
         let mut file = File::open(&path).map_err(|error| error.to_string())?;
@@ -435,7 +532,9 @@ impl Library {
         .map_err(|error| error.to_string())?;
         let rule = source.parser.rule.clone();
         let parser = Parser::new(rule.clone())?;
+        let encoding = source.encoding;
         let (_, buffer) = self.attach(path.clone(), rule, Some(id))?;
+        buffer.lock().unwrap().encoding = Some(encoding);
         thread::spawn(move || {
             if let Err(error) = tail(path, file, buffer.clone(), parser) {
                 let mut state = buffer.lock().unwrap();
@@ -450,6 +549,9 @@ impl Library {
         let index = self.find(id)?;
         let stream = self.streams.0.get(&id).ok_or("实时来源已关闭")?.clone();
         let mut state = stream.lock().unwrap();
+        if let Some(tx) = &state.wake {
+            let _ = tx.send(());
+        }
         match action {
             "pause" => state.paused = true,
             "resume" => state.paused = false,
@@ -486,6 +588,9 @@ impl Library {
             "finish" => state.stop_recording(),
             "detach" => {
                 state.closed = true;
+                if let Some(tx) = &state.wake {
+                    let _ = tx.send(());
+                }
                 state.stop_recording();
                 self.streams.0.remove(&id);
             }
@@ -512,6 +617,9 @@ impl Library {
                     )
                     .unwrap(),
                 );
+                let item = Arc::get_mut(source).unwrap();
+                item.watermark = (state.received, state.evicted, state.rotations);
+                item.encoding = state.encoding.unwrap_or(UTF_8);
                 state.published = state.revision;
                 state.visible = state.received;
             }

@@ -35,9 +35,9 @@ pub fn any_value(event: &Event, field: &str, mut matches: impl FnMut(&str) -> bo
     !value.is_empty() && matches(value)
 }
 
-type Predicate = Box<dyn Fn(&Event) -> bool + Send + Sync>;
+pub(crate) type Predicate = Box<dyn Fn(&Event) -> bool + Send + Sync>;
 
-fn number(value: &str) -> Option<f64> {
+pub(crate) fn number(value: &str) -> Option<f64> {
     for (suffix, scale) in [("ms", 1.), ("us", 0.001), ("ns", 0.000001), ("s", 1000.)] {
         if let Some(digits) = value.strip_suffix(suffix) {
             return Some(digits.parse::<f64>().ok()? * scale);
@@ -48,11 +48,17 @@ fn number(value: &str) -> Option<f64> {
 
 struct Tokens<'input> {
     items: Vec<&'input str>,
+    spans: Vec<(usize, usize)>,
     pos: usize,
 }
 impl<'input> Tokens<'input> {
-    fn error(&self, reason: &str) -> String {
-        format!("条件第 {} 项附近 · {reason}", self.pos + 1)
+    fn error(&self, reason: &str) -> SyntaxError {
+        let (start, end) = self.spans[self.pos];
+        SyntaxError {
+            message: reason.into(),
+            start,
+            end,
+        }
     }
     fn eat(&mut self, expected: &str) -> bool {
         if self
@@ -66,20 +72,20 @@ impl<'input> Tokens<'input> {
             false
         }
     }
-    fn require(&mut self, word: &str) -> Result<()> {
+    fn require(&mut self, word: &str) -> Parsed<()> {
         if self.eat(word) {
             Ok(())
         } else {
             Err(self.error(&format!("需要 {word}")))
         }
     }
-    fn value(&mut self) -> Result<String> {
+    fn value(&mut self) -> Parsed<String> {
         let Some(word) = self.items.get(self.pos) else {
             return Err(self.error("缺少字段或值"));
         };
         let value = if word.starts_with('"') {
             serde_json::from_str(word).map_err(|_| self.error("字符串格式无效"))?
-        } else if word.starts_with(['(', ')', ',', '!', '<', '>', '=']) {
+        } else if word.starts_with(['(', ')', ',', '|', '!', '<', '>', '=']) {
             return Err(self.error("需要字段或值"));
         } else {
             word.to_string()
@@ -87,7 +93,7 @@ impl<'input> Tokens<'input> {
         self.pos += 1;
         Ok(value)
     }
-    fn expression(&mut self) -> Result<Predicate> {
+    fn expression(&mut self) -> Parsed<Predicate> {
         let mut left = self.and()?;
         while self.eat("OR") {
             let right = self.and()?;
@@ -95,7 +101,7 @@ impl<'input> Tokens<'input> {
         }
         Ok(left)
     }
-    fn and(&mut self) -> Result<Predicate> {
+    fn and(&mut self) -> Parsed<Predicate> {
         let mut left = self.atom()?;
         while self.eat("AND") {
             let right = self.atom()?;
@@ -103,7 +109,7 @@ impl<'input> Tokens<'input> {
         }
         Ok(left)
     }
-    fn atom(&mut self) -> Result<Predicate> {
+    fn atom(&mut self) -> Parsed<Predicate> {
         if self.eat("NOT") {
             let inner = self.atom()?;
             return Ok(Box::new(move |event| !inner(event)));
@@ -133,14 +139,59 @@ impl<'input> Tokens<'input> {
                 })
             }));
         }
-        let op = ["=", "!=", ">", ">=", "<", "<=", "CONTAINS", "PREFIX"]
-            .into_iter()
-            .find(|op| self.eat(op))
-            .ok_or_else(|| self.error("需要比较运算符"))?;
+        let op = [
+            "=",
+            "!=",
+            ">",
+            ">=",
+            "<",
+            "<=",
+            "=~",
+            "!~",
+            "LIKE",
+            "ICONTAINS",
+            "CONTAINS",
+            "PREFIX",
+        ]
+        .into_iter()
+        .find(|op| self.eat(op))
+        .ok_or_else(|| self.error("需要比较运算符"))?;
+        let operand_pos = self.pos;
         let operand = self.value()?;
+        if matches!(op, "=~" | "!~" | "LIKE") {
+            let pattern = if op == "LIKE" {
+                format!(
+                    "(?s)^{}$",
+                    regex::escape(&operand)
+                        .replace(r"\*", ".*")
+                        .replace(r"\?", ".")
+                )
+            } else {
+                operand
+            };
+            let regex = Regex::new(&pattern).map_err(|error| {
+                self.pos = operand_pos;
+                self.error(&format!(
+                    "正则表达式无效：{}",
+                    error.to_string().lines().last().unwrap_or("语法错误")
+                ))
+            })?;
+            return Ok(Box::new(move |event| {
+                any_value(event, &field, |value| regex.is_match(value)) != (op == "!~")
+            }));
+        }
+        if op == "ICONTAINS" {
+            let needle = operand.to_lowercase();
+            return Ok(Box::new(move |event| {
+                any_value(event, &field, |value| {
+                    value.to_lowercase().contains(&needle)
+                })
+            }));
+        }
         let numeric = number(&operand);
         let duration = matches!(field.as_str(), "duration" | "ms");
         if (duration || matches!(op, ">" | "<" | ">=" | "<=")) && numeric.is_none() {
+            self.pos = operand_pos;
             return Err(self.error("需要数值或耗时"));
         }
         Ok(Box::new(move |event| {
@@ -164,25 +215,162 @@ impl<'input> Tokens<'input> {
     }
 }
 
-pub fn compile(expression: &str) -> Result<Predicate> {
+#[derive(Debug, serde::Serialize)]
+pub struct SyntaxError {
+    pub message: String,
+    pub start: usize,
+    pub end: usize,
+}
+impl std::fmt::Display for SyntaxError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "条件第 {} 个字符 · {}", self.start + 1, self.message)
+    }
+}
+impl std::error::Error for SyntaxError {}
+type Parsed<T> = std::result::Result<T, SyntaxError>;
+
+pub(crate) struct Aggregate {
+    pub name: String,
+    pub field: Option<String>,
+    pub label: String,
+}
+pub(crate) struct Pipeline {
+    pub aggregates: Vec<Aggregate>,
+    pub groups: Vec<String>,
+    pub order: usize,
+    pub asc: bool,
+}
+impl Tokens<'_> {
+    fn pipeline(&mut self) -> Parsed<Pipeline> {
+        self.require("stats")?;
+        let mut aggregates = vec![];
+        loop {
+            let name = ["count", "sum", "avg", "min", "max", "p50", "p95", "p99"]
+                .into_iter()
+                .find(|name| self.eat(name))
+                .ok_or_else(|| self.error("需要有效的聚合函数"))?;
+            self.require("(")?;
+            let field = if name == "count" && self.eat(")") {
+                None
+            } else {
+                let field = self.value()?;
+                self.require(")")?;
+                Some(field)
+            };
+            let label = if self.eat("as") {
+                self.value()?
+            } else if let Some(field) = &field {
+                format!("{name}({field})")
+            } else {
+                name.into()
+            };
+            aggregates.push(Aggregate {
+                name: name.into(),
+                field,
+                label,
+            });
+            if !self.eat(",") {
+                break;
+            }
+        }
+        let mut groups = vec![];
+        if self.eat("by") {
+            loop {
+                groups.push(self.value()?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        let mut order = groups.len();
+        let mut asc = false;
+        if self.eat("|") {
+            self.require("sort")?;
+            if self.pos < self.items.len()
+                && !["asc", "desc"]
+                    .iter()
+                    .any(|dir| self.items[self.pos].eq_ignore_ascii_case(dir))
+            {
+                let pos = self.pos;
+                let mut key = self.value()?;
+                if self.eat("(") && !self.eat(")") {
+                    key = format!("{key}({})", self.value()?);
+                    self.require(")")?;
+                }
+                order = groups
+                    .iter()
+                    .chain(aggregates.iter().map(|agg| &agg.label))
+                    .position(|label| label.eq_ignore_ascii_case(&key))
+                    .ok_or_else(|| {
+                        self.pos = pos;
+                        self.error("排序列不存在")
+                    })?;
+            }
+            asc = self.eat("asc");
+            if !asc {
+                self.eat("desc");
+            }
+        }
+        Ok(Pipeline {
+            aggregates,
+            groups,
+            order,
+            asc,
+        })
+    }
+}
+
+pub(crate) fn parse(expression: &str) -> Parsed<(Predicate, Option<Pipeline>)> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#""(?:[^"\\]|\\.)*"|!=|>=|<=|[=<>(),]|[^\s"=<>!(),]+|\S"#).unwrap()
+        Regex::new(r#""(?:[^"\\]|\\.)*"|!=|=~|!~|>=|<=|[=<>(),|]|[^\s"=<>!(),|]+|\S"#).unwrap()
     });
-    let items: Vec<_> = TOKEN
-        .find_iter(expression)
-        .take(257)
-        .map(|token| token.as_str())
-        .collect();
-    if items.is_empty() {
-        return Ok(Box::new(|_| true));
+    let mut tokens = Tokens {
+        items: vec![],
+        spans: vec![],
+        pos: 0,
+    };
+    let (mut offset, mut chars) = (0, 0);
+    for token in TOKEN.find_iter(expression) {
+        let start = chars + expression[offset..token.start()].chars().count();
+        chars = start + token.as_str().chars().count();
+        offset = token.end();
+        tokens.spans.push((start, chars));
+        if tokens.items.len() >= 256 {
+            tokens.pos = 256;
+            return Err(tokens.error("条件过长，请减少条件"));
+        }
+        tokens.items.push(token.as_str());
     }
-    if items.len() > 256 {
-        return Err("条件过长，请减少条件".into());
-    }
-    let mut tokens = Tokens { items, pos: 0 };
-    let predicate = tokens.expression()?;
+    chars += expression[offset..].chars().count();
+    tokens.spans.push((chars, chars));
+    let predicate: Predicate = if tokens.items.is_empty() || tokens.items[0] == "|" {
+        Box::new(|_| true)
+    } else {
+        tokens.expression()?
+    };
+    let pipeline = tokens.eat("|").then(|| tokens.pipeline()).transpose()?;
     if tokens.pos != tokens.items.len() {
-        return Err(tokens.error("需要 AND 或 OR"));
+        return Err(tokens.error(if pipeline.is_some() {
+            "管道阶段或参数无效"
+        } else {
+            "需要 AND 或 OR 或管道"
+        }));
     }
-    Ok(predicate)
+    Ok((predicate, pipeline))
+}
+pub fn validate(expression: &str) -> Parsed<bool> {
+    parse(expression).map(|(_, pipeline)| pipeline.is_some())
+}
+pub fn compile(expression: &str) -> Result<Predicate> {
+    parse(expression)
+        .map(|(predicate, _)| predicate)
+        .map_err(|error| error.to_string())
+}
+pub(crate) fn value(event: &Event, field: &str) -> Option<String> {
+    let mut first = None;
+    any_value(event, field, |value| {
+        first = Some(value.to_owned());
+        true
+    });
+    first
 }

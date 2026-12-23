@@ -532,7 +532,9 @@ impl<'settings> Collector<'settings> {
         let count=db.execute("INSERT INTO ranked SELECT source,line,offset,0,ms,reason,status,detail,failed FROM calls
             WHERE ?=0 OR ms>=? ORDER BY ms DESC NULLS LAST,stamp ASC NULLS LAST,source,offset",params![self.settings.slow,threshold])?;
         db.execute_batch("DROP TABLE edges; DROP TABLE calls; COMMIT;")?;
-        Ok(json!({"count":count,"threshold":threshold,"stats":stats,"groups":groups}))
+        Ok(
+            json!({"analysisKind":self.settings.kind,"count":count,"threshold":threshold,"stats":stats,"groups":groups}),
+        )
     }
 }
 

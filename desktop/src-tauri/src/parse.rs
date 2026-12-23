@@ -25,7 +25,7 @@ pub struct Parser {
     zone: FixedOffset,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Event {
     pub id: u32,
     pub line: u64,

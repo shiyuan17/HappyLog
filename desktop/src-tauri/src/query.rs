@@ -1,4 +1,4 @@
-use crate::{Event, Library, Mark, PAGE, Result, Source, filter};
+use crate::{Event, Library, Mark, PAGE, Result, Source, filter, metrics};
 use regex::RegexBuilder;
 use rusqlite::{Connection, params, types::Value as Key};
 use serde::Deserialize;
@@ -46,6 +46,8 @@ pub struct Query {
     pub sensitive: bool,
     pub find: bool,
     pub within: Vec<Keyword>,
+    #[serde(default)]
+    pub facet_fields: Vec<String>,
     pub expression: String,
     pub include: BTreeMap<String, Vec<String>>,
     pub exclude: BTreeMap<String, Vec<String>>,
@@ -58,8 +60,13 @@ pub struct Query {
 
 impl Query {
     pub(crate) fn condition(&self) -> Result<impl Fn(&Event) -> bool + use<>> {
+        self.with_predicate(filter::compile(&self.expression)?)
+    }
+    fn with_predicate(
+        &self,
+        condition: filter::Predicate,
+    ) -> Result<impl Fn(&Event) -> bool + use<>> {
         let pins = self.pins.clone();
-        let condition = filter::compile(&self.expression)?;
         let mut keywords = Vec::new();
         for term in &self.within {
             let matcher = pattern(&term.text, term.regex, term.sensitive)?;
@@ -107,6 +114,159 @@ impl Query {
                 .any(|(field, values)| selected(field, values))
     }
 }
+impl Library {
+    pub fn refresh_live_query(&mut self, token: u64) -> Result<Value> {
+        self.live_status();
+        let Ok(mut output) = self.result(token) else {
+            return Ok(json!({"incremental":false}));
+        };
+        let mut sources = vec![];
+        for previous in &output.sources {
+            let source = &self.sources[self.find(previous.id)?];
+            match (&previous.snapshot, &source.snapshot) {
+                (Some(old), Some(new))
+                    if previous.watermark.1 == source.watermark.1
+                        && previous.watermark.2 == source.watermark.2
+                        && source.watermark.0.checked_sub(previous.watermark.0)
+                            == new.len().checked_sub(old.len()).map(|delta| delta as u64)
+                        && old.last().is_none_or(|row| {
+                            new.get(old.len() - 1)
+                                .is_some_and(|last| Arc::ptr_eq(row, last))
+                        }) => {}
+                (None, None) if Arc::ptr_eq(previous, source) => source.check()?,
+                _ => return Ok(json!({"incremental":false})),
+            }
+            sources.push(source.clone());
+        }
+        output.append(sources).map_err(|error| error.to_string())
+    }
+}
+struct LiveQuery {
+    query: Query,
+    condition: filter::Predicate,
+    included: Option<Vec<String>>,
+    excluded: Option<Vec<String>>,
+}
+impl Output {
+    fn append(&mut self, sources: Vec<Arc<Source>>) -> Fallible<Value> {
+        let Some(LiveQuery {
+            query,
+            condition,
+            included,
+            excluded,
+        }) = &self.live
+        else {
+            return Ok(json!({"incremental":false}));
+        };
+        let mut summary = self.summary.clone();
+        let mut known = std::collections::BTreeSet::new();
+        let mut added = 0;
+        let mut timed = Vec::new();
+        let db = self.db.transaction()?;
+        for (index, source) in sources.iter().enumerate() {
+            let Some(rows) = &source.snapshot else {
+                continue;
+            };
+            let start = self.sources[index].snapshot.as_ref().unwrap().len();
+            for (offset, row) in rows.iter().enumerate().skip(start) {
+                let event = source.parse(
+                    Mark {
+                        line: row.line,
+                        offset: offset as u64,
+                    },
+                    row.end,
+                    &crate::strip_ansi(&row.raw),
+                    row.malformed,
+                );
+                let hit = self.pattern.as_ref().is_some_and(|regex| {
+                    filter::any_value(&event, &query.field, |value| regex.is_match(value))
+                });
+                if !query.accepts(&event, hit, condition) {
+                    continue;
+                }
+                let level = &event.level;
+                if !level.is_empty()
+                    && (summary["levels"].as_object().unwrap().len() < 25
+                        || summary["levels"].get(level).is_some())
+                {
+                    increment(&mut summary["levels"][level])
+                }
+                increment(&mut summary["levelTotal"]);
+                let selected = |values: &Vec<String>| !level.is_empty() && values.contains(level);
+                if !included.as_ref().is_none_or(selected)
+                    || excluded.as_ref().is_some_and(selected)
+                {
+                    continue;
+                }
+                discover(&db, &event, &mut known)?;
+                metrics::append_facets(&db, &query.facet_fields, &event)?;
+                if let Some(stamp) = event.order {
+                    timed.push((stamp, level.clone()))
+                } else {
+                    increment(&mut summary["missing"])
+                }
+                db.prepare_cached(
+                    "INSERT INTO matches VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?)",
+                )?
+                .execute(params![
+                    index,
+                    event.line,
+                    event.offset,
+                    event.order,
+                    level,
+                    event.service,
+                    event.fields.get("status"),
+                    event.fields.get("kind"),
+                    event.fields.get("type"),
+                    hit,
+                    event.end,
+                    event.trace,
+                    event.ms
+                ])?;
+                let position = db
+                    .prepare_cached("INSERT INTO ranked VALUES(?,?,?,?,?,?,?)")?
+                    .insert(params![
+                        index,
+                        event.line,
+                        event.offset,
+                        hit,
+                        event.order,
+                        matches!(level.as_str(), "ERROR" | "FATAL"),
+                        event.end
+                    ])?;
+                if hit {
+                    increment(&mut summary["hits"]);
+                    if query.find {
+                        db.prepare_cached("INSERT INTO found VALUES(?)")?
+                            .execute([position])?;
+                    }
+                }
+                for (column, available) in [
+                    ("service", !event.service.is_empty()),
+                    ("trace", !event.trace.is_empty()),
+                    ("duration", event.ms.is_some()),
+                ] {
+                    if available {
+                        summary["columns"][column] = json!(true)
+                    }
+                }
+                increment(&mut summary["count"]);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            field_summary(&db, &query.facet_fields, &mut summary)?;
+            append_bins(&mut summary, timed);
+        }
+        db.commit()?;
+        self.sources = sources;
+        self.summary = summary;
+        Ok(json!({"summary":self.summary,"incremental":true,"added":added}))
+    }
+}
+fn increment(value: &mut Value) {
+    *value = json!(value.as_u64().unwrap_or_default() + 1)
+}
 fn key(event: &Event, field: &str) -> Key {
     match field {
         "time" => event.order.into(),
@@ -142,6 +302,7 @@ pub(crate) struct Output {
     pub(crate) sources: Vec<Arc<Source>>,
     pub(crate) summary: Value,
     pattern: Option<regex::Regex>,
+    live: Option<LiveQuery>,
 }
 #[derive(Default)]
 pub(crate) struct Queries {
@@ -444,7 +605,13 @@ impl Job {
             .map_err(|error| error.to_string())
     }
     fn execute(&self, mut query: Query, sources: Vec<Arc<Source>>) -> Fallible<Output> {
-        let condition = query.condition()?;
+        let (predicate, pipeline) = filter::parse(&query.expression)?;
+        let condition = query.with_predicate(predicate)?;
+        query
+            .facet_fields
+            .retain(|field| !metrics::DEFAULTS.contains(&field.as_str()) && !field.is_empty());
+        query.facet_fields.sort();
+        query.facet_fields.dedup();
         let pattern = (!query.text.is_empty())
             .then(|| pattern(&query.text, query.regex, query.sensitive))
             .transpose()?;
@@ -471,7 +638,12 @@ impl Job {
                     "" | "time" | "duration" | "level" | "service" | "trace"
                 )
             });
-        let direct = eligible && self.cache.is_some();
+        let direct = eligible
+            && query.facet_fields.is_empty()
+            && self.cache.is_some()
+            && query.include.is_empty()
+            && query.exclude.is_empty()
+            && query.range.is_none();
         let reuse = self.cache.is_some() && query.analysis.is_none() && query.cluster.is_none();
         let build = eligible
             && self.cache.is_none()
@@ -509,7 +681,11 @@ impl Job {
         };
         db.pragma_update(None, "cache_size", -budget)?;
         db.execute_batch("PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;
+            CREATE TABLE facet_items(field TEXT,val TEXT);
+            CREATE TABLE known(name TEXT PRIMARY KEY);
             CREATE TABLE matches(source, line, offset, stamp, level, service, status, kind, type, hit, first_key, second_key, end_line,trace,ms);")?;
+        let mut known = std::collections::BTreeSet::new();
+        let pipeline_insert = pipeline.as_ref().map(|pipe| pipe.init(&db)).transpose()?;
         let total: u64 = sources.iter().map(|source| source.size()).sum();
         let mut read = 0;
         let mut count = 0u64;
@@ -527,7 +703,7 @@ impl Job {
         let mut levels = BTreeMap::<String, u64>::new();
         let mut level_total = 0u64;
         let (mut service, mut trace, mut duration) = (false, false, false);
-        let (mut kind, mut event_type) = (false, false);
+
         let mut drain = crate::clusters::Drain::default();
         let analysis = query
             .analysis
@@ -606,7 +782,8 @@ impl Job {
                 predicates.join(" AND ")
             );
             count = db.execute(&sql, rusqlite::params_from_iter(&values))? as u64;
-            (service,trace,duration,kind,event_type)=db.query_row("SELECT coalesce(max(trim(service)<>''),0),coalesce(max(trim(trace)<>''),0),count(ms)>0,count(kind)>0,count(type)>0 FROM matches",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
+            db.execute_batch("INSERT INTO known SELECT name FROM base.known")?;
+            (service,trace,duration)=db.query_row("SELECT coalesce(max(trim(service)<>''),0),coalesce(max(trim(trace)<>''),0),count(ms)>0 FROM matches",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
             read = total;
         }
         if !direct {
@@ -744,8 +921,11 @@ impl Job {
                     service |= !event.service.trim().is_empty();
                     trace |= !event.trace.trim().is_empty();
                     duration |= event.ms.is_some();
-                    kind |= event.fields.contains_key("kind");
-                    event_type |= event.fields.contains_key("type");
+                    discover(&db, &event, &mut known)?;
+                    metrics::record_facets(&db, &query.facet_fields, &event)?;
+                    if let (Some(pipe), Some(sql)) = (&pipeline, &pipeline_insert) {
+                        pipe.record(&db, sql, &event)?;
+                    }
                     if query.sort == "duration"
                         && query.desc
                         && let Some(ms) = event.ms
@@ -893,6 +1073,7 @@ impl Job {
                 db,
                 sources,
                 summary,
+                live: None,
                 pattern: None,
                 cache: None,
             });
@@ -907,6 +1088,7 @@ impl Job {
                 db,
                 sources,
                 summary,
+                live: None,
                 pattern: None,
                 cache: None,
             });
@@ -927,50 +1109,21 @@ impl Job {
             INSERT INTO ranked SELECT source,line,offset,hit,stamp,level IN ('ERROR','FATAL'),end_line FROM matches {order};
             CREATE INDEX faults ON ranked(fault) WHERE fault;"
         ))?;
-        if query.find && hits > 0 {
+        if query.find {
             db.execute_batch("CREATE TABLE found(position);INSERT INTO found SELECT rowid FROM ranked WHERE hit=1 ORDER BY rowid;")?;
         }
-        let mut facets = BTreeMap::new();
-        for field in ["level", "service", "status", "kind", "type"] {
-            if (field == "kind" && !kind) || (field == "type" && !event_type) {
-                continue;
-            }
-            let mut stmt=db.prepare(&format!("SELECT {field},count(*) FROM matches WHERE {field}<>'' GROUP BY {field} ORDER BY count(*) DESC,{field} LIMIT 25"))?;
-            let values = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            facets.insert(field, values);
-        }
-        let (first, last, missing): (Option<i64>, Option<i64>, u64) = db.query_row(
-            "SELECT min(stamp),max(stamp),count(*)-count(stamp) FROM matches",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        let mut bins = vec![];
-        let mut origin = 0;
-        let mut width = 1;
-        if let (Some(min), Some(max)) = (first, last) {
-            while (i128::from(max) - i128::from(min)) / i128::from(width) >= 80 {
-                width *= 10
-            }
-            origin = min.div_euclid(width).saturating_mul(width);
-            bins.resize_with(
-                ((i128::from(max) - i128::from(origin)) / i128::from(width) + 1) as usize,
-                BTreeMap::new,
-            );
-            let mut stmt=db.prepare("SELECT CAST((stamp-?1)/?2 AS INTEGER),level,count(*) FROM matches WHERE stamp IS NOT NULL GROUP BY 1,2")?;
-            let mut rows = stmt.query(params![origin, width])?;
-            while let Some(row) = rows.next()? {
-                bins[row.get::<_, usize>(0)?]
-                    .insert(row.get::<_, String>(1)?, row.get::<_, u64>(2)?);
-            }
+        db.execute_batch("CREATE INDEX facet_index ON facet_items(field,val)")?;
+        let mut summary = json!({"reused":reuse,"count":count,"hits":hits,"errors":errors,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
+        metrics::index_facets(&db)?;
+        distributions(&db, &query.facet_fields, &mut summary)?;
+        if let Some(pipe) = pipeline.as_ref() {
+            summary["statsTable"] = pipe.table(&db)?;
+            db.execute_batch("DROP TABLE samples")?;
         }
         if build && errors.is_empty() {
             db.execute_batch("CREATE INDEX by_trace ON matches(trace) WHERE trace<>'';COMMIT;")?;
         } else {
-            db.execute_batch("DROP TABLE matches;COMMIT;")?;
+            db.execute_batch("COMMIT;")?;
             if build {
                 cache = None
             }
@@ -978,9 +1131,23 @@ impl Job {
         if reuse {
             db.execute_batch("DETACH DATABASE base;")?;
         }
-        let summary = json!({"reused":reuse,"count":count,"hits":hits,"facets":facets,"origin":origin,"width":width,"bins":bins,"missing":missing,"errors":errors,
-            "firstStamp":first,"lastStamp":last,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
+        let live = if query.sort.is_empty()
+            && query.second.is_empty()
+            && pipeline.is_none()
+            && sources.iter().any(|source| source.snapshot.is_some())
+        {
+            db.pragma_update(None, "journal_mode", "DELETE")?;
+            Some(LiveQuery {
+                query,
+                condition: Box::new(condition),
+                included,
+                excluded,
+            })
+        } else {
+            None
+        };
         Ok(Output {
+            live,
             db,
             sources,
             summary,
@@ -989,10 +1156,153 @@ impl Job {
         })
     }
 }
+fn discover(
+    db: &Connection,
+    event: &Event,
+    known: &mut std::collections::BTreeSet<String>,
+) -> Fallible<()> {
+    for field in event.fields.keys() {
+        if known.len() == 64 {
+            break;
+        }
+        if !known.contains(field) {
+            known.insert(field.clone());
+            db.prepare_cached("INSERT OR IGNORE INTO known VALUES(?)")?
+                .execute([field])?;
+        }
+    }
+    Ok(())
+}
+fn field_summary(db: &Connection, fields: &[String], summary: &mut Value) -> Fallible<()> {
+    let names = db
+        .prepare("SELECT name FROM known ORDER BY name LIMIT 64")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    summary["knownFields"] = crate::privacy::public(json!(names));
+    summary["facets"] = metrics::facets(db, fields)?;
+    Ok(())
+}
+fn axis(min: i64, max: i64) -> (i64, i64, usize) {
+    let mut width = 1i64;
+    while (i128::from(max) - i128::from(min)) / i128::from(width) >= 80 {
+        width *= 10
+    }
+    let origin = min.div_euclid(width).saturating_mul(width);
+    let count = ((i128::from(max) - i128::from(origin)) / i128::from(width) + 1) as usize;
+    (origin, width, count)
+}
+fn append_bins(summary: &mut Value, timed: Vec<(i64, String)>) {
+    let Some(&(stamp, _)) = timed.first() else {
+        return;
+    };
+    let first = timed
+        .iter()
+        .map(|item| item.0)
+        .fold(summary["firstStamp"].as_i64().unwrap_or(stamp), i64::min);
+    let last = timed
+        .iter()
+        .map(|item| item.0)
+        .fold(summary["lastStamp"].as_i64().unwrap_or(stamp), i64::max);
+    let (origin, width, count) = axis(first, last);
+    let mut bins = vec![json!({}); count];
+    let slot = |stamp: i64| ((i128::from(stamp) - i128::from(origin)) / i128::from(width)) as usize;
+    let previous = summary["origin"].as_i64().unwrap();
+    let step = summary["width"].as_i64().unwrap();
+    for (index, bin) in summary["bins"].as_array().unwrap().iter().enumerate() {
+        let index = slot(previous.saturating_add(step.saturating_mul(index as i64)));
+        for (level, total) in bin.as_object().unwrap() {
+            let cell = &mut bins[index][level];
+            *cell = json!(cell.as_u64().unwrap_or_default() + total.as_u64().unwrap());
+        }
+    }
+    for (stamp, level) in timed {
+        increment(&mut bins[slot(stamp)][level]);
+    }
+    summary["origin"] = json!(origin);
+    summary["width"] = json!(width);
+    summary["firstStamp"] = json!(first);
+    summary["lastStamp"] = json!(last);
+    summary["bins"] = json!(bins);
+}
+fn distributions(db: &Connection, fields: &[String], summary: &mut Value) -> Fallible<()> {
+    field_summary(db, fields, summary)?;
+    let (first, last, missing): (Option<i64>, Option<i64>, u64) = db.query_row(
+        "SELECT min(stamp),max(stamp),count(*)-count(stamp) FROM matches",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let mut bins = vec![];
+    let mut origin = 0;
+    let mut width = 1;
+    if let (Some(min), Some(max)) = (first, last) {
+        let count;
+        (origin, width, count) = axis(min, max);
+        bins.resize_with(count, BTreeMap::new);
+        let mut stmt=db.prepare("SELECT CAST((stamp-?1)/?2 AS INTEGER),level,count(*) FROM matches WHERE stamp IS NOT NULL GROUP BY 1,2")?;
+        let mut rows = stmt.query(params![origin, width])?;
+        while let Some(row) = rows.next()? {
+            bins[row.get::<_, usize>(0)?].insert(row.get::<_, String>(1)?, row.get::<_, u64>(2)?);
+        }
+    }
+
+    summary["origin"] = json!(origin);
+    summary["width"] = json!(width);
+    summary["missing"] = json!(missing);
+    summary["firstStamp"] = json!(first);
+    summary["lastStamp"] = json!(last);
+    summary["bins"] = json!(bins);
+    Ok(())
+}
 impl Output {
+    pub(crate) fn visit(&self, mut visit: impl FnMut(Event) -> Fallible<()>) -> Fallible<()> {
+        let mut statement = self
+            .db
+            .prepare("SELECT source,line,offset FROM ranked ORDER BY rowid")?;
+        let mut rows = statement.query([])?;
+        let mut position = || -> Fallible<_> {
+            Ok(if let Some(row) = rows.next()? {
+                Some((
+                    row.get::<_, usize>(0)?,
+                    Mark {
+                        line: row.get(1)?,
+                        offset: row.get(2)?,
+                    },
+                ))
+            } else {
+                None
+            })
+        };
+        let mut next = position()?;
+        while let Some((index, start)) = next {
+            let source = &self.sources[index];
+            let mut result = Ok(());
+            let mut advanced = false;
+            source.walk(start, false, |mark, end, raw, bad| {
+                if next.is_none_or(|(other, pos)| {
+                    index != other || pos.line != mark.line || pos.offset != mark.offset
+                }) {
+                    return false;
+                }
+                advanced = true;
+                result =
+                    visit(source.parse(mark, end, &crate::strip_ansi(raw), bad)).and_then(|()| {
+                        next = position()?;
+                        Ok(())
+                    });
+                result.is_ok()
+                    && next.is_some_and(|(other, pos)| index == other && pos.line == end + 1)
+            })?;
+            result?;
+            if !advanced {
+                return Err("记录位置失效".into());
+            }
+        }
+        Ok(())
+    }
     fn trace_profile(&mut self, job: &Job) -> Fallible<()> {
         self.db.execute_batch("BEGIN;CREATE TABLE spans(span TEXT,ms REAL,start INTEGER,finish INTEGER,statement TEXT);")?;
         let count = self.summary["count"].as_u64().unwrap_or_default() as usize;
+        let mut nodes = vec![];
         let mut insert = self.db.prepare("INSERT INTO spans VALUES(?,?,?,?,?)")?;
         for start in (0..count).step_by(PAGE) {
             if job.cancelled.load(Relaxed) {
@@ -1010,6 +1320,12 @@ impl Output {
                 let begin = end.map(|stamp| {
                     stamp.saturating_sub((ms.unwrap_or_default() * 1000.).round() as i64)
                 });
+                let clean = crate::privacy::public(row.clone());
+                let safe = |keys: &[&str]| {
+                    keys.iter()
+                        .find_map(|key| clean["fields"][*key].as_str().filter(|s| !s.is_empty()))
+                };
+                nodes.push(json!({"id":row["id"],"line":row["line"],"span":safe(&["span","spanId","span_id"]),"parent":safe(&["parent","parentSpanId","parent_span_id"]),"service":clean["service"],"level":clean["level"],"message":clean["message"],"kind":clean["fields"]["kind"],"ms":ms,"start":begin,"stamp":end,"finish":end}));
                 insert.execute(params![
                     field(&["span", "spanId", "span_id"]),
                     ms,
@@ -1027,12 +1343,14 @@ impl Output {
                 .query_row("SELECT min(start),max(finish) FROM spans", [], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })?;
+        self.summary["tree_truncated"] = json!(nodes.len() > 2000);
+        self.summary["tree"] = crate::waterfall::tree(nodes);
         self.summary["from"] = json!(from);
         self.summary["until"] = json!(until);
         self.summary["profile"] = json!(true);
         let mut sql=self.db.prepare("SELECT statement,count(*),sum(ms) FROM spans WHERE statement IS NOT NULL GROUP BY statement HAVING count(*)>1 ORDER BY sum(ms) DESC LIMIT 20")?;
         let repeated=sql.query_map([],|row|Ok(json!({"sql":row.get::<_,String>(0)?,"count":row.get::<_,usize>(1)?,"ms":row.get::<_,Option<f64>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.summary["repeated"] = crate::masked(json!(repeated));
+        self.summary["repeated"] = crate::privacy::public(json!(repeated));
         Ok(())
     }
     fn linked(&self, trace: &str) -> Fallible<Option<Self>> {
@@ -1060,6 +1378,7 @@ impl Output {
             db,
             sources: self.sources.clone(),
             summary: json!({"count":count,"errors":[],"indexed":true}),
+            live: None,
             pattern: None,
             cache: None,
         }))

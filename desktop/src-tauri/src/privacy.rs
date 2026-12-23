@@ -165,7 +165,10 @@ impl Policy {
             LazyLock::new(|| Regex::new(r"(?i)\b((?:set-)?cookie:[ \t]*)[^\r\n]+").unwrap());
         static BEARER: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic)[ \t]+\S+").unwrap());
-        let masked = self.xml.replace_all(plain, "$1••••$2");
+        static AUTHORIZATION: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\b(authorization[ \t]*:[ \t]*)[^\r\n]+").unwrap());
+        let plain = AUTHORIZATION.replace_all(plain, "$1••••");
+        let masked = self.xml.replace_all(&plain, "$1••••$2");
         let masked = COOKIE.replace_all(&masked, "$1••••");
         let masked = self.text.replace_all(&masked, "$1••••");
         let mut masked = BEARER.replace_all(&masked, "$1 ••••").into_owned();
@@ -324,4 +327,26 @@ fn mask_columns(raw: &str, aliases: &std::collections::HashSet<String>) -> Optio
 pub fn masked(mut value: Value) -> Value {
     POLICY.read().unwrap().redact(&mut value, false, false);
     value
+}
+pub(crate) fn public(mut value: Value) -> Value {
+    fn plain(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(plain),
+            Value::Object(fields) => fields.values_mut().for_each(plain),
+            Value::String(text) => *text = strip_ansi(text),
+            _ => {}
+        }
+    }
+    plain(&mut value);
+    masked(value)
+}
+pub(crate) fn sensitive(field: &str) -> bool {
+    POLICY.read().unwrap().key.is_match(field)
+}
+pub(crate) fn display(field: &str, text: &str) -> String {
+    if sensitive(field) {
+        MASK.into()
+    } else {
+        clean(&strip_ansi(text))
+    }
 }

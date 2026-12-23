@@ -1,3 +1,4 @@
+import Waterfall from './Waterfall'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconX,IconArrowLeft,IconChevronLeft,IconChevronRight} from '@tabler/icons-react'
 import './analysis.css'
@@ -92,7 +93,7 @@ export function Related({trace,files}){
     {message}
     {summary&&<h3>{trace} · {number(summary.count)} 条关联记录</h3>}
     {summary?.repeated?.length>0&&<details><summary>重复 SQL · 按累计耗时排序</summary>{summary.repeated.map((item,index)=><pre key={index}>{item.count} 次 · {duration(item.ms)}{'\n'}{item.sql}</pre>)}</details>}
-    {points.map(({event,end,begin})=>{
+    {summary?.tree?.length?<Waterfall key={trace} {...{summary,files,rows,Proof}}/>:points.map(({event,end,begin})=>{
       const key=event.id+'-'+event.line
       const root=event.parents===1
       return <div key={key}>
@@ -104,7 +105,7 @@ export function Related({trace,files}){
         {selected===key&&<Proof event={event} files={files}/>}
       </div>
     })}
-    {pager}
+    {!summary?.tree?.length&&pager}
   </>
 }
 
@@ -119,6 +120,16 @@ function Metrics({stats,kind}){
   </>
 }
 
+export function AnalysisExport({token}){
+  const [message,notify]=useState('')
+  async function save(format){
+    try{
+      const count=await invoke('export_analysis',{token,format})
+      if(count!=null)notify('已导出 '+count+' 条')
+    }catch(reason){notify(String(reason))}
+  }
+  return <div className="lineup"><button className="btn" onClick={()=>save('csv')}>导出 CSV</button><button className="btn" onClick={()=>save('json')}>导出 JSON</button>{message}</div>
+}
 function Ranking({files,scope,query,related}){
   const [settings,set]=useState({kind:'sql',normalize_route:true,slow:false,group:'',selected:null,begin:'',end:'',keys:'',authority:''})
   const [limits,setLimits]=useState({sql:500,http:1000})
@@ -128,12 +139,13 @@ function Ranking({files,scope,query,related}){
   const {kind,group}=settings
   const errors=kind==='errors'
   const options={...settings,threshold:limits[kind]}
-  const {summary,rows,message,pager,page}=useReport({...query,ids:scope.map(file=>file.id),analysis:options})
+  const {summary,rows,message,pager,page,token}=useReport({...query,ids:scope.map(file=>file.id),analysis:options})
   function change(patch){set({...settings,...patch});select('');expand(false)}
   const facets=[...Object.entries(query.include).map(([key,values])=>key+' ∈ '+values.join('/')),...Object.entries(query.exclude).map(([key,values])=>key+' ∉ '+values.join('/'))]
   return <>
     <nav className="tabs">{Object.entries(titles).map(([value,title])=><button key={value} aria-pressed={kind===value}
       onClick={()=>change({kind:value,group:'',selected:null,slow:false})}>{title}</button>)}</nav>
+    {summary&&<AnalysisExport token={token}/>}
     <p className="analysis-scope">{scope.map(file=>file.name).join('、')} · {[...query.within.map(term=>term.text),query.text,query.expression,...facets,query.range?.map(value=>new Date(value/1000).toLocaleString()).join(' – ')].filter(Boolean).join(' · ')||'全部记录'} {summary&&' · '+number(summary.events)+' 条事件'}</p>
     {!errors&&<>
       <div className="lineup">

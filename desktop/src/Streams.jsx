@@ -7,12 +7,24 @@ const fmt=value=>value.toLocaleString('zh-CN')
 const stamp=value=>value?new Date(value).toLocaleTimeString():'—'
 export function LiveControls({file,run}){
   const live=file.live
+  const [limit,setLimit]=useState(null)
+  async function configure(maxRows){
+    const maxBytes=({50000:16,100000:64,250000:128,500000:256})[maxRows]*1048576
+    try{
+      const info=await window.__TAURI__.core.invoke('live_config',{maxRows,maxBytes})
+      setLimit(info?.maxRows??null)
+    }catch{setLimit(null)}
+  }
   const action=name=>run(file.id,name,file.rule?.format)
   return <section className="live-controls" title="暂停显示仍会接收并缓存；停止读取可能遗漏新日志。">
     <div>
       <b>{live.ended?'输入已结束':live.stopped?'已停止读取':live.paused?'显示已暂停':'正在接收'}</b>
       <small>累计 {fmt(live.received)} · 缓存 {fmt(live.retained)} · 淘汰 {fmt(live.evicted)}</small>
       <small>{stamp(live.first)} – {stamp(live.last)}{live.partial?' · 写入中':''}{live.backlog?' · 积压 '+fmt(live.backlog)+' B':''}</small>
+      <label>缓冲上限 <select value={limit??live.maxRows??50000} onChange={event=>configure(+event.target.value)}>
+        <option value={50000}>5万 / 16 MiB</option><option value={100000}>10万 / 64 MiB</option>
+        <option value={250000}>25万 / 128 MiB</option><option value={500000}>50万 / 256 MiB</option>
+      </select></label>
       {live.warning&&<strong>{live.warning}</strong>}
       {live.recordError&&<strong>{live.recordError}</strong>}
       {live.recorded>0&&<small>已录制 {fmt(live.recorded)} 行</small>}
