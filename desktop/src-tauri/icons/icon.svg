@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <title>HappyLog</title>
+  <rect x="1" y="1" width="118" height="118" rx="27" fill="#fff" stroke="#e6ebf2"/>
+  <g transform="translate(12 12)">
+    <defs>
+      <linearGradient id="page" x1="0" y1="0" x2=".35" y2="1">
+        <stop stop-color="#ff9f16"/>
+        <stop offset="1" stop-color="#ffcf38"/>
+      </linearGradient>
+      <linearGradient id="cover" x1=".15" y1="0" x2=".83" y2=".92">
+        <stop stop-color="#114dff"/>
+        <stop offset="1" stop-color="#0095ff"/>
+      </linearGradient>
+    </defs>
+    <rect x="17" y="19" width="74" height="70" rx="17" fill="url(#page)"/>
+    <path fill="url(#cover)" d="M23 6H62C72 6 79 13 79 23V39C79 46 76 51 70 57L56 71C50 77 45 80 37 80H23C12 80 5 73 5 62V24C5 13 12 6 23 6Z"/>
+    <path d="M24 26H59M24 43H51M24 60H37" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="8.5"/>
+  </g>
+</svg>
