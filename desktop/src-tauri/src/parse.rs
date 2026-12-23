@@ -1,0 +1,321 @@
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Rule {
+    pub encoding: String,
+    pub format: String,
+    pub start: String,
+    pub pattern: String,
+    pub fields: BTreeMap<String, String>,
+    pub time_format: String,
+    pub zone: String,
+    pub unit: String,
+}
+pub struct Parser {
+    pub rule: Rule,
+    pub start: Option<Regex>,
+    pattern: Option<Regex>,
+    zone: FixedOffset,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Event {
+    pub id: u32,
+    pub line: u64,
+    pub end: u64,
+    pub offset: u64,
+    pub raw: String,
+    pub fields: BTreeMap<String, String>,
+    pub time: String,
+    pub level: String,
+    pub service: String,
+    pub trace: String,
+    pub message: String,
+    pub ms: Option<f64>,
+    pub issue: String,
+    #[serde(skip)]
+    pub order: Option<i64>,
+}
+
+fn compile(s: &str) -> Result<Option<Regex>, String> {
+    if s.is_empty() {
+        return Ok(None);
+    }
+    Regex::new(s).map(Some).map_err(|e| e.to_string())
+}
+
+static TS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\[?((?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d| UTC)?)",
+    )
+    .unwrap()
+});
+static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(TRACE|DEBUG|INFO|INFORMATION|WARN|WARNING|ERROR|FATAL|CRITICAL)\b").unwrap()
+});
+static PAIR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"([\w.]+)=(?:"([^"]*)"|([^\s]+))"#).unwrap());
+static STACK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:Caused by:|Suppressed:|[\w.$]+(?:Exception|Error)(?::|$)|(?i:FROM|WHERE|JOIN|GROUP BY|ORDER BY)\s)").unwrap()
+});
+static DURATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([0-9]+(?:\.[0-9]+)?)\s*(s|ms|µs|μs|us|ns)?$").unwrap());
+static SQL_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"duration:\s*([\d.]+\s*(?:ms|s|us))\b").unwrap());
+
+fn flatten(value: &Value, key: &str, fields: &mut BTreeMap<String, String>) {
+    match value {
+        Value::Object(obj) if !obj.is_empty() => {
+            for (k, v) in obj {
+                let path = if key.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{key}.{k}")
+                };
+                flatten(v, &path, fields);
+            }
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for (i, v) in items.iter().enumerate() {
+                flatten(v, &format!("{key}[{i}]"), fields);
+            }
+        }
+        _ => {
+            fields.insert(
+                key.to_string(),
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            );
+        }
+    }
+}
+
+impl Parser {
+    pub fn new(rule: Rule) -> Result<Self, String> {
+        let zone = if rule.zone.is_empty() {
+            "+00:00"
+        } else {
+            &rule.zone
+        };
+        let zone = zone
+            .parse::<FixedOffset>()
+            .map_err(|_| "时区请使用 +08:00 或 -05:00")?;
+        if chrono::format::StrftimeItems::new(&rule.time_format)
+            .any(|f| matches!(f, chrono::format::Item::Error))
+        {
+            return Err("时间格式无效".into());
+        }
+        Ok(Self {
+            zone,
+            start: compile(&rule.start)?,
+            pattern: compile(&rule.pattern)?,
+            rule,
+        })
+    }
+
+    pub fn continuation(&self, s: &str) -> bool {
+        if let Some(re) = &self.start {
+            return !re.is_match(s);
+        }
+        if self.rule.format == "lines" || self.rule.format == "jsonl" {
+            return false;
+        }
+        let t = s.trim_start();
+        if t.starts_with('{') {
+            return false;
+        }
+        (s.len() != t.len() && !TS.is_match(t)) || STACK.is_match(s)
+    }
+
+    fn timestamp(&self, value: &str) -> Option<DateTime<FixedOffset>> {
+        let fmt = &self.rule.time_format;
+        if !fmt.is_empty() {
+            if let Ok(dt) = DateTime::parse_from_str(value, fmt) {
+                return Some(dt);
+            }
+            return NaiveDateTime::parse_from_str(value, fmt)
+                .ok()
+                .and_then(|time| self.zone.from_local_datetime(&time).single());
+        }
+        let t = value.replace(',', ".").replace(" UTC", "Z");
+        if let Ok(dt) = DateTime::parse_from_rfc3339(&t) {
+            return Some(dt);
+        }
+        if let Ok(dt) = DateTime::parse_from_str(&t, "%Y-%m-%d %H:%M:%S%.f%z") {
+            return Some(dt);
+        }
+        for layout in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"] {
+            if let Ok(dt) = NaiveDateTime::parse_from_str(&t, layout) {
+                return self.zone.from_local_datetime(&dt).single();
+            }
+        }
+        let time = NaiveTime::parse_from_str(&t, "%H:%M:%S%.f").ok()?;
+        self.zone
+            .from_local_datetime(&NaiveDate::from_ymd_opt(1970, 1, 1)?.and_time(time))
+            .single()
+    }
+
+    pub fn event(&self, id: u32, line: u64, end: u64, offset: u64, raw: String) -> Event {
+        let mut fields = BTreeMap::new();
+        let mut issue = String::new();
+        if self
+            .start
+            .as_ref()
+            .is_some_and(|r| !r.is_match(raw.lines().next().unwrap_or("")))
+        {
+            issue = "未匹配起始行".into();
+        }
+        if self.rule.format == "jsonl"
+            || (self.rule.format.is_empty() && raw.trim_start().starts_with('{'))
+        {
+            match serde_json::from_str::<Value>(&raw) {
+                Ok(obj) if obj.is_object() => flatten(&obj, "", &mut fields),
+                _ => issue = "JSON 行无效".into(),
+            }
+        } else {
+            if let Some(c) = TS.captures(raw.trim_start()) {
+                fields.insert("timestamp".into(), c[1].into());
+            }
+            if let Some(c) = LEVEL.captures(raw.lines().next().unwrap_or("")) {
+                fields.insert("level".into(), c[1].into());
+            }
+            for c in PAIR.captures_iter(&raw) {
+                fields.insert(
+                    c[1].into(),
+                    c.get(2).or_else(|| c.get(3)).unwrap().as_str().into(),
+                );
+            }
+            if let Some((_, sql)) = raw
+                .split_once("sql=")
+                .or_else(|| raw.split_once("statement: "))
+            {
+                fields.insert("sql".into(), sql.into());
+            }
+            if let Some(c) = SQL_TIME.captures(&raw) {
+                fields.insert("duration".into(), c[1].into());
+            }
+        }
+        if let Some(pattern) = &self.pattern {
+            if let Some(c) = pattern.captures(&raw) {
+                for name in pattern.capture_names().flatten() {
+                    if let Some(v) = c.name(name) {
+                        fields.insert(name.into(), v.as_str().into());
+                    }
+                }
+            } else {
+                issue = "提取规则未匹配".into()
+            }
+        }
+        let get = |name: &str, keys: &[&str]| -> (String, String) {
+            let key = self
+                .rule
+                .fields
+                .get(name)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .or_else(|| {
+                    keys.iter().find_map(|key| {
+                        fields.keys().find(|k| k.eq_ignore_ascii_case(key)).cloned()
+                    })
+                })
+                .unwrap_or_default();
+            (key.clone(), fields.get(&key).cloned().unwrap_or_default())
+        };
+        let (_, time) = get("time", &["ts", "timestamp", "time", "@timestamp"]);
+        let dt = self.timestamp(&time);
+        if !time.is_empty() && dt.is_none() && issue.is_empty() {
+            issue = "时间格式不匹配".into()
+        }
+        let order = dt.map(|d| d.timestamp_micros());
+        let (_, level) = get("level", &["level", "severity", "loglevel"]);
+        let level = match level.to_uppercase().as_str() {
+            "WARNING" => "WARN",
+            "INFORMATION" => "INFO",
+            "CRITICAL" => "FATAL",
+            value => value,
+        }
+        .to_string();
+        let (_, service) = get(
+            "service",
+            &["service", "app", "logger", "properties.service"],
+        );
+        let (_, trace) = get(
+            "trace",
+            &[
+                "trace",
+                "traceId",
+                "trace_id",
+                "requestId",
+                "properties.traceid",
+            ],
+        );
+        let (_, mut message) = get(
+            "message",
+            &["message", "msg", "sql", "messagetemplate", "path"],
+        );
+        if message.is_empty() {
+            message = raw.lines().next().unwrap_or_default().into();
+        }
+        let (key, duration) = get(
+            "duration",
+            &[
+                "duration_ms",
+                "took",
+                "duration",
+                "elapsed",
+                "properties.elapsedmilliseconds",
+                "properties.elapsed",
+                "request_time",
+            ],
+        );
+        let ms = DURATION
+            .captures(&duration)
+            .and_then(|c| {
+                let unit = c.get(2).map(|m| m.as_str()).unwrap_or_else(|| {
+                    if !self.rule.unit.is_empty() {
+                        &self.rule.unit
+                    } else if key == "request_time" {
+                        "s"
+                    } else if key == "duration_ms"
+                        || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
+                    {
+                        "ms"
+                    } else {
+                        ""
+                    }
+                });
+                let scale = match unit {
+                    "s" => 1000.,
+                    "ms" => 1.,
+                    "us" | "µs" | "μs" => 0.001,
+                    "ns" => 0.000001,
+                    _ => return None,
+                };
+                Some(c[1].parse::<f64>().ok()? * scale)
+            })
+            .filter(|v| v.is_finite());
+        Event {
+            id,
+            line,
+            end,
+            offset,
+            raw,
+            fields,
+            time,
+            level,
+            service,
+            trace,
+            message,
+            ms,
+            issue,
+            order,
+        }
+    }
+}

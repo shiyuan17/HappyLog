@@ -1,0 +1,30 @@
+[package]
+name = "happylog"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["desktop"]
+verify = ["desktop", "custom-protocol"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+happylog-probe = { path = "../../phase1" }
+serde = {version="1", features= ["derive"] }
+serde_json = {version="1",features= ["arbitrary_precision"] }
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
+encoding_rs = "0.8"
+chrono = { version="0.4", default-features=false, features= ["std"] }
+tauri = { version="2", optional=true , features = [] }
+rfd = {version="0.16", optional=true}
+
+[build-dependencies]
+tauri-build = {version="2", optional=true, features = [] }
+
+[[bin]]
+name = "happylog"
+path = "src/main.rs"
+required-features = ["desktop"]

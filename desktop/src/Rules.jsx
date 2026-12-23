@@ -1,0 +1,70 @@
+import React, {useEffect, useRef, useState} from 'react'
+import {IconX, IconArrowBackUp} from '@tabler/icons-react'
+
+const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时'}
+export default function Rules({files, initial, close, apply, previous}) {
+  const dialog = useRef()
+  const [file, setFile] = useState(initial)
+  const [rule, setRule] = useState(file.rule)
+  const [preview, setPreview] = useState(null)
+  const [error, setError] = useState('')
+  const [saving,setSaving] = useState(false)
+  useEffect(()=>{dialog.current.showModal()},[])
+  useEffect(()=>{
+    let stale = false
+    setError('')
+    setPreview(null)
+    const timer = setTimeout(()=>{
+      window.__TAURI__.core.invoke('preview',{id:file.id,rule})
+        .then(data=>{if(!stale) setPreview(data)})
+        .catch(err=>{if(!stale) setError(String(err))})
+    },180)
+    return ()=>{clearTimeout(timer); stale=true}
+  },[file,rule])
+  function input(key) {
+    return {value:rule[key],onChange:e=>setRule({...rule,[key]:e.target.value})}
+  }
+  async function submit() {
+    setSaving(true)
+    try { await apply(file,rule); close() }
+    catch(e){setError(String(e)); setSaving(false)}
+  }
+  return <dialog ref={dialog} onCancel={close} aria-label="解析规则">
+    <header><h2>解析规则</h2><button className="icon push" aria-label="关闭" onClick={close}><IconX/></button></header>
+    <section className="editor">
+      <label>日志来源<select value={file.id} onChange={e=>{
+        const next=files.find(f=>f.id===Number(e.target.value))
+        setFile(next);setRule(next.rule)
+      }}>{files.map(f=><option key={f.id} value={f.id}>{f.path}</option>)}</select></label>
+      <div className="pair">
+        <label>格式<select {...input('format')}>
+          <option value="">自动识别</option><option value="text">文本 · 多行合并</option>
+          <option value="lines">文本 · 每行一条</option><option value="jsonl">JSON Lines</option>
+        </select></label>
+        <label>编码<select {...input('encoding')}>
+          <option value="">自动识别 BOM</option><option value="utf8">UTF-8</option>
+          <option value="gb18030">GB18030</option><option value="utf16le">UTF-16 LE</option><option value="utf16be">UTF-16 BE</option>
+        </select></label>
+      </div>
+      <label>事件起始行正则<input {...input('start')} placeholder="留空按格式合并，例 ^\d{4}-"/></label>
+      <label>字段提取正则<input {...input('pattern')} placeholder="命名捕获组，例 svc=(?P<service>\S+)"/></label>
+      <h3>字段映射</h3><p>填写字段路径或捕获组名，留空沿用自动识别。</p>
+      <div className="pair">{Object.entries(mappings).map(([key,label])=>
+        <label key={key}>{label}<input value={rule.fields[key]||''} placeholder={key==='trace'?'例 request.id':'自动'} onChange={e=>setRule({...rule,fields:{...rule.fields,[key]:e.target.value}})}/></label>)}</div>
+      <label>时间格式<input {...input('time_format')} placeholder="%Y-%m-%d %H:%M:%S"/></label>
+      <div className="pair">
+        <label>缺省时区<input {...input('zone')} placeholder="+00:00"/></label>
+        <label>无单位耗时<select {...input('unit')}><option value="">按字段推断</option>
+          {['s','ms','us','ns'].map(v=><option key={v}>{v}</option>)}</select></label>
+      </div>
+      <h3>试读预览 {preview && <small>前 {preview.length} 条 · {preview.filter(r=>r.issue).length} 条异常</small>}</h3>
+      {preview?.map(r=><article key={r.line}><b>第 {r.line} 行</b>　{r.level} {r.service} {r.trace} {r.ms!=null && r.ms+' ms'}
+        <p>{r.time} {r.message.slice(0,150)}</p>{r.issue && <strong>{r.issue}</strong>}
+        <pre>{r.raw.slice(0,350)}{r.raw.length>350?'…':''}</pre></article>)}
+      {!preview && !error && '正在试读…'}
+    </section>
+    {error && <pre role="alert">{error}</pre>}
+    <footer>{previous[file.id] && <button onClick={()=>setRule(previous[file.id])}><IconArrowBackUp/>上次规则</button>}
+      <button className="btn push" onClick={close}>取消</button><button className="btn primary" disabled={!preview||saving||!!error} onClick={submit}>应用并重新解析</button></footer>
+  </dialog>
+}

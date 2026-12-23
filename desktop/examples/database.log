@@ -1,0 +1,4 @@
+2026-01-02T10:21:06.300+08:00 INFO service=db kind=sql trace=A002 span=S1 parent=R1 start=10:21:02.100 took=4.2s sql=SELECT total
+    FROM reports WHERE id=42
+2026-01-02T10:21:05.400+08:00 INFO service=db kind=sql trace=A002 span=S2 parent=R1 start=10:21:03.000 took=2400ms sql=SELECT name FROM users WHERE id=7
+2026-01-02T10:21:03.950+08:00 INFO service=db kind=sql trace=A003 span=S3 parent=R2 start=10:21:03.949200 took=800us sql=SELECT total FROM reports WHERE id=43
