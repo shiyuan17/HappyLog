@@ -1640,9 +1640,16 @@ impl Output {
                 None
             })
         };
+        Self::visit_positions(&self.sources, &mut position, &mut visit)
+    }
+    pub(crate) fn visit_positions(
+        sources: &[Arc<Source>],
+        mut position: impl FnMut() -> Fallible<Option<(usize, Mark)>>,
+        mut visit: impl FnMut(Event) -> Fallible<()>,
+    ) -> Fallible<()> {
         let mut next = position()?;
         while let Some((index, start)) = next {
-            let source = &self.sources[index];
+            let source = &sources[index];
             let mut result = Ok(());
             let mut advanced = false;
             source.walk(start, false, |mark, end, raw, bad| {

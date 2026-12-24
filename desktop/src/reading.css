@@ -34,13 +34,32 @@
 .workspace .time-panel{width:min(402px,100vw - 20px);padding:16px;background:var(--raised);border:1px solid var(--border);box-shadow:var(--hl-shadow-2)}
 .workspace .search-wrap [data-radix-popper-content-wrapper]{z-index:10!important}
 .workspace .timeline{margin:0 var(--pad);padding:0;border:0;border-radius:0}
-.workspace main>.chart-switch{margin:0 var(--pad);height:28px;flex:none}
+.workspace main>.chart-switch{margin:4px var(--pad);min-height:36px;flex:none;flex-wrap:nowrap}
+.chart-segments{display:flex;padding:2px;gap:2px;border-radius:8px;background:var(--hl-color-side);border:1px solid var(--border)}
+.workspace .chart-segments button{display:inline-flex;gap:6px;align-items:center;white-space:nowrap;font-size:13px;height:32px;padding:0 12px;transition:background-color var(--hl-motion-fast),color var(--hl-motion-fast)}
+.workspace .chart-segments button[aria-pressed=true]{font-weight:600;background:var(--hl-color-action);color:var(--hl-color-on-action)}
+.chart-segments button:active{transform:translateY(1px)}
+.chart-segments button:focus-visible{outline:2px solid var(--hl-color-focus);outline-offset:2px}
+.chart-segments .metric-ready{color:var(--hl-color-success)}
+.metric-spinner{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:metric-spin .8s linear infinite}
+@keyframes metric-spin{to{transform:rotate(360deg)}}
+.chart-switch .cancel-metric{color:var(--hl-color-action-text);white-space:nowrap}
+.chart-hints{display:flex;gap:14px;margin-left:auto;font-size:12px;color:var(--secondary)}
+.chart-hints span:first-child:not(:nth-last-child(2)){color:var(--hl-color-warning)}
+.workspace .chart-hints+.push{margin-left:0}
+.metrics-chart .chart-empty{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}
+.metric-loading progress{accent-color:var(--hl-color-action);width:100px}
+.workspace .timeline{container-type:inline-size}
+@container (max-width:1050px){.timeline>small span:not(:nth-child(2)){display:none}}
+@container (max-width:640px){.timeline>small span{display:none}}
+@media(max-width:960px){.chart-hints{display:none}}
+@media(max-width:600px){.workspace .chart-segments button{padding:0 6px}.chart-segments svg{display:none}.workspace main>.chart-switch{gap:2px}}
 .workspace .timeline .legend{display:flex;margin:0;min-height:22px;gap:10px}
 .workspace .timeline .legend:empty{display:none}
 .workspace .timeline .legend button{flex:none}
 .workspace .timeline small{margin:0;line-height:18px}
-.workspace .timeline .bars{height:32px}
-.workspace .timeline.expanded .bars{height:min(112px,16vh)}
+.workspace .timeline .bars{height:56px}
+.workspace .timeline.expanded .bars{height:min(160px,22vh)}
 .workspace .timeline .empty-chart button{color:var(--hl-color-action-text)}
 .workspace .view-options{position:relative;inset:auto;max-height:var(--radix-dropdown-menu-content-available-height);width:236px}
 .view-options [role=group]{display:grid}
@@ -101,12 +120,27 @@
 .workspace .details .content .field-row dd{font-size:12px;margin:0}
 .workspace .field-row .field-actions{position:absolute;right:0;top:0;opacity:0;background:var(--raised);border-radius:6px;z-index:1;pointer-events:none}
 .workspace .field-row:is(:hover,:focus-within) .field-actions{opacity:1;pointer-events:auto}
-.workspace .compact-trace>:is(.lineup,.service-key,.trace-summary){display:none}
-.workspace .compact-trace.expanded>.trace-summary{display:grid}
-.workspace .compact-trace.expanded>.service-key{display:flex}
+.workspace .details>header small{flex:none}
+.workspace .analysis.inline>.waterfall{container-type:inline-size;overflow:visible;padding:0}
+.workspace .compact-trace>:is(.lineup,.service-key){display:none}
+@container (max-width:760px){
+ .waterfall .trace-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .waterfall .trace-explanation{grid-column:1/-1}
+}
+.workspace .compact-trace .trace-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 12px}
+.workspace .compact-trace .trace-summary>span:first-child b{overflow-wrap:anywhere}
+.workspace .compact-trace .trace-summary>span{display:flex;align-items:baseline;gap:4px;background:none;padding:0;border:0}
+.workspace .compact-trace .trace-summary>span.trace-explanation{display:none}
+.workspace .compact-trace .trace-summary b{font-size:12px}
 .workspace .compact-trace .water-stage{min-width:0}
-.workspace .compact-trace .water-row{grid-template-columns:minmax(0,37%) minmax(0,1fr) 72px;font-size:11px;gap:5px}
-.workspace .compact-trace .water-row button{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.workspace .compact-trace .water-row{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:22px 12px;gap:5px 8px;padding:6px 8px}
+.workspace .compact-trace .water-head{display:flex;height:30px;font-size:11px}
+.workspace .compact-trace .water-head>span{display:none}
+.workspace .compact-trace .water-head small{flex:1}
+.workspace .compact-trace .water-row>div{min-width:0;overflow:hidden}
+.workspace .compact-trace .water-row button{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace .compact-trace .water-row>.track{grid-row:2;grid-column:1/-1;width:100%;max-width:none}
+.workspace .compact-trace .water-row>button:last-child{max-width:110px;font-variant-numeric:tabular-nums}
 .workspace .waterfall [aria-current=true]{background:var(--active)}
 .workspace .waterfall article{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
 .workspace .drawer-backdrop{display:block;position:fixed;inset:0;background:var(--hl-overlay-backdrop);z-index:var(--hl-z-drawer)}

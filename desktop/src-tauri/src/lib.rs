@@ -16,6 +16,7 @@ pub use privacy::{PrivacyConfig, masked, privacy_config, strip_ansi};
 mod compare;
 pub mod filter;
 mod metrics;
+pub use metrics::MetricsPlan;
 pub use compare::CompareRequest;
 mod live;
 mod parse;

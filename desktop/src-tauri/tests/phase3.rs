@@ -125,6 +125,25 @@ fn incremental_matches_rebuild_with_filters_facets_and_hit_index() {
 }
 
 #[test]
+fn metrics_keep_the_original_query_across_batches_and_support_cancellation() {
+    use std::sync::atomic::AtomicBool;
+    let data = "2026-01-01 00:00:00 INFO service=api duration=20ms\n".repeat(2051);
+    let (_dir, mut library) = fixtures(&[("metrics.log", &data)]);
+    run(&mut library, 91, json!({}));
+    let plan = library.prepare_metrics(91).unwrap();
+    run(&mut library, 92, json!({"text":"not-found"}));
+    assert!(library.prepare_metrics(91).is_err());
+    let result = plan.run("duration", None, 10, &AtomicBool::new(true));
+    assert!(result.unwrap_err().contains("取消"));
+    let metrics =
+        std::thread::spawn(move || plan.run("duration", None, 10, &AtomicBool::new(false)))
+            .join()
+            .unwrap()
+            .unwrap();
+    assert_eq!(metrics["sample"]["matched"], 2051);
+}
+
+#[test]
 fn metrics_are_bounded_complete_and_rank_slow_requests_independently() {
     let mut rows = (1..=100)
         .map(|index| {

@@ -1,6 +1,6 @@
 import {useT} from './i18n'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {IconX,IconCopy,IconCheck,IconChevronUp,IconChevronDown,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
+import {IconX,IconCopy,IconCheck,IconGripVertical,IconPin,IconPinnedFilled,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
 import {FormattedPreview,formatHint} from './FormattedPreview'
 
 export function useDialog(close){
@@ -143,25 +143,56 @@ export function ColumnPanel({candidates,layout,setLayout,close,resetOrder=defaul
   const {order,widths,hidden,pinned=[]}=layout
   const [term,setTerm]=useState('')
   const columns=[...new Set([...order,...(candidates??Object.keys(labels))])]
-  const visibleCount=order.filter(key=>!hidden.includes(key)).length
-  function move(index,delta){
+  const [filter,setFilter]=useState('全部')
+  const dragging=useRef(null)
+  const visible=order.filter(key=>!hidden.includes(key))
+  const enabled=new Set(visible)
+  const needle=term.trim().toLowerCase()
+  const label=key=>Object.hasOwn(labels,key)?labels[key]:key
+  const matches=columns.filter(key=>{
+    if(filter==='已显示'&&!enabled.has(key)||filter==='未显示'&&enabled.has(key))return false
+    return key.toLowerCase().includes(needle)||label(key).includes(needle)
+  })
+  function move(key,target){
+    if(!enabled.has(key)||!enabled.has(target)||target===key)return
     const next=[...order]
-    next.splice(index+delta,0,...next.splice(index,1))
+    next.splice(order.indexOf(target),0,...next.splice(order.indexOf(key),1))
     setLayout({...layout,order:next})
   }
-  return <Panel title={candidates?"JSON 字段设置":"表格列"} close={close}>
-    {candidates&&<>
+  return <Panel title={candidates?"JSON 字段设置":"表格列"} close={close} className="column-panel">
+    {candidates&&<div className="column-filter">
       <input type="search" placeholder="搜索字段名称" aria-label="搜索字段名称" value={term} onChange={event=>setTerm(event.target.value)}/>
-      <small>{columns.length?'已显示 '+visibleCount+' 列 · 可在表头拖动排序':'未发现 JSON 字段，请切换至通用或原文'}</small>
-    </>}
-    {columns.map((key,index)=>key.toLowerCase().includes(term.toLowerCase())&&<div key={key} className="lineup">
-      <label><input type="checkbox" checked={order.includes(key)&&!hidden.includes(key)} disabled={order.includes(key)&&!hidden.includes(key)&&visibleCount===1} onChange={()=>setLayout({...layout,order:columns.filter(name=>name===key||order.includes(name)),hidden:!order.includes(key)||hidden.includes(key)?hidden.filter(name=>name!==key):[...hidden,key]})}/>{Object.hasOwn(labels,key)?labels[key]:key}</label>
-      <input className="push" aria-label={key+' 宽度'} type="number" min="60" max="900" placeholder="自动" value={widths[key]??''} onChange={event=>setLayout({...layout,widths:{...widths,[key]:event.target.value}})}/>
-      <button aria-pressed={pinned.includes(key)} title="固定列" onClick={()=>setLayout({...layout,pinned:pinned.includes(key)?pinned.filter(item=>item!==key):[...pinned,key]})}>固定</button>
-      {index<order.length&&<><button disabled={!index} title="上移" onClick={()=>move(index,-1)}><IconChevronUp/></button>
-      <button disabled={index===order.length-1} title="下移" onClick={()=>move(index,1)}><IconChevronDown/></button></>}
-    </div>)}
-    <button className="btn" onClick={()=>setLayout({order:resetOrder,widths:{},hidden:[],pinned:[]})}>恢复默认</button>
-    {candidates&&<button className="btn primary" onClick={close}>完成</button>}
+      <div>{Object.entries({'全部':columns.length,'已显示':visible.length,'未显示':columns.length-visible.length}).map(([name,count])=>
+        <button key={name} aria-pressed={filter===name} onClick={()=>setFilter(name)}>{name} {count}</button>)}</div>
+    </div>}
+    <div className="column-list">
+      <div className="column-row column-heading"><span/>字段名称<span>列宽 (px)</span><span>固定</span></div>
+      {!matches.length&&<p>{columns.length?'没有匹配的字段':'未发现 JSON 字段，请切换至通用或原文'}</p>}
+      {matches.map(key=>{
+        const shown=enabled.has(key),fixed=pinned.includes(key)
+        return <div className="column-row" key={key} onDragOver={event=>{if(shown&&dragging.current)event.preventDefault()}}
+          onDrop={event=>{event.preventDefault();move(dragging.current,key);dragging.current=null}}>
+          {shown?<button className="column-grip" draggable title="拖动或按 ↑ ↓ 排序" aria-label={'移动 '+key}
+            onDragStart={event=>{dragging.current=key;event.dataTransfer.setData('text/plain',key)}}
+            onDragEnd={()=>{dragging.current=null}}
+            onKeyDown={event=>{
+              if(!['ArrowUp','ArrowDown'].includes(event.key))return
+              event.preventDefault()
+              move(key,visible[visible.indexOf(key)+(event.key==='ArrowUp'?-1:1)])
+            }}><IconGripVertical/></button>:<span/>}
+          <label title={key}><input type="checkbox" checked={shown} disabled={shown&&visible.length===1}
+            onChange={()=>setLayout({...layout,order:order.includes(key)?order:[...order,key],hidden:shown?[...hidden,key]:hidden.filter(name=>name!==key)})}/><span>{label(key)}</span></label>
+          {(shown||!candidates)&&<>
+            <input aria-label={key+' 宽度'} type="number" min="60" max="900" placeholder="自动" value={widths[key]??''} onChange={event=>setLayout({...layout,widths:{...widths,[key]:event.target.value}})}/>
+            <button aria-pressed={fixed} title="固定列" aria-label={'固定列 '+key} onClick={()=>setLayout({...layout,pinned:fixed?pinned.filter(item=>item!==key):[...pinned,key]})}>{fixed?<IconPinnedFilled/>:<IconPin/>}</button>
+          </>}
+        </div>
+      })}
+    </div>
+    <div className="column-actions">
+      <button className="btn" onClick={()=>setLayout({order:resetOrder,widths:{},hidden:[],pinned:[]})}>恢复默认</button>
+      <small className="push">已显示 {visible.length} 列</small>
+      <button className="btn primary" onClick={close}>完成</button>
+    </div>
   </Panel>
 }

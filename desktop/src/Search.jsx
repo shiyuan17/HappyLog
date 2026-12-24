@@ -1,5 +1,6 @@
 import QueryInput,{StatsTable,useValues} from './QueryInput'
-import MetricsChart from './MetricsChart'
+import MetricsChart,{useMetrics} from './MetricsChart'
+import {IconChartLine,IconRefresh,IconCheck} from '@tabler/icons-react'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconSearch,IconFilter,IconPin,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock,IconPencil,IconArrowLeft} from '@tabler/icons-react'
 import * as Popover from '@radix-ui/react-popover'
@@ -509,6 +510,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   const hasBins=!!result?.bins?.length
   const showChart=chart??(hasBins||!!(search.filtered&&result?.count===0))
   const trends=metrics&&hasBins
+  const analysis=useMetrics(result,showChart&&trends)
   const timeOpen=panel==='time'
   const changePanel=name=>open=>setPanel(current=>open?name:current===name?'':current)
   const rangeLabel=applied.range?.map(day)
@@ -539,7 +541,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
           <Popover.Portal container={wrap.current}><TimeRange zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
-        <button type="button" className="distribution-toggle" title={t('日志分布')} aria-label={t('日志分布')} aria-expanded={showChart} onClick={()=>setChart(!showChart)}><IconChartHistogram/><span>{t('分布')}</span></button>
+        <button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={()=>setChart(!showChart)}><IconChartHistogram/><span>{t('图表')}</span></button>
         {view}
       </div>
         {(chips.length>0||result?.errors.length>0)&&<div className="query-tags">
@@ -586,12 +588,24 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
     {error&&<details className="query-error" role="alert"><summary>{error.includes('regex')?'正则表达式无效，请检查括号及转义':/[\u4e00-\u9fff]/.test(error)?error:'查询失败，请检查条件和可用空间'} · 查看详情</summary><pre>{error}</pre></details>}
     {result?.statsTable&&<StatsTable key={'stats-'+result.token} table={result.statsTable}/>}
     {showChart&&<div className="chart-switch">
-      <button aria-pressed={!trends} onClick={()=>setMetrics(false)}>{t('日志分布')}</button>
-      <button disabled={!hasBins} aria-pressed={trends} onClick={()=>setMetrics(true)}>{t('指标趋势 (P50/P95/P99)')}</button>
+      <div className="chart-segments" role="group" aria-label={t('图表')}>
+        <button aria-pressed={!trends} onClick={()=>setMetrics(false)}><IconChartHistogram/>{t('日志分布')}</button>
+        <button disabled={!hasBins} aria-pressed={trends} onClick={()=>setMetrics(true)}>
+          <IconChartLine/>{t('指标趋势')}
+          {analysis.status==='loading'&&<i className="metric-spinner" aria-hidden="true"/>}
+          {!trends&&analysis.status==='ready'&&<IconCheck className="metric-ready" aria-hidden="true"/>}
+        </button>
+      </div>
+      {analysis.status==='loading'&&<button className="cancel-metric" onClick={analysis.cancel}>{t('取消计算')}</button>}
+      {trends&&analysis.status==='ready'&&<button title={t('刷新指标')} onClick={analysis.load}><IconRefresh/></button>}
+      {!trends&&hasBins&&<div className="chart-hints">
+        {result.missing>0&&<span>{fmt(result.missing)} {t('条无时间戳未绘制')}</span>}
+        <span>{zone==='local'?t('本地时间'):zone}</span><span>{t('拖选时段')}</span>
+      </div>}
       {!trends&&hasBins&&<button className="push" title={t(expanded?'紧凑显示':'展开分布')} onClick={()=>setExpanded(!expanded)}>{expanded?<IconChevronUp/>:<IconChevronDown/>}</button>}
       <button className={trends||!hasBins?'push':''} title={t('收起图表')} onClick={()=>setChart(false)}><IconX/></button>
     </div>}
-    {showChart&&trends&&<MetricsChart result={result} apply={apply}/>}
+    {showChart&&trends&&<MetricsChart result={result} apply={apply} metrics={analysis}/>}
     {showChart&&!trends&&<Timeline {...{search,result,expanded,openRules}} key={result?.token} apply={range=>apply({range})}/>}
 
   </>
@@ -636,7 +650,7 @@ function TimeRange({apply,applied,result,close,zone}){
 
 function Timeline({result,apply,search,expanded,openRules}){
   const t=useT()
-  const {origin,width,bins=[],missing}=result??{}
+  const {origin,width,bins=[]}=result??{}
   const [drag,setDrag]=useState(null)
   const [hover,setHover]=useState(null)
 
@@ -672,6 +686,8 @@ function Timeline({result,apply,search,expanded,openRules}){
         <p>合计 <b>{fmt(Object.values(bins[hover]).reduce((sum,count)=>sum+count,0))}</b></p>
       </section>}
     </div>}
-    <small style={{visibility:bins.length?undefined:'hidden'}}>{dateTime(origin||0)}<span>本地时间 · 拖选时段{missing>0?' · 排除无时间 '+fmt(missing)+' 条':''}</span>{dateTime(bins.length?origin+bins.length*width:0)}</small>
+    <small style={{visibility:bins.length?undefined:'hidden'}}>{dateTime(origin||0)}
+      {[.25,.5,.75].map(fraction=><span key={fraction}>{dateTime((origin||0)+Math.floor(bins.length*(width||0)*fraction))}</span>)}
+      {dateTime(bins.length?origin+bins.length*width:0)}</small>
   </section>
 }

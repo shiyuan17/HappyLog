@@ -10,7 +10,10 @@ use happylog::{
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
@@ -174,20 +177,44 @@ async fn facet_values(
         .unwrap()
         .facet_values(token, &field, &prefix, limit.unwrap_or(50))
 }
+#[derive(Default)]
+struct MetricTasks(Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>);
+
+#[tauri::command]
+fn cancel_metrics(tasks: State<MetricTasks>, task_id: u64) {
+    if let Some(flag) = tasks.0.lock().unwrap().get(&task_id) {
+        flag.store(true, Relaxed);
+    }
+}
+
 #[tauri::command]
 async fn query_metrics(
     state: State<'_, Store>,
+    tasks: State<'_, MetricTasks>,
+    task_id: Option<u64>,
     token: u64,
     field: Option<String>,
     group_by: Option<String>,
     top_n: Option<usize>,
 ) -> Result<Value, String> {
-    state.lock().unwrap().query_metrics(
-        token,
-        field.as_deref().unwrap_or("duration"),
-        group_by.as_deref(),
-        top_n.unwrap_or(10),
-    )
+    let plan = state.lock().unwrap().prepare_metrics(token)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    if let Some(id) = task_id {
+        tasks.0.lock().unwrap().insert(id, cancelled.clone());
+    }
+    let response = tauri::async_runtime::spawn_blocking(move || {
+        plan.run(
+            field.as_deref().unwrap_or("duration"),
+            group_by.as_deref(),
+            top_n.unwrap_or(10),
+            &cancelled,
+        )
+    })
+    .await;
+    if let Some(id) = task_id {
+        tasks.0.lock().unwrap().remove(&id);
+    }
+    response.map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn compare_logs(
@@ -709,6 +736,7 @@ fn main() {
             Ok(())
         })
         .manage(Transfer::default())
+        .manage(MetricTasks::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drag) = event {
                 let state = match drag {
@@ -753,6 +781,7 @@ fn main() {
             validate_expression,
             facet_values,
             query_metrics,
+            cancel_metrics,
             compare_logs,
             live_config,
             refresh_live_query,
@@ -821,6 +850,7 @@ fn main() {
         validate_expression,
         facet_values,
         query_metrics,
+        cancel_metrics,
         compare_logs,
         live_config,
         refresh_live_query,

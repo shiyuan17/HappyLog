@@ -1,4 +1,5 @@
-import React,{useEffect,useState} from 'react'
+import React,{useEffect,useRef,useState} from 'react'
+import {useT} from './i18n'
 
 const quantiles={p50:'var(--hl-chart-p50)',p95:'var(--hl-chart-p95)',p99:'var(--hl-chart-p99)'}
 const modes=[['trend','趋势'],['histogram','耗时分布'],['heatmap','延迟热力'],['top','HTTP / SQL Top N'],['outcomes','失败率']]
@@ -180,22 +181,68 @@ function OutcomeChart({data,apply}){
   </div>
 }
 
-export default function MetricsChart({result,apply}){
+let nextTask=Date.now()
+export function useMetrics(result,visible){
   const [field,metric]=useState('duration')
   const [group,groupBy]=useState('service')
-  const [data,set]=useState(null)
   const [mode,setMode]=useState('trend')
-  useEffect(()=>{
-    let active=true
-    set(null)
-    const load=setTimeout(async()=>{
+  const [cache,setCache]=useState(new Map())
+  const [job,setJob]=useState(null)
+  const pending=useRef(null)
+  const token=result?.token
+  const key=JSON.stringify([result?.scope,token,result?.generation,result?.count,field||'duration',group||'service',10])
+  const data=cache.get(key)
+  const status=job?.key===key?job.status:data?'ready':'idle'
+  function stop(){
+    const task=pending.current
+    if(!task)return
+    pending.current=null
+    clearTimeout(task.timer)
+    if(task.started)window.__TAURI__.core.invoke('cancel_metrics',{taskId:task.id}).catch(()=>{})
+  }
+  function load(){
+    if(pending.current)return
+    const task={id:++nextTask}
+    pending.current=task
+    setJob({key,status:'loading'})
+    task.timer=setTimeout(async()=>{
+      task.started=true
       try{
-        const response=await window.__TAURI__.core.invoke('query_metrics',{token:result.token,field,groupBy:group,topN:10})
-        if(active)set(response??{})
-      }catch{if(active)set({})}
-    },120)
-    return ()=>{active=false;clearTimeout(load)}
-  },[result.token,result.count,field,group])
+        const response=await window.__TAURI__.core.invoke('query_metrics',{token,field,groupBy:group,topN:10,taskId:task.id})
+        if(pending.current!==task)return
+        if(!response)throw new Error('指标结果不可用')
+        setCache(previous=>{
+          const next=new Map(previous)
+          next.delete(key)
+          next.set(key,response)
+          if(next.size>5)next.delete(next.keys().next().value)
+          return next
+        })
+        setJob(null)
+      }catch(reason){
+        if(pending.current===task)setJob({key,status:'failed',error:String(reason)})
+      }finally{
+        if(pending.current===task)pending.current=null
+      }
+    },150)
+  }
+  useEffect(()=>{
+    setJob(null)
+    return stop
+  },[key])
+  useEffect(()=>{
+    if(visible&&status==='idle')load()
+  },[key,visible,status])
+  function cancel(){
+    stop()
+    setJob({key,status:'cancelled'})
+  }
+  return {field,metric,group,groupBy,mode,setMode,data,status,error:job?.error,cancel,load}
+}
+
+export default function MetricsChart({result,apply,metrics}){
+  const translate=useT()
+  const {field,metric,group,groupBy,mode,setMode,data,status,error,load}=metrics
   const options=[...new Set(['duration','bytes','rows','latency_ms','service','level','status',...result.knownFields??[]])]
   const sample=data?.sample
   const incomplete=sample?.incomplete||sample?.missing>0||sample?.invalid>0||sample?.approximate||data?.groups_truncated||data?.operations?.truncated
@@ -208,13 +255,18 @@ export default function MetricsChart({result,apply}){
     <div className="metrics-modes" role="tablist" aria-label="指标图表">
       {modes.map(([key,label])=><button role="tab" aria-selected={mode===key} aria-pressed={mode===key} key={key} onClick={()=>setMode(key)}>{label}</button>)}
     </div>
-    {data&&sample&&<div className={'metrics-sample '+(incomplete?'incomplete':'complete')} role="status">
+    {status==='ready'&&sample&&<div className={'metrics-sample '+(incomplete?'incomplete':'complete')} role="status">
       {sample.valid===0?'无有效数值样本':incomplete?'不完整样本':'完整样本'} · 有效 {number(sample.valid)} / {number(sample.matched)}
       {sample.missing>0&&` · 缺失 ${number(sample.missing)}`}{sample.invalid>0&&` · 无效 ${number(sample.invalid)}`}
       {sample.approximate&&` · 分位数近似（每桶最多 ${number(sample.sample_limit)} 样本）`}
       {(data.groups_truncated||data.operations?.truncated)&&' · 分组或操作超出上限'}
     </div>}
-    {!data?<p className="chart-empty" role="status">正在计算指标…</p>:<>
+    {status==='failed'||status==='cancelled'?<div className="chart-empty" role="status">
+      {status==='failed'?translate('指标计算失败')+'：'+error:translate('已取消')}
+      <button className="btn" onClick={load}>{translate('重新计算')}</button>
+    </div>:status!=='ready'?<div className="chart-empty metric-loading" role="status">
+      <progress aria-label={translate('正在计算指标')}/>{translate('正在计算指标，可切回日志分布继续查看')}
+    </div>:<>
       {mode==='trend'&&<TrendChart data={data} apply={apply}/>}
       {mode==='histogram'&&<Histogram histogram={data.histogram??null} data={data} apply={apply}/>}
       {mode==='heatmap'&&<Heatmap heatmap={data.heatmap} bins={data.bins??[]} data={data} apply={apply}/>}

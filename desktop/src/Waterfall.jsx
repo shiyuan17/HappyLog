@@ -140,7 +140,7 @@ function translucent(color,alpha){
   return value
 }
 function FlameChart({tree,visible,from,span,zoom,selected,select}){
-  const canvas=useRef(null),hits=useRef([]),lastSize=useRef(''),drawRef=useRef(()=>{})
+  const canvas=useRef(null),hits=useRef([]),drawRef=useRef(()=>{})
   const [hover,setHover]=useState(null)
   const nodes=useMemo(()=>visible.flatMap(position=>{
     const node=tree[position],type=recordType(node)
@@ -161,9 +161,7 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
     if(rect.width<1||rect.height<1)return
     const ratio=Math.max(1,Math.min(2,window.devicePixelRatio||1))
     const pixelWidth=Math.max(1,Math.round(rect.width*ratio)),pixelHeight=Math.max(1,Math.round(rect.height*ratio))
-    const signature=[pixelWidth,pixelHeight,zoom,nodes.length,selected].join(':')
     if(element.width!==pixelWidth||element.height!==pixelHeight){element.width=pixelWidth;element.height=pixelHeight}
-    lastSize.current=signature
     const context=element.getContext('2d')
     context.setTransform(pixelWidth/rect.width,0,0,pixelHeight/rect.height,0,0)
     const styles=getComputedStyle(element)
@@ -175,7 +173,10 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
     const focus=tokenColor(element,styles.getPropertyValue('--hl-color-focus'))
     const info=tokenColor(element,styles.getPropertyValue('--hl-color-info'))
     const annotation=tokenColor(element,styles.getPropertyValue('--hl-color-violet'))
-    const tracePalette=new Map(TRACE_COLORS.map(color=>[color,tokenColor(element,color)]))
+    const tracePalette=new Map(TRACE_COLORS.map(color=>{
+      const resolved=tokenColor(element,color)
+      return [color,{fill:translucent(resolved,.28),stroke:translucent(resolved,.8)}]
+    }))
     const latencyPalette=Object.fromEntries(Object.entries(LATENCY_COLORS).map(([key,color])=>[key,tokenColor(element,color)]))
     context.clearRect(0,0,rect.width,rect.height)
     context.fillStyle=panel
@@ -206,13 +207,13 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
       const left=Math.max(0,Math.min(rect.width-2,(item.start-from)*rect.width/span))
       const right=Math.min(rect.width,Math.max(left+2,left+(item.ms??0)*rect.width/span))
       const top=AXIS_HEIGHT+item.depth*TRACE_LANE_HEIGHT+1,barHeight=TRACE_LANE_HEIGHT-3
-      context.fillStyle=translucent(trace,.28)
+      context.fillStyle=trace.fill
       context.fillRect(left,top,right-left,barHeight)
-      context.strokeStyle=translucent(trace,.8)
+      context.strokeStyle=trace.stroke
       context.lineWidth=1
       if(item.ms==null)context.setLineDash([2,2])
       context.strokeRect(left+.5,top+.5,Math.max(1,right-left-1),barHeight-1)
-      context.setLineDash([])
+      if(item.ms==null)context.setLineDash([])
       context.fillStyle=latency
       context.fillRect(left,top,Math.min(3,right-left),barHeight)
       if(selected===item.position){
@@ -225,8 +226,10 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
     context.font=`10px ${tokenColor(element,styles.getPropertyValue('--hl-font-sans'))}`
     context.fillStyle=text
     context.textAlign='left'
+    const labelEnd=new Map()
     for(const item of nextHits){
-      if(item.right-item.left<34)continue
+      if(item.right-item.left<34||item.left<(labelEnd.get(item.top)??0))continue
+      labelEnd.set(item.top,item.right)
       const label=`${nameOf(item.item.node)} · ${actionOf(item.item.node)}`
       const capacity=Math.max(1,Math.floor((item.right-item.left-10)/6.2))
       context.save()
@@ -254,7 +257,11 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
     const element=canvas.current
     if(!element)return
     const redraw=()=>drawRef.current()
-    const observer=new ResizeObserver(redraw)
+    const observer=new ResizeObserver(([entry])=>{
+      const ratio=Math.max(1,Math.min(2,window.devicePixelRatio||1))
+      const {width,height}=entry.contentRect
+      if(element.width!==Math.round(width*ratio)||element.height!==Math.round(height*ratio))redraw()
+    })
     observer.observe(element)
     const app=document.querySelector('.app'),theme=new MutationObserver(redraw)
     if(app)theme.observe(app,{attributes:true,attributeFilter:['class']})
@@ -342,7 +349,7 @@ function ServiceCoverage({rows,elapsed}){
     {rows.length>48&&<button className="coverage-more" aria-expanded={expanded} onClick={()=>open(!expanded)}>{expanded?'收起':'显示全部 '+rows.length+' 个服务'}</button>}
   </div>
 }
-export default function Waterfall({summary,files,rows,Proof,compact=false}){
+export default function Waterfall({summary,files,rows,Proof,compact=false,expand}){
   const tree=summary.tree||[]
   const analysis=summary.trace_analysis||{}
   const quality=analysis.quality||{}
@@ -350,7 +357,6 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
   const span=Math.max(until-from,1)
   const water=useRef(null)
   const [view,setView]=useState('waterfall')
-  const [expanded,toggleViews]=useState(!compact)
   const [zoom,scale]=useState(1)
   const [selected,select]=useState(null)
   const [service,filterService]=useState('')
@@ -368,7 +374,9 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
     if(needle&&![nameOf(node),actionOf(node),node.span,node.message,node.level].some(value=>(value||'').toLocaleLowerCase().includes(needle)))return false
     return true
   }),[tree,opened,service,minimum,needle])
-  const [{start,end},onWaterScroll]=useVirtualRows(water,visible.length,TRACE_ROW_HEIGHT,WATER_HEAD,view==='waterfall')
+  const rowHeight=compact?54:TRACE_ROW_HEIGHT
+  const activeView=compact?'waterfall':view
+  const [{start,end},onWaterScroll]=useVirtualRows(water,visible.length,rowHeight,WATER_HEAD,activeView==='waterfall')
   const coverage=analysis.coverage||fallbackCoverage(tree,from,until)
   const elapsed=analysis.elapsed_ms??mergeUnion(tree.filter(node=>recordType(node)==='span').map(node=>[node.start,node.finish??node.end??node.stamp]))/1000
   const selectedNode=selected==null?null:tree[selected]
@@ -380,10 +388,10 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
   function pick(index){select(index===selected?null:index)}
   const scaled={width:compact?'100%':zoom*100+'%',minWidth:compact?0:(view==='flame'?560:540)}
   const first=Math.min(start,Math.max(0,visible.length-1)),last=Math.min(visible.length,Math.max(end,first+1))
-  return <section className={(compact?'waterfall compact-trace':'waterfall')+(compact&&expanded?' expanded':'')} data-view={view}>
-    {compact&&<button className="trace-expand" aria-expanded={expanded} onClick={()=>toggleViews(!expanded)}>{expanded?'收起 Trace 视图':'展开 Trace 视图'}</button>}
+  return <section className={compact?'waterfall compact-trace':'waterfall'} data-view={activeView}>
+    {compact&&<button className="trace-expand" onClick={expand}>展开 Trace 视图</button>}
     <div className="trace-summary" aria-label="Trace 语义摘要">
-      <span><small>Trace 时间轴</small><b>{duration(elapsed)}</b></span>
+      <span><small>{compact?'总耗时':'Trace 时间轴'}</small><b>{duration(elapsed)}</b></span>
       <span><small>Span</small><b>{quality.timed??tree.filter(node=>recordType(node)==='span').length}</b></span>
       <span><small>事件 / 注释</small><b>{quality.events??0} / {quality.annotations??0}</b></span>
       <span><small>服务</small><b>{services.length}</b></span>
@@ -396,25 +404,25 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
       </div>
       <div className="zoom-controls">
         <button onClick={()=>scale(Math.min(8,zoom*2))}>放大 +</button><button onClick={()=>scale(Math.max(.5,zoom/2))}>缩小 -</button>
-        <button onClick={()=>scale(1)}>重置 100%</button><small>{zoom*100}%</small>
+        <button onClick={()=>scale(1)} title="重置缩放">{zoom*100}%</button>
       </div>
       <label className="trace-search">搜索 Span <input type="search" value={query} placeholder="服务 / 操作 / ID" onChange={event=>search(event.target.value)}/></label>
       <label>慢 Span ≥ <input type="number" min="0" value={min} onChange={event=>slow(event.target.value)}/> ms</label>
     </div>
-    <div className="service-key" aria-label="服务筛选">
+    {services.length>1&&<div className="service-key" aria-label="服务筛选">
       {services.slice(0,24).map(name=><button key={name} aria-pressed={service===name} style={{'--trace-color':colorOf(name)}} onClick={()=>filterService(service===name?'':name)}><i/> {name}</button>)}
       {services.length>24&&<select aria-label="更多服务" value={services.slice(24).includes(service)?service:''} onChange={event=>filterService(event.target.value)}><option value="">更多服务…</option>{services.slice(24).map(name=><option key={name}>{name}</option>)}</select>}
-    </div>
-    {view==='waterfall'&&<div className="water-scroll" ref={water} onScroll={onWaterScroll}>
-      <div className="water-stage" style={{...scaled,height:WATER_HEAD+Math.max(1,visible.length)*TRACE_ROW_HEIGHT+'px'}}>
+    </div>}
+    {activeView==='waterfall'&&<div className="water-scroll" ref={water} onScroll={onWaterScroll}>
+      <div className="water-stage" style={{...scaled,height:WATER_HEAD+Math.max(1,visible.length)*rowHeight+'px'}}>
         <div className="water-row water-head"><span>服务 / 操作</span><small>{(compact?[0,.5,1]:[0,.25,.5,.75,1]).map(step=><span key={step}>{number(+(step*span/1_000_000).toFixed(2))} s</span>)}</small><span>耗时 / 自耗时</span></div>
         {visible.slice(first,last).map((index,offset)=>{
           const node=tree[index],name=nameOf(node),type=recordType(node),issues=issuesOf(node),collapsedHere=!!collapsed[index],position=first+offset
           let count=0
           if(collapsedHere){for(let next=index+1;next<tree.length&&tree[next].depth>node.depth;next++)count++}
-          return <div key={index} className="water-item" data-depth={node.depth||0} data-record-type={type} aria-current={selected===index} style={{top:WATER_HEAD+position*TRACE_ROW_HEIGHT+'px',height:TRACE_ROW_HEIGHT+'px'}}>
+          return <div key={index} className="water-item" data-depth={node.depth||0} data-record-type={type} aria-current={selected===index} style={{top:WATER_HEAD+position*rowHeight+'px',height:rowHeight+'px'}}>
             <div className={'water-row '+(selected===index?'selected':'')} style={{'--trace-color':colorOf(name)}}>
-              <div style={{paddingLeft:Math.min(node.depth||0,8)*14}}>
+              <div style={{paddingLeft:Math.min(node.depth||0,compact?4:8)*(compact?8:14)}}>
                 {node.has_children&&<button aria-expanded={!collapsedHere} aria-label={(collapsedHere?'展开':'折叠')+name} onClick={()=>fold({...collapsed,[index]:!collapsedHere})}>{collapsedHere?'▸ '+count:'▾'}</button>}
                 <button onClick={()=>pick(index)} title={node.message}>{name} · {actionOf(node)}</button>
               </div>
@@ -422,9 +430,9 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
                 {type==='span'&&node.start!=null&&<i className={'latency-'+latencyBand(node.ms||0)} style={{left:(node.start-from)*100/span+'%',width:Math.max((node.ms||0)*100_000/span,.25)+'%'}}/>}
                 {type==='event'&&node.stamp!=null&&<b className="event-point" style={{left:(node.stamp-from)*100/span+'%'}}/>}
               </button>
-              <button onClick={()=>pick(index)}>
-                {type==='span'?<>{duration(node.ms)} · 自耗时 {duration(node.self_ms)}</>:type==='annotation'?'注释 · 不计时':'事件 · 不计入区间'}
-                {issues.map(issue=><strong key={issue}>{issueLabels[issue]}</strong>)}
+              <button onClick={()=>pick(index)} title={type==='span'?'自耗时 '+duration(node.self_ms):undefined}>
+                {type==='span'?<>{duration(node.ms)}{!compact&&' · 自耗时 '+duration(node.self_ms)}</>:type==='annotation'?'注释 · 不计时':'事件 · 不计入区间'}
+                {!compact&&issues.map(issue=><strong key={issue}>{issueLabels[issue]}</strong>)}
               </button>
             </div>
           </div>
@@ -432,11 +440,11 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
         {visible.length===0&&<p className="chart-empty water-empty">当前搜索或筛选下没有可显示的 Span。</p>}
       </div>
     </div>}
-    {view==='flame'&&<div className="flame-scroll" aria-label="Flame Chart 滚动区域">
+    {activeView==='flame'&&<div className="flame-scroll" aria-label="Flame Chart 滚动区域">
       <div className="flame-width" style={scaled}><FlameChart {...{tree,visible,from,span,zoom,selected,select:pick}}/></div>
     </div>}
-    {view==='spans'&&<TraceTable tree={tree} indices={visible} selected={selected} select={pick} serviceColor={colorOf} from={from}/>}
-    {view==='coverage'&&<ServiceCoverage rows={coverage} elapsed={elapsed}/>}
+    {activeView==='spans'&&<TraceTable tree={tree} indices={visible} selected={selected} select={pick} serviceColor={colorOf} from={from}/>}
+    {activeView==='coverage'&&<ServiceCoverage rows={coverage} elapsed={elapsed}/>}
     {selectedNode&&<div className="trace-evidence"><Evidence key={selected} {...{node:selectedNode,files,rows,Proof}}/></div>}
   </section>
 }

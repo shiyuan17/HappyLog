@@ -34,6 +34,10 @@ test.beforeEach(async({page})=>{
             depth:index<24?index:index%24,has_children:index<23,start:origin+(index%900)*1000,finish:origin+(index%900+1+(index%99))*1000,ms:1+(index%99),self_ms:index%17,self_coverage_complete:true
           })):rows.slice(0,3).map((row,index)=>({...row,
             span:'R'+index,record_type:'span',depth:index,has_children:index!==2,start:origin+index*1000,finish:origin+index*1000+[100000,60000,20000][index],ms:[100,60,20][index],self_ms:[40,40,20][index],clock_skew:index===2}))
+            if(window.singleTrace){
+              tree.length=1
+              Object.assign(tree[0],{service:'bl-cnas-server',message:'POST HTTP request completed',ms:2046,has_children:false})
+            }
             const trace_analysis={elapsed_ms:tree.length>3?1000:100,coverage:tree.length>3?[]:[{service:'gateway',spans:2,timed:2,total_ms:160,union_ms:100,self_ms:80,coverage_pct:100},{service:'db',spans:1,timed:1,total_ms:20,union_ms:20,self_ms:20,coverage_pct:20}],quality:{timed:tree.length,events:0,annotations:0,orphan:0,clock_skew:tree.length>3?0:1}}
             Object.assign(summary,{from:origin,until:origin+width,tree,trace_analysis})}
           if(query.facet_fields?.includes('request.id'))summary.facets['request.id']=[['first',1]]
@@ -130,6 +134,23 @@ test('嵌套瀑布图、折叠、缩放、服务过滤和慢 Span',async({page})
   await tree.getByText('gateway · message 0').click()
   await expect(tree.locator('.proof')).toContainText('raw 0')
 })
+test('窄侧栏单条 Trace 无滚动和重叠，展开使用完整详情区',async({page})=>{
+  await page.evaluate(()=>{window.singleTrace=true})
+  await page.locator('.event').first().click()
+  await page.getByTitle('同请求',{exact:true}).click()
+  await page.addStyleTag({content:'.side-detail:not(.overlay-detail) .details{width:320px!important;max-width:320px!important}'})
+  const tree=page.locator('.waterfall').first()
+  await expect(tree.locator('.water-item')).toHaveCount(1)
+  expect(await tree.evaluate(element=>{
+    const content=element.closest('.content'),scroll=element.querySelector('.water-scroll')
+    const label=scroll.querySelector('.water-item .water-row>div'),track=scroll.querySelector('.track')
+    return content.scrollWidth===content.clientWidth&&scroll.scrollHeight===scroll.clientHeight&&
+      scroll.scrollWidth===scroll.clientWidth&&track.getBoundingClientRect().top>=label.getBoundingClientRect().bottom
+  })).toBeTruthy()
+  await button(tree,'展开 Trace 视图').click()
+  await expect(page.locator('.overlay-detail .trace-toolbar')).toBeVisible()
+  await expect(tree.locator('.service-key')).toHaveCount(0)
+})
 test('同一 Trace 数据切换真实时间轴、可排序列表和服务覆盖',async({page})=>{
   await setTheme(page,'深色')
   await page.locator('.event').first().click()
@@ -160,9 +181,71 @@ test('同一 Trace 数据切换真实时间轴、可排序列表和服务覆盖'
   await expect(tree.locator('.coverage-view')).toContainText('100%')
   await expect.poll(async()=>page.evaluate(()=>window.calls.filter(call=>call.command==='query_metrics').length)).toBe(metricCalls)
 })
+test('后台计算时可切回分布，反复切换和收起复用任务与结果',async({page})=>{
+  await chart(page)
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core,invoke=core.invoke
+    core.invoke=async(command,args)=>{
+      const response=await invoke(command,args)
+      if(command==='query_metrics')await new Promise(resolve=>window.finishMetrics=resolve)
+      return response
+    }
+  })
+  const calls=()=>page.evaluate(()=>window.calls.filter(call=>call.command==='query_metrics').length)
+  await button(page,'指标趋势').click()
+  await page.waitForFunction(()=>!!window.finishMetrics)
+  await button(page,'日志分布').click()
+  await expect(page.locator('.timeline')).toBeVisible()
+  await button(page,'指标趋势').click()
+  await expect(button(page,'取消计算')).toBeVisible()
+  await page.waitForTimeout(250)
+  expect(await calls()).toBe(1)
+  await button(page,'日志分布').click()
+  await page.evaluate(()=>window.finishMetrics())
+  await expect(page.locator('.metric-ready')).toBeVisible()
+  await expect(page.locator('.timeline')).toBeVisible()
+  for(let index=0;index<10;index++){
+    await button(page,'指标趋势').click()
+    await expect(page.locator('.metrics-top')).toBeVisible()
+    await button(page,'日志分布').click()
+  }
+  await page.getByTitle('收起图表').click()
+  await chart(page)
+  await button(page,'指标趋势').click()
+  await expect(page.locator('.metrics-top')).toBeVisible()
+  expect(await calls()).toBe(1)
+  await page.getByTitle('刷新指标').click()
+  await expect.poll(calls).toBe(2)
+  const task=await last(page,'query_metrics')
+  await button(page,'取消计算').click()
+  expect(await last(page,'cancel_metrics')).toEqual({taskId:task.taskId})
+  await page.evaluate(()=>window.finishMetrics())
+  await expect(page.locator('.metrics-chart')).toContainText('已取消')
+})
+test('指标失败允许重试，字段变化重新计算，恢复字段命中缓存',async({page})=>{
+  await chart(page)
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core,invoke=core.invoke
+    let fail=true
+    core.invoke=async(command,args)=>{
+      if(command==='query_metrics'&&fail){fail=false;throw new Error('读取失败')}
+      return invoke(command,args)
+    }
+  })
+  await button(page,'指标趋势').click()
+  await expect(page.locator('.metrics-chart')).toContainText('读取失败')
+  await button(page,'重新计算').click()
+  await expect(page.locator('.metrics-top')).toBeVisible()
+  await page.getByLabel('数值字段').fill('bytes')
+  await expect.poll(async()=> (await last(page,'query_metrics')).field).toBe('bytes')
+  await page.getByLabel('数值字段').fill('duration')
+  await expect(page.locator('.metrics-top')).toBeVisible()
+  await page.waitForTimeout(250)
+  expect((await last(page,'query_metrics')).field).toBe('bytes')
+})
 test('指标图例和 Top-N，拖选时段',async({page})=>{
   await chart(page)
-  await button(page,'指标趋势 (P50/P95/P99)').click()
+  await button(page,'指标趋势').click()
   await expect(page.locator('.metrics-top')).toContainText('orders')
   for(const key of ['P50','P95','P99'])await expect(button(page,key)).toBeVisible()
   const box=await page.getByLabel('分位数趋势图').boundingBox()
@@ -173,7 +256,7 @@ test('指标图例和 Top-N，拖选时段',async({page})=>{
   await expect.poll(async()=> (await last(page,'search')).query.range).toEqual([1767225600000000,1767225602000000])
 })
 test('指标直方图、延迟热力、HTTP/SQL Top N、失败率和日志联动',async({page})=>{
-  await button(page,'指标趋势 (P50/P95/P99)').click()
+  await button(page,'指标趋势').click()
   await expect(page.locator('.metrics-sample')).toContainText('不完整样本')
   await page.getByRole('tab',{name:'耗时分布',exact:true}).click()
   await expect(page.getByLabel('耗时直方图')).toBeVisible()
@@ -254,7 +337,7 @@ test('440px 深浅主题下对比与趋势面板不横向溢出',async({page})=>
     expect(await page.locator('.compare>section').evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1)
     await button(page,'关闭对比').click()
     await chart(page)
-    await button(page,'指标趋势 (P50/P95/P99)').click()
+    await button(page,'指标趋势').click()
     await expect(page.locator('.metrics-top')).toBeVisible()
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(440)
     await setTheme(page,theme)
@@ -262,7 +345,7 @@ test('440px 深浅主题下对比与趋势面板不横向溢出',async({page})=>
 })
 test('紧凑虚拟行高、密度切换与目标视口不发生页面溢出',async({page})=>{
   await page.setViewportSize({width:1440,height:900})
-  await page.getByTitle('日志分布',{exact:true}).click()
+  await page.locator('.distribution-toggle').click()
   await expect(page.locator('.timeline')).toHaveCount(0)
   const tokens=await page.evaluate(()=>{
     const style=getComputedStyle(document.querySelector('.app'))

@@ -52,7 +52,25 @@ dialog.tools{display:block;width:min(440px,96vw);max-height:85vh;height:auto;pad
 .tools form{display:grid;gap:12px}
 .tools .lineup{display:flex;align-items:center;gap:8px;padding:6px 0}
 .tools input:not([type=checkbox]),.tools select,.details select,.details input{border:1px solid var(--border);background:var(--bg);padding:7px;border-radius:6px;min-width:0}
-.tools input[type=number].push{width:80px}
+dialog.tools.column-panel[open]{display:flex;flex-direction:column;align-items:stretch;width:min(556px,96vw);max-height:80vh;overflow:hidden;padding:0 16px 12px}
+.column-panel>header,.column-filter,.column-actions{flex:none}
+.column-filter input{width:100%;height:34px}
+.column-filter>div,.column-actions{display:flex;align-items:center;gap:8px;padding-top:10px}
+.column-filter>div{padding-bottom:8px}
+.column-filter button,.column-row button{border-radius:5px;padding:5px 8px;font-size:12px}
+.column-panel button[aria-pressed=true]{color:var(--hl-color-action-text);background:var(--active);font-weight:600}
+.column-list{overflow:auto;min-height:0;overscroll-behavior:contain;border-block:1px solid var(--edge)}
+.column-row{display:grid;grid-template-columns:24px minmax(0,1fr) 86px 42px;gap:6px;align-items:center;min-height:40px;font-size:13px}
+.column-row:hover{background:var(--hover)}
+.column-row label{display:flex;align-items:center;gap:6px;min-width:0}
+.column-row label span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.column-row button{justify-self:center;padding:5px;color:var(--secondary)}
+.column-row .column-grip{cursor:grab}
+.column-row .column-grip:active{cursor:grabbing}
+.column-panel .column-row input[type=number]{height:29px;padding:3px 7px;background:var(--hl-color-raised)}
+.column-list .column-heading{position:sticky;top:0;background:var(--side);color:var(--secondary);min-height:32px;font-size:12px}
+.column-heading span:last-child{text-align:center}
+@media(max-width:440px){.column-row{grid-template-columns:22px minmax(0,1fr) 66px 34px;gap:3px}.column-filter>div{gap:2px}}
 .tools .lineup label{overflow-wrap:anywhere}
 .tools input:focus-visible,.details input:focus-visible,input:focus-visible{outline:2px solid var(--hl-color-action-text);outline-offset:1px}
 .formatted-preview{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 var(--mono);color:var(--main)}

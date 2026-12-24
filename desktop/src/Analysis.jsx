@@ -1,8 +1,8 @@
 import Waterfall from './Waterfall'
 import React,{useEffect,useRef,useState} from 'react'
-import {IconX,IconArrowLeft,IconChevronLeft,IconChevronRight} from '@tabler/icons-react'
+import {IconX,IconArrowLeft,IconChevronLeft,IconChevronRight,IconCopy,IconCheck} from '@tabler/icons-react'
 import './analysis.css'
-import {SourceContext} from './Tools'
+import {SourceContext,copyToClipboard} from './Tools'
 
 const invoke=window.__TAURI__.core.invoke
 const number=value=>value==null?'—':value.toLocaleString('zh-CN',{maximumFractionDigits:6})
@@ -77,7 +77,8 @@ function Proof({event,files,related}){
   </div>
 }
 
-export function Related({trace,files,compact=false}){
+export function Related({trace,files,compact=false,expand}){
+  const [copied,setCopied]=useState(null)
   const {summary,rows,message,pager}=useReport({related:trace})
   const [selected,setSelected]=useState('')
   const points=rows.map(event=>{
@@ -89,11 +90,15 @@ export function Related({trace,files,compact=false}){
   const from=summary?.from!=null?summary.from/1000:Math.min(...timed.map(point=>point.begin))
   const span=Math.max(1,(summary?.until!=null?summary.until/1000:Math.max(...timed.map(point=>point.end)))-from)
   return <>
-    <p>临时查看所有已打开来源，已放宽列表筛选。按整个请求的时间范围绘制，只有时间的记录显示为点。</p>
+    <div className="trace-identity">
+      <span>请求 ID</span><code title={trace}>{trace}</code>
+      <button title="复制请求 ID" aria-label="复制请求 ID" onClick={async()=>setCopied(await copyToClipboard(trace))}>{copied?<IconCheck/>:<IconCopy/>}</button>
+    </div>
+    {copied===false&&<span role="alert">复制失败，请手动复制</span>}
+    <div className="trace-scope" title="临时放宽列表筛选，按整个请求的时间范围绘制，只有时间的记录显示为点。">全部来源 · 不限列表筛选{summary&&' · '+number(summary.count)+' 条关联记录'}</div>
     {message}
-    {summary&&<h3>{trace} · {number(summary.count)} 条关联记录</h3>}
     {summary?.repeated?.length>0&&<details><summary>重复 SQL · 按累计耗时排序</summary>{summary.repeated.map((item,index)=><pre key={index}>{item.count} 次 · {duration(item.ms)}{'\n'}{item.sql}</pre>)}</details>}
-    {summary?.tree?.length?<Waterfall key={trace} {...{summary,files,rows,Proof,compact}}/>:points.map(({event,end,begin})=>{
+    {summary?.tree?.length?<Waterfall key={trace} {...{summary,files,rows,Proof,compact,expand}}/>:points.map(({event,end,begin})=>{
       const key=event.id+'-'+event.line
       const root=event.parents===1
       return <div key={key}>

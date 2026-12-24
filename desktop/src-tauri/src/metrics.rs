@@ -1,5 +1,5 @@
 use crate::{
-    Event, Library, Result,
+    Event, Library, Mark, Result, Source,
     filter::{self, Pipeline},
     privacy,
     query::{Fallible, Output},
@@ -13,6 +13,10 @@ use rusqlite::{
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 pub(crate) fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
     sorted
@@ -263,7 +267,90 @@ impl Library {
         group_by: Option<&str>,
         top_n: usize,
     ) -> Result<Value> {
-        let output = self.result(token)?;
+        self.prepare_metrics(token)?
+            .run(field, group_by, top_n, &AtomicBool::new(false))
+    }
+
+    pub fn prepare_metrics(&self, token: u64) -> Result<MetricsPlan> {
+        let (_, output) = self.queries[0]
+            .current
+            .as_ref()
+            .filter(|(current, _)| *current == token)
+            .ok_or("结果已更新")?;
+        let snapshot = output.lock().unwrap();
+        let summary = &snapshot.summary;
+        Ok(MetricsPlan {
+            output: output.clone(),
+            sources: snapshot.sources.clone(),
+            count: summary["count"].as_u64().unwrap_or_default(),
+            origin: summary["origin"].as_i64().unwrap_or_default(),
+            width: summary["width"].as_i64().unwrap_or(1),
+            bins: summary["bins"].as_array().map_or(0, Vec::len),
+            untimed: summary["missing"].as_u64().unwrap_or_default() > 0,
+        })
+    }
+}
+
+pub struct MetricsPlan {
+    output: Arc<Mutex<Output>>,
+    sources: Vec<Arc<Source>>,
+    count: u64,
+    origin: i64,
+    width: i64,
+    bins: usize,
+    untimed: bool,
+}
+
+impl MetricsPlan {
+    fn visit(
+        &self,
+        cancelled: &AtomicBool,
+        visit: impl FnMut(Event) -> Fallible<()>,
+    ) -> Fallible<()> {
+        let mut cursor = 0u64;
+        let mut positions = Vec::new().into_iter();
+        Output::visit_positions(
+            &self.sources,
+            || {
+                if cancelled.load(Relaxed) {
+                    return Err("指标计算已取消".into());
+                }
+                if positions.len() == 0 && cursor < self.count {
+                    let output = self.output.lock().unwrap();
+                    let mut statement = output.db.prepare_cached(
+                    "SELECT source,line,offset FROM ranked WHERE rowid>? ORDER BY rowid LIMIT ?",
+                )?;
+                    let limit = (self.count - cursor).min(1024);
+                    positions = statement
+                        .query_map(params![cursor, limit], |row| {
+                            Ok((
+                                row.get(0)?,
+                                Mark {
+                                    line: row.get(1)?,
+                                    offset: row.get(2)?,
+                                },
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                        .into_iter();
+                    if positions.len() as u64 != limit {
+                        return Err("记录位置失效，请重新查询".into());
+                    }
+                    cursor += limit;
+                }
+                Ok(positions.next())
+            },
+            visit,
+        )
+    }
+
+    pub fn run(
+        &self,
+        field: &str,
+        group_by: Option<&str>,
+        top_n: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Value> {
         let field = if field.is_empty() { "duration" } else { field };
         let group = group_by
             .filter(|field| !field.is_empty())
@@ -271,14 +358,13 @@ impl Library {
         if privacy::sensitive(field) {
             return Err("敏感字段不可用于数值分析".into());
         }
-        let origin = output.summary["origin"].as_i64().unwrap_or_default();
-        let width = output.summary["width"].as_i64().unwrap_or(1);
+        let origin = self.origin;
+        let width = self.width;
         let top_n = top_n.clamp(1, 100);
         let histogram_enabled = ["duration", "latency", "elapsed", "took", "cost", "ms"]
             .iter()
             .any(|marker| field.to_ascii_lowercase().contains(marker));
-        let mut bins =
-            vec![BoundedSample::default(); output.summary["bins"].as_array().map_or(0, Vec::len)];
+        let mut bins = vec![BoundedSample::default(); self.bins];
         let mut outcomes = vec![OutcomeBin::default(); bins.len()];
         let mut groups = BTreeMap::<String, BoundedSample>::new();
         let mut http_operations = BTreeMap::<String, BoundedSample>::new();
@@ -294,104 +380,102 @@ impl Library {
         let mut heatmap = vec![[0u64; 4]; bins.len()];
         let mut slowest = BinaryHeap::<SlowItem>::new();
         let mut outcome_total = OutcomeBin::default();
-        output
-            .visit(|event| {
-                matched += 1;
-                let outcome = OutcomeBin::from_event(&event);
-                outcome_total.add(&outcome);
-                if let Some(stamp) = event.order
-                    && let Some(bin) =
-                        outcomes.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
-                {
-                    bin.add(&outcome);
-                    timed_matched += 1;
+        self.visit(cancelled, |event| {
+            matched += 1;
+            let outcome = OutcomeBin::from_event(&event);
+            outcome_total.add(&outcome);
+            if let Some(stamp) = event.order
+                && let Some(bin) =
+                    outcomes.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
+            {
+                bin.add(&outcome);
+                timed_matched += 1;
+            }
+            let Some(value) = filter::value(&event, field).and_then(|value| filter::number(&value))
+            else {
+                missing += 1;
+                return Ok(());
+            };
+            if !value.is_finite() || histogram_enabled && value < 0. {
+                invalid += 1;
+                return Ok(());
+            }
+            valid += 1;
+            let label = filter::value(&event, group).unwrap_or_else(|| "—".into());
+            let label = privacy::display(group, &label);
+            if groups.contains_key(&label) {
+                groups.entry(label.clone()).or_default().push(value);
+            } else if groups.len() < MAX_METRIC_GROUPS {
+                let mut sample = BoundedSample::default();
+                sample.push(value);
+                groups.insert(label.clone(), sample);
+            } else {
+                omitted_groups += 1;
+            }
+            if let Some(stamp) = event.order
+                && let Some(bin) =
+                    bins.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
+            {
+                bin.push(value);
+                if histogram_enabled {
+                    let band = if value < 25. {
+                        0
+                    } else if value < 100. {
+                        1
+                    } else if value < 1_000. {
+                        2
+                    } else {
+                        3
+                    };
+                    heatmap[(stamp.saturating_sub(origin) / width).max(0) as usize][band] += 1;
                 }
-                let Some(value) =
-                    filter::value(&event, field).and_then(|value| filter::number(&value))
-                else {
-                    missing += 1;
-                    return Ok(());
+            }
+            if histogram_enabled {
+                histogram.push(value);
+            }
+            if let Some((kind, label)) = operation_of(&event) {
+                let operations = if kind == "http" {
+                    &mut http_operations
+                } else {
+                    &mut sql_operations
                 };
-                if !value.is_finite() || histogram_enabled && value < 0. {
-                    invalid += 1;
-                    return Ok(());
-                }
-                valid += 1;
-                let label = filter::value(&event, group).unwrap_or_else(|| "—".into());
-                let label = privacy::display(group, &label);
-                if groups.contains_key(&label) {
-                    groups.entry(label.clone()).or_default().push(value);
-                } else if groups.len() < MAX_METRIC_GROUPS {
+                if operations.contains_key(&label) {
+                    operations.entry(label).or_default().push(value);
+                } else if operations.len() < MAX_METRIC_GROUPS {
                     let mut sample = BoundedSample::default();
                     sample.push(value);
-                    groups.insert(label.clone(), sample);
+                    operations.insert(label, sample);
                 } else {
-                    omitted_groups += 1;
+                    omitted_operations += 1;
                 }
-                if let Some(stamp) = event.order
-                    && let Some(bin) =
-                        bins.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
-                {
-                    bin.push(value);
-                    if histogram_enabled {
-                        let band = if value < 25. {
-                            0
-                        } else if value < 100. {
-                            1
-                        } else if value < 1_000. {
-                            2
-                        } else {
-                            3
-                        };
-                        heatmap[(stamp.saturating_sub(origin) / width).max(0) as usize][band] += 1;
-                    }
-                }
-                if histogram_enabled {
-                    histogram.push(value);
-                }
-                if let Some((kind, label)) = operation_of(&event) {
-                    let operations = if kind == "http" {
-                        &mut http_operations
-                    } else {
-                        &mut sql_operations
-                    };
-                    if operations.contains_key(&label) {
-                        operations.entry(label).or_default().push(value);
-                    } else if operations.len() < MAX_METRIC_GROUPS {
-                        let mut sample = BoundedSample::default();
-                        sample.push(value);
-                        operations.insert(label, sample);
-                    } else {
-                        omitted_operations += 1;
-                    }
-                }
-                let kind = filter::value(&event, "kind")
-                    .or_else(|| filter::value(&event, "type"))
-                    .unwrap_or_default();
-                let status = status_of(&event);
-                let item = SlowItem {
-                    value,
-                    sequence: matched,
-                    data: json!({
-                        "value": value,
-                        "id": event.id,
-                        "line": event.line,
-                        "stamp": event.order,
-                        "service": privacy::display("service", &event.service),
-                        "trace": privacy::display("trace", &event.trace),
-                        "kind": privacy::display("kind", &kind),
-                        "status": status,
-                    }),
-                };
-                if slowest.len() < top_n {
-                    slowest.push(item);
-                } else if slowest.peek().is_some_and(|current| value > current.value) {
-                    slowest.pop();
-                    slowest.push(item);
-                }
-                Ok(())
-            })
-            .map_err(|err| err.to_string())?;
+            }
+            let kind = filter::value(&event, "kind")
+                .or_else(|| filter::value(&event, "type"))
+                .unwrap_or_default();
+            let status = status_of(&event);
+            let item = SlowItem {
+                value,
+                sequence: matched,
+                data: json!({
+                    "value": value,
+                    "id": event.id,
+                    "line": event.line,
+                    "stamp": event.order,
+                    "service": privacy::display("service", &event.service),
+                    "trace": privacy::display("trace", &event.trace),
+                    "kind": privacy::display("kind", &kind),
+                    "status": status,
+                }),
+            };
+            if slowest.len() < top_n {
+                slowest.push(item);
+            } else if slowest.peek().is_some_and(|current| value > current.value) {
+                slowest.pop();
+                slowest.push(item);
+            }
+            Ok(())
+        })
+        .map_err(|err| err.to_string())?;
         let groups_total = groups.len();
         let group_approximate = groups.values().any(BoundedSample::is_approximate);
         let mut ranked = groups
@@ -467,7 +551,7 @@ impl Library {
             || omitted_groups > 0
             || omitted_operations > 0
             || approximate
-            || output.summary["missing"].as_u64().unwrap_or_default() > 0;
+            || self.untimed;
         Ok(privacy::public(json!({
             "field":field,
             "group_by":group,

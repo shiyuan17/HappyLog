@@ -225,7 +225,7 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
           {!original&&fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
           {fieldAction('加入表格 '+k,<IconTablePlus/>,()=>addColumn(k))}
         </span></dt><dd><Stack text={v} render={lineRender(visible.fieldMarks?.[k])}>{marked(v,visible.fieldMarks?.[k])}</Stack><Decoder value={v}/></dd></div>}/></>:'无可提取字段')}
-      {tab==='trace'&&r.trace&&<div className="analysis inline"><h4>{r.fields.method} {r.fields.path||r.message}</h4><Related key={r.trace} files={files} trace={r.trace} compact={!expanded}/></div>}
+      {tab==='trace'&&r.trace&&<div className="analysis inline"><h4>{r.fields.method} {r.fields.path||r.message}</h4><Related key={r.trace} files={files} trace={r.trace} compact={!expanded} expand={()=>setExpanded(true)}/></div>}
       {tab==='context'&&<SourceContext query={query} row={r} files={files}/>}
     </div>
   </section>

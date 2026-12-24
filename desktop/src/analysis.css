@@ -85,7 +85,12 @@ dialog.compare{width:min(900px,100%);max-width:100%;height:100dvh;max-height:100
 .waterfall{--trace-grid:color-mix(in srgb,var(--hl-chart-grid) 72%,transparent);min-width:0;font-size:var(--hl-font-size-sm)}
 .trace-expand{display:none;margin:4px 0;padding:4px 9px;border:var(--hl-border-width) solid var(--hl-color-border);border-radius:var(--hl-radius-sm);color:var(--hl-color-action-text)}
 .compact-trace>.trace-expand{display:inline-flex}
-.compact-trace:not(.expanded)>.trace-toolbar{display:none}
+.compact-trace>.trace-toolbar{display:none}
+.trace-identity{display:flex;align-items:center;gap:8px;margin-block:8px;min-width:0}
+.trace-identity code{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:500 12px var(--mono)}
+.trace-identity :is(button,span){flex:none}
+.trace-identity button{padding:4px;color:var(--hl-color-action-text)}
+.trace-scope{color:var(--secondary);margin-bottom:8px;font-size:12px}
 .waterfall button{color:var(--hl-color-text-secondary);border-radius:var(--hl-radius-xs);transition:color var(--hl-motion-fast) var(--hl-ease-standard),background-color var(--hl-motion-fast) var(--hl-ease-standard)}
 .waterfall button:hover:not(:disabled){color:var(--hl-color-text);background:var(--hl-color-hover)}
 .waterfall button:focus-visible,.trace-search input:focus-visible{outline:var(--hl-focus-width) solid var(--hl-color-focus);outline-offset:1px}
