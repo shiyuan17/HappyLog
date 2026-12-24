@@ -460,13 +460,13 @@ async fn query_window(
     reuse_epoch: Option<(u64, u64)>,
 ) -> Result<Value, String> {
     let state = state.lock().unwrap();
+    if hit.is_none()
+        && let Some(epoch) = reuse_epoch
+        && state.validate_prefetched(token, epoch)?
+    {
+        return Ok(serde_json::json!({"reuse":true}));
+    }
     if let Some(columns) = columns {
-        if hit.is_none()
-            && let Some(epoch) = reuse_epoch
-            && state.validate_prefetched(token, epoch)?
-        {
-            return Ok(serde_json::json!({"reuse":true}));
-        }
         let mut page = state.query_columns(token, start, limit, hit, &columns)?;
         drop(state);
         for row in page["rows"].as_array_mut().unwrap() {
@@ -483,7 +483,7 @@ async fn query_window(
         }
         Ok(page)
     } else {
-        state.query_window(token, start, limit, hit)
+        state.buffered_window(token, start, limit, hit, None)
     }
 }
 
@@ -645,7 +645,15 @@ async fn view_window(
     start: usize,
     limit: usize,
     chronological: bool,
+    buffered: Option<bool>,
+    reuse_epoch: Option<(u64, u64)>,
 ) -> Result<Value, String> {
+    if buffered == Some(true) {
+        return state
+            .lock()
+            .unwrap()
+            .buffered_view(&ids, start, limit, chronological, reuse_epoch);
+    }
     state
         .lock()
         .unwrap()

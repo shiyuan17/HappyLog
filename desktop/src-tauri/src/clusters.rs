@@ -229,7 +229,16 @@ impl Library {
                 while let Some(row) = rows.next()? {
                     bins[row.get::<_, usize>(0)?.min(39)] = row.get(1)?
                 }
-                return Ok(json!(bins.as_slice()));
+                let first = first.unwrap_or_default();
+                let end = last.unwrap_or_default().saturating_add(1);
+                let trend = bins.into_iter().enumerate().map(|(index, count)| {
+                    let from = first
+                        .saturating_add(width.saturating_mul(index as i64))
+                        .min(end);
+                    let until = from.saturating_add(width).min(end);
+                    json!({"count":count,"from":from,"until":until})
+                });
+                return Ok(Value::Array(trend.collect()));
             }
             let mut statement=db.prepare("SELECT pattern,service,label,total,first,last,traces,(SELECT min(rowid)-1 FROM ranked WHERE ranked.pattern=groups.pattern)
                 FROM groups JOIN patterns ON patterns.rowid=pattern WHERE groups.rowid>? ORDER BY groups.rowid LIMIT 32")?;

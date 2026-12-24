@@ -44,6 +44,17 @@ fn completion_projection_and_masked_cache_follow_the_snapshot() {
         serde_json::from_value::<(u64, u64)>(page["pageEpoch"].clone()).unwrap()
     };
     let epoch = page_epoch(&library);
+    let full = library.buffered_window(2, 0, 192, None, None).unwrap();
+    assert_eq!(full["pageEpoch"], json!(epoch));
+    assert_eq!(full["rows"][0]["fields"]["note"], "first");
+    let direct = library.buffered_view(&ids, 0, 128, false, None).unwrap();
+    let direct_epoch = serde_json::from_value(direct["pageEpoch"].clone()).unwrap();
+    assert_eq!(
+        library
+            .buffered_view(&ids, 0, 64, false, Some(direct_epoch))
+            .unwrap()["reuse"],
+        true
+    );
     assert!(!library.validate_prefetched(2, (0, epoch.1)).unwrap());
     assert!(library.validate_prefetched(2, epoch).unwrap());
     assert!(!library.validate_prefetched(1, epoch).unwrap());
@@ -53,6 +64,10 @@ fn completion_projection_and_masked_cache_follow_the_snapshot() {
     }))
     .unwrap();
     assert!(!library.validate_prefetched(2, epoch).unwrap());
+    let fresh = library
+        .buffered_view(&ids, 0, 64, false, Some(direct_epoch))
+        .unwrap();
+    assert_eq!(fresh["rows"][0]["fields"]["account"], "••••");
     let masked = library.query_page(2, 0, None).unwrap();
     assert!(!masked.to_string().contains("sample"));
     assert_eq!(masked["rows"][0]["fields"]["account"], "••••");

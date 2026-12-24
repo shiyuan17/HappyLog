@@ -528,6 +528,44 @@ test('桌面工作区、书签、跳转和全局同请求',async({page})=>{
   }
 })
 
+test('聚类使用后端整数时段，失败时不读取旧成员并可重试和恢复',async({page})=>{
+  await page.addInitScript(()=>{
+    const row={id:1,line:1,end:1,message:'timeout',raw:'timeout',level:'ERROR',fields:{},time:''}
+    const first=1780000000000000
+    window.pages=[]
+    window.ranges=[]
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[{id:1,name:'demo.log',size:3000000,count:1,done:true}],warnings:[]}
+      if(command==='view_window')return [row]
+      if(command==='search'){
+        window.ranges.push(args.query.range)
+        if(window.ranges.length===2)throw Error('invalid number')
+      }
+      if(command==='poll_query')return {summary:{groups:1,count:1}}
+      if(['query_page','cluster_page'].includes(command))window.pages.push(args.token)
+      if(command==='cluster_page')return args.group?
+        [{count:1,from:first,until:first+25001},{count:0,from:first+25001,until:first+50002}]:
+        [{id:1,total:1,start:0,message:'timeout',first,last:first+1000017,traces:1}]
+      if(command==='query_page')return {rows:[row]}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'analysis','异常聚类')
+  await expect(page.locator('.members summary')).toBeVisible()
+  await expect(page.locator('.trend button').last()).toBeDisabled()
+  const pages=await page.evaluate(()=>window.pages)
+  await page.locator('.trend button').first().click()
+  await expect(page.getByText('聚类数据加载失败')).toBeVisible()
+  expect(await page.evaluate(()=>window.pages)).toEqual(pages)
+  await page.getByText('重新加载',{exact:true}).click()
+  await expect(page.locator('.members summary')).toBeVisible()
+  await page.getByText('清除时段').click()
+  await expect(page.locator('.members summary')).toBeVisible()
+  const range=[1780000000000000,1780000000025001]
+  expect(await page.evaluate(()=>window.ranges)).toEqual([null,range,range,null])
+  expect(await page.evaluate(()=>window.pages.every(Number.isSafeInteger))).toBe(true)
+})
+
 test('聚类样本回查、排除、恢复及窄窗口定位',async({page})=>{
   await page.addInitScript(()=>{
     const files=[{id:1,name:'service.log',size:3000000,count:2,done:true,encoding:'UTF-8'}]
@@ -537,7 +575,7 @@ test('聚类样本回查、排除、恢复及窄窗口定位',async({page})=>{
       if(command==='view'||command==='context')return rows
       if(command==='poll_query')return {summary:{groups:2,count:2,errors:[]}}
       if(command==='cluster_page'&&!args.group)await new Promise(resolve=>{window.finishGroups=resolve})
-      if(command==='cluster_page')return args.group?[1,0]:rows.map((row,index)=>({
+      if(command==='cluster_page')return args.group?[{count:1,from:1780000000000000,until:1780000000025001},{count:0,from:1780000000025001,until:1780000000050002}]:rows.map((row,index)=>({
         id:row.line,service:'gateway',message:row.message,total:1,traces:1,start:index,first:1780000000000000,last:1780000001000000
       }))
       if(command==='query_page'){

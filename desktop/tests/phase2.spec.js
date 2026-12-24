@@ -365,6 +365,54 @@ test('JSON/XML 树、内嵌解析、字段与划选解码、堆栈及续读',asy
   await expect(page.getByText('解码 Base64')).toBeVisible()
 })
 
+test('快速跨窗后保留首条可见记录，切换摘要、原文、键值和表格填满视口',async({page})=>{
+  const list=page.locator('.virtual-list')
+  const top=()=>list.evaluate(node=>[...node.children].find(row=>row.offsetTop+row.offsetHeight>node.scrollTop)?.dataset.key)
+  await page.locator('.event').first().click()
+  await list.evaluate(node=>{node.scrollTop=200*32+4})
+  await expect.poll(top).toBe('1-201')
+  for(const name of ['智能摘要','原文','键值','表格 · 通用','自动换行','紧凑行高']){
+    await workspaceMenu(page,'view',name)
+    await page.keyboard.press('Escape')
+    await expect.poll(top).toBe('1-201')
+    await expect.poll(()=>list.evaluate(node=>node.lastElementChild.offsetTop+node.lastElementChild.offsetHeight>=node.scrollTop+node.clientHeight)).toBe(true)
+  }
+})
+
+test('滚动缓存预读并校验版本，跨窗读取落后时只提交最后一次定位',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await page.waitForFunction(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const original=core.invoke
+    window.bufferReads=[]
+    core.invoke=async(command,args)=>{
+      if(command!=='query_window'||!args.buffered)return original(command,args)
+      window.bufferReads.push(args)
+      if(args.reuseEpoch)return {reuse:true}
+      if(args.start>=128&&!window.finishScroll)await new Promise(resolve=>{window.finishScroll=resolve})
+      return {...await original(command,args),pageEpoch:[1,0]}
+    }
+  })
+  const list=page.locator('.virtual-list')
+  const scroll=index=>list.evaluate((node,index)=>{node.scrollTop=index*32},index)
+  await scroll(21)
+  await page.waitForFunction(()=>window.bufferReads.length>0)
+  await scroll(39)
+  await page.waitForFunction(()=>window.bufferReads.some(read=>read.reuseEpoch))
+  await expect(list).toHaveAttribute('aria-busy','false')
+  await scroll(230)
+  await page.waitForFunction(()=>window.finishScroll)
+  await scroll(350)
+  await page.waitForTimeout(60)
+  await scroll(90)
+  await page.waitForTimeout(60)
+  await page.evaluate(()=>window.finishScroll())
+  await expect(list).toHaveAttribute('aria-busy','false')
+  await expect(list.locator('[data-key="1-91"]')).toBeInViewport()
+  expect(await page.evaluate(()=>window.bufferReads.some(read=>read.start>=300))).toBe(false)
+})
+
 test('换行列表在读取下一窗时快速回顶，不留下空白占位',async({page})=>{
   await workspaceMenu(page,'view','自动换行')
   await page.keyboard.press('Escape')

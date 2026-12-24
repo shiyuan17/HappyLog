@@ -25,6 +25,34 @@ fn run(library: &mut Library, token: u64, mut query: Value) -> (Value, Value) {
 }
 
 #[test]
+fn cluster_bins_round_trip_as_integer_query_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bins.jsonl");
+    let logs = ["00.000000", "00.025001", "01.000017"].map(|seconds| {
+        json!({"level":"ERROR","message":"timeout","timestamp":format!("2026-01-01T00:00:{seconds}Z")}).to_string()
+    });
+    fs::write(&file, logs.join("\n")).unwrap();
+    let mut library = Library::default();
+    library.add(vec![file]);
+    let settings = json!({"normalize":true,"scope":"errors","similarity":0.5});
+    assert_eq!(
+        run(&mut library, 1, json!({"cluster":settings})).0["groups"],
+        1
+    );
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    let group = groups[0]["id"].as_u64().unwrap() as usize;
+    let bins = library.cluster_page(1, 0, Some(group)).unwrap();
+    assert_eq!(bins[0]["until"], bins[1]["from"]);
+    assert_eq!(bins[39]["until"], groups[0]["last"].as_i64().unwrap() + 1);
+    for index in [0, 1, 39] {
+        let bin = &bins[index];
+        assert_eq!(bin["count"], 1);
+        let query = json!({"cluster":settings,"range":[bin["from"],bin["until"]]});
+        assert_eq!(run(&mut library, 2 + index as u64, query).0["count"], 1);
+    }
+}
+
+#[test]
 fn grouped_errors_keep_codes_and_members() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("errors.jsonl");

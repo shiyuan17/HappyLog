@@ -16,8 +16,8 @@ pub use privacy::{PrivacyConfig, masked, privacy_config, strip_ansi};
 mod compare;
 pub mod filter;
 mod metrics;
-pub use metrics::MetricsPlan;
 pub use compare::CompareRequest;
+pub use metrics::MetricsPlan;
 mod live;
 mod parse;
 mod query;
@@ -774,6 +774,38 @@ impl Library {
         self.view_window(ids, start, PAGE, chronological)
     }
 
+    pub fn buffered_view(
+        &self,
+        ids: &[u32],
+        start: usize,
+        limit: usize,
+        chronological: bool,
+        reuse: Option<(u64, u64)>,
+    ) -> Result<Value> {
+        let epoch = privacy::generation();
+        let stable = ids.len() <= 8
+            && ids.iter().all(|id| {
+                self.sources.iter().any(|source| {
+                    source.id == *id
+                        && source.snapshot.is_none()
+                        && source.check().is_ok()
+                        && source.progress.lock().unwrap().done
+                })
+            });
+        if stable && reuse == Some((0, epoch)) && epoch == privacy::generation() {
+            return Ok(json!({"reuse":true}));
+        }
+        let rows = masked(self.view_window(ids, start, limit, chronological)?);
+        if epoch != privacy::generation() {
+            return Err("隐私设置已更新，请重新查询".into());
+        }
+        let mut page = json!({"start":start});
+        page["rows"] = rows;
+        if stable {
+            page["pageEpoch"] = json!([0, epoch]);
+        }
+        Ok(page)
+    }
     pub fn view_window(
         &self,
         ids: &[u32],

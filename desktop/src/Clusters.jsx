@@ -2,12 +2,13 @@ import React,{useEffect,useState} from 'react'
 import {Panel,SourceContext} from './Tools'
 import {useReport,AnalysisExport} from './Analysis'
 import {day,clock} from './Search'
+import FieldPicker from './FieldPicker'
 
 const invoke=window.__TAURI__.core.invoke
 const stamp=value=>value==null?'无时间':day(value)+' '+clock(value)
-function Groups({query,files}){
-  const [range,selectRange]=useState(null)
-  const {token,summary,message}=useReport({...query,...(range?{range}: {})})
+function Groups({query,files,selectRange,retry}){
+  const {token,summary,message,error:reportError}=useReport(query)
+  const ready=!!summary&&Number.isSafeInteger(token)
   const [groups,setGroups]=useState(null)
   const [start,setStart]=useState(0)
   const [selected,select]=useState(null)
@@ -21,29 +22,33 @@ function Groups({query,files}){
   const total=(summary?.count??0)-skip.reduce((sum,entry)=>sum+entry.total,0)
   const current=visible.find(group=>group.id===selected)||visible[0]
   useEffect(()=>{
-    if(!summary)return
+    if(!ready)return
     let active=true
     invoke('cluster_page',{token,start}).then(result=>{if(active)setGroups(result)}).catch(reason=>{if(active)warn(String(reason))})
     return ()=>{active=false}
-  },[summary,token,start])
+  },[ready,token,start])
   useEffect(()=>{
     show([]);plot([])
-    if(!current)return
+    if(!ready||!current||current.first==null)return
     let active=true
     invoke('cluster_page',{token,start:0,group:current.id}).then(bins=>{if(active)plot(bins)}).catch(reason=>{if(active)warn(String(reason))})
     return ()=>{active=false}
-  },[current,token])
+  },[current,token,ready])
   useEffect(()=>{
     show([])
-    if(!current)return
+    if(!ready||!current)return
     let active=true
     invoke('query_page',{token,start:current.start+offset,hit:null}).then(result=>{
       if(active)show(result.rows.slice(0,current.total-offset))
     }).catch(reason=>{if(active)warn(String(reason))})
     return ()=>{active=false}
-  },[current,offset,token])
+  },[current,offset,token,ready])
   function move(value){page(0);select(null);setGroups(null);setStart(value)}
-  return <>{summary&&<AnalysisExport token={token}/>}{message}{error&&<p role="alert">{error}</p>}
+  if(reportError||error)return <div className="cluster-error">
+    <div className="lineup"><strong role="alert">聚类数据加载失败</strong><button className="btn" onClick={retry}>重新加载</button></div>
+    <details><summary>查看错误详情</summary>{reportError||error}</details>
+  </div>
+  return <>{ready&&<AnalysisExport token={token}/>}{message}
     {summary&&<div className="cluster-grid">
       <div className="patterns">
         <div className="lineup"><strong>{summary.groups-skip.length} 组 · {total} 条</strong>
@@ -61,11 +66,13 @@ function Groups({query,files}){
         <div className="lineup"><b>{current.total} 次 · 异常占比 {(current.total*100/total).toFixed(1)}% · {current.traces} 个请求</b>
           <button className="push btn" onClick={()=>{exclude([...skip,{id:current.id,total:current.total}]);page(0)}}>排除此组</button>
         </div>
-        {current.first!=null&&<><div className="trend" aria-label="聚类迷你趋势">{trend.map((value,index)=>{
-          const width=(current.last-current.first)/40+1,from=current.first+index*width
-          return <button key={index} aria-label={stamp(from)+' '+value+' 条'} title={value+' 条 · 点击只看该时段'} onClick={()=>selectRange([from,Math.min(current.last+1,from+width)])} style={{height:Math.max(1,value*100/Math.max(...trend,1))+'%'}}><i title={value+' 条'}/></button>
+        {current.first!=null&&<><div className="trend" aria-label="聚类迷你趋势">{trend.map(({count,from,until},index)=>{
+          const valid=count>0&&Number.isSafeInteger(from)&&Number.isSafeInteger(until)&&until>from
+          const title=valid?stamp(from)+' · '+count+' 条 · 点击只看该时段':'无可筛选记录'
+          return <button key={index} disabled={!valid} aria-label={title} title={title} onClick={()=>selectRange([from,until])}
+            style={{height:Math.max(1,count*100/Math.max(...trend.map(bin=>bin.count),1))+'%'}}><i/></button>
         })}</div>
-        <div className="trend-caption"><small>{stamp(current.first)} – {stamp(current.last)} · 点击柱筛选该时段</small>{range&&<button onClick={()=>selectRange(null)}>清除时段</button>}</div></>}
+        <div className="trend-caption"><small>{stamp(current.first)} – {stamp(current.last)} · 点击柱筛选该时段</small></div></>}
         <div className="lineup"><h3>成员 {offset+1}–{offset+members.length}</h3>
           <button className="push" disabled={!offset} onClick={()=>page(offset-64)}>上一页</button>
           <button disabled={offset+64>=current.total} onClick={()=>page(offset+64)}>下一页</button>
@@ -82,12 +89,22 @@ export default function Clusters({close,files,query}){
   const [normalize,setNormalize]=useState(true)
   const [scope,setScope]=useState('errors')
   const [similarity,setSimilarity]=useState(0.5)
+  const [slider,setSlider]=useState(0.5)
+  const [range,selectRange]=useState(null)
+  const [attempt,setAttempt]=useState(0)
+  useEffect(()=>{
+    if(similarity===slider)return
+    const timer=setTimeout(()=>setSimilarity(slider),250)
+    return ()=>clearTimeout(timer)
+  },[slider,similarity])
   const cluster={normalize,scope,similarity}
+  const request={...query,ids:files.map(file=>file.id),cluster,range:range??query.range}
   return <Panel wide title="异常聚类" close={close}>
     <div className="lineup"><button className="btn" aria-pressed={normalize} onClick={()=>setNormalize(true)}>忽略动态参数</button>
       <button className="btn" aria-pressed={!normalize} onClick={()=>setNormalize(false)}>完全相同</button>
-      <select aria-label="聚类范围" value={scope} onChange={event=>setScope(event.target.value)}><option value="errors">仅错误与异常</option><option value="all">当前筛选全部日志</option></select>
-      {normalize&&<label>相似度 {Math.round(similarity*100)}% <input type="range" min="0" max="1" step="0.05" value={similarity} onChange={event=>setSimilarity(+event.target.value)}/></label>}</div>
-    <Groups key={JSON.stringify(cluster)} query={{...query,ids:files.map(file=>file.id),cluster}} files={files}/>
+      <FieldPicker label="聚类范围" editable={false} value={scope} onChange={setScope} options={[['errors','仅错误与异常'],['all','当前筛选全部日志']]}/>
+      {normalize&&<label className="cluster-slider">相似度 {Math.round(slider*100)}% <input type="range" min="0" max="1" step="0.05" value={slider} onChange={event=>setSlider(+event.target.value)}/></label>}</div>
+    {range&&<div className="trend-caption"><small>{stamp(range[0])} – {stamp(range[1]-1)}</small><button onClick={()=>selectRange(null)}>清除时段</button></div>}
+    <Groups key={JSON.stringify([request,attempt])} query={request} files={files} selectRange={selectRange} retry={()=>setAttempt(attempt+1)}/>
   </Panel>
 }

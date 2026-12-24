@@ -659,12 +659,22 @@ impl Library {
             .map(String::as_str)
             .chain(["method", "path"])
             .collect::<std::collections::HashSet<_>>();
+        self.buffered_window(token, start, limit, hit, Some(&visible))
+    }
+    pub fn buffered_window(
+        &self,
+        token: u64,
+        start: usize,
+        limit: usize,
+        hit: Option<usize>,
+        visible: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<Value> {
         let epoch = crate::privacy::generation();
-        let mut page = self.window_with_columns(token, start, limit, hit, Some(&visible))?;
+        let mut page = self.window_with_columns(token, start, limit, hit, visible)?;
         if epoch != crate::privacy::generation() {
             return Err("隐私设置已更新，请重新查询".into());
         }
-        if hit.is_none() && limit == PAGE {
+        if hit.is_none() && limit >= PAGE {
             page["pageEpoch"] = json!([self.queries[0].snapshot, epoch]);
         }
         Ok(page)

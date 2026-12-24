@@ -11,6 +11,7 @@ export async function invokeWindow(command,args,prefetched=null){
       const data=await window.__TAURI__.core.invoke(name,prefetched&&name===command
         ?{...args,reuseEpoch:prefetched.pageEpoch}:args)
       if(prefetched&&data?.reuse===true)return prefetched
+      if(!query&&args.buffered&&Array.isArray(data?.rows))return data
       if(name==='query_page'&&data?.start==null&&args.hit==null&&Array.isArray(data?.rows)){
         data.start=args.start
       }
@@ -26,6 +27,53 @@ export async function invokeWindow(command,args,prefetched=null){
     }
   }
   throw Error('无法读取记录窗口')
+}
+
+export function createWindowBuffer(command,base,count){
+  const pages=[]
+  let pending=null,queued=null
+  const covers=(page,start,size)=>page.start<=start&&page.start+page.limit>=Math.min(count,start+size)
+  async function load(job){
+    const {start,size,direction,fast,warm}=job
+    const cached=pages.find(page=>covers(page,start,size))
+    if(warm&&cached)return
+    const limit=Math.min(256,Math.max(size,fast?256:Math.ceil(size/64)*128))
+    const back=direction<0?Math.max(0,limit-size-31):0
+    const begin=cached?start:Math.max(0,Math.floor((start-back)/32)*32)
+    const args={...base,start:begin,limit:cached?size:limit,buffered:true}
+    const data=await invokeWindow(command,args,cached)
+    const page=Array.isArray(data)?{start:begin,rows:data}:data
+    if(page!==cached){
+      if(cached)pages.length=0
+      if(page.pageEpoch&&page.rows.every(row=>row.raw?.length<=4096)){
+        pages.unshift({...page,limit:page.rows.length})
+        if(pages.length>4)pages.pop()
+      }
+    }
+    const offset=start-page.start
+    if(offset<0||page.rows.length-offset<Math.min(size,count-start)){
+      if(warm)return
+      return invokeWindow(command,{...base,start,limit:size})
+    }
+    const rows=page.rows.slice(offset,offset+size)
+    return command==='query_window'?{start,rows}:rows
+  }
+  function run(job){
+    pending=job
+    load(job).then(job.resolve,job.reject).finally(()=>{
+      pending=null
+      const next=queued
+      queued=null
+      if(next)run(next)
+    })
+  }
+  return (start,size,direction,fast,warm=false)=>new Promise((resolve,reject)=>{
+    const job={start,size,direction,fast,warm,resolve,reject}
+    if(!pending)return run(job)
+    if(warm)return resolve()
+    queued?.resolve(null)
+    queued=job
+  })
 }
 
 function Overview({count,rows,start,marks,jump}){
@@ -59,20 +107,30 @@ function viewportAnchor(list,start,stride,count){
     const steps=Math.floor((offset-end)/stride)
     return {index:Math.min(count-1,start+list.childElementCount+steps),inset:offset-end-steps*stride}
   }
-  const index=Array.prototype.findIndex.call(list.children,row=>row.offsetTop+row.offsetHeight>offset)
+  let index=0,high=list.childElementCount-1
+  while(index<high){
+    const middle=(index+high)>>1
+    const row=list.children[middle]
+    if(row.offsetTop+row.offsetHeight>offset)high=middle
+    else index=middle+1
+  }
   return {index:start+index,inset:offset-list.children[index].offsetTop}
 }
 
-export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,deferred=0,expandPage,...props}){
+export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,deferred=0,expandPage,layoutKey,dynamic,buffer,...props}){
   const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
   const pending=useRef(null)
   const displayedStart=loading&&pending.current?.next===start?pending.current.from:start
-  const stride=Math.min(height,16000000/Math.max(count,1))
+  const [estimate,setEstimate]=React.useState(null)
+  const anchorRef=useRef(null)
+  const stride=Math.min(dynamic&&estimate?.key===layoutKey?estimate.height:height,16000000/Math.max(count,1))
   const top=virtual?Math.round(displayedStart*stride):0
-  const bottom=virtual?Math.max(0,Math.round((count-displayedStart-64)*stride))+deferred*height:0
+  const bottom=virtual?Math.max(0,Math.round((count-displayedStart-rows.length)*stride))+deferred*height:0
   const lastScroll=useRef(0)
   const lastInput=useRef('')
+  const preload=useRef(0)
+  useLayoutEffect(()=>()=>cancelAnimationFrame(preload.current),[buffer,start,loading,layoutKey])
   useLayoutEffect(()=>{
     if(!deferred)return
     const list=ref.current
@@ -95,13 +153,33 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     observer.observe(list)
     return ()=>observer.disconnect()
   },[ref,header])
-  function requestWindow(anchor){
-    const next=Math.min(count-64,Math.max(0,anchor.index-16))
-    if(next===start)return
+  function windowFor(anchor,direction){
+    const screen=Math.ceil(ref.current.clientHeight/height)
+    const size=Math.min(count,512,Math.max(64,screen+32))
+    const margin=direction<0?Math.max(16,size-screen-16):16
+    return {next:Math.min(count-size,Math.max(0,anchor.index-margin)),size}
+  }
+  function requestWindow(anchor,direction=1,fast=false){
+    const {next,size}=windowFor(anchor,direction)
+    if(next===start&&(loading||size<=Math.max(64,rows.length)||pending.current?.size===size))return
     const list=ref.current
-    pending.current={from:displayedStart,next,anchor,maxScroll:list.scrollHeight-list.clientHeight}
+    pending.current={from:displayedStart,next,size,anchor,maxScroll:list.scrollHeight-list.clientHeight}
     lastScroll.current=list.scrollTop
-    onWindow(next)
+    onWindow(next,size,direction,fast)
+  }
+  function restoreAnchor(list,anchor){
+    const row=list.children[anchor.index-start]
+    if(!row)return false
+    list.scrollTop=anchor.tail?list.scrollHeight:row.offsetTop+Math.min(anchor.inset,row.offsetHeight-1)
+    lastScroll.current=list.scrollTop
+    return true
+  }
+  function ensureCoverage(list){
+    if(!virtual||loading||deferred||rows.length<64||!list.firstElementChild?.dataset.key)return
+    const last=list.lastElementChild
+    if(start+rows.length<count&&list.scrollTop+list.clientHeight>last.offsetTop+last.offsetHeight+1){
+      requestWindow(viewportAnchor(list,start,stride,count))
+    }
   }
   useLayoutEffect(()=>{
     const list=ref.current
@@ -116,18 +194,37 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
           anchor={index:count-1,inset:0,tail:true}
         }
       }
-      const row=list.children[anchor.index-start]
-      if(!row){
+      if(!restoreAnchor(list,anchor)){
         requestWindow(anchor)
         return
       }
-      list.scrollTop=anchor.tail?list.scrollHeight:row.offsetTop+Math.min(anchor.inset,row.offsetHeight-1)
-      if(start+rows.length<count&&list.scrollTop+list.clientHeight>list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight){
-        requestWindow(anchor)
-      }
-    }else if(!follow)list.scrollTop=top
+    }else if(!follow){
+      const previous=anchorRef.current
+      if(!previous||previous.start!==start||!restoreAnchor(list,previous))list.scrollTop=top
+    }
     lastScroll.current=list.scrollTop
-  },[start,virtual,height,loading])
+    if(list.firstElementChild?.dataset.key){
+      anchorRef.current={...viewportAnchor(list,start,stride,count),start}
+      ensureCoverage(list)
+    }else anchorRef.current=null
+  },[start,virtual,stride,loading,layoutKey])
+  useLayoutEffect(()=>{
+    const list=ref.current
+    if(loading||follow||!list.firstElementChild?.dataset.key)return
+    const observer=new ResizeObserver(()=>{
+      const previous=anchorRef.current
+      if(previous?.start===start&&list.scrollTop===lastScroll.current)restoreAnchor(list,previous)
+      if(dynamic&&virtual&&estimate?.key!==layoutKey){
+        const last=list.lastElementChild
+        const average=(last.offsetTop+last.offsetHeight-list.firstElementChild.offsetTop)/list.childElementCount
+        if(average>=height)setEstimate({key:layoutKey,height:Math.round(average)})
+      }
+      ensureCoverage(list)
+    })
+    observer.observe(list)
+    if(dynamic)for(const row of list.children)observer.observe(row)
+    return ()=>observer.disconnect()
+  },[rows,loading,layoutKey,estimate,follow,count,virtual,deferred,start])
   function scroll(event){
     const list=event.currentTarget
     const head=header?.current
@@ -136,21 +233,31 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const direction=offset-lastScroll.current
     lastScroll.current=offset
     if(direction&&deferred)expandPage()
-    if(!virtual||!direction||lastInput.current==='key'||!rows.length||!list.firstElementChild?.dataset.key)return
+    if(!rows.length||!list.firstElementChild?.dataset.key)return
+    const anchor=viewportAnchor(list,displayedStart,stride,count)
+    anchorRef.current={...anchor,start:displayedStart}
+    if(!virtual||!direction)return
+    if(lastInput.current==='key'){lastInput.current='';return}
+    cancelAnimationFrame(preload.current)
+    const fast=Math.abs(direction)>list.clientHeight*.5
     if(loading){
       if(pending.current){
-        const anchor=viewportAnchor(list,displayedStart,stride,count)
         pending.current.anchor=anchor
-        if(Math.abs(anchor.index-start)>96)requestWindow(anchor)
+        if(anchor.index<start||anchor.index+Math.ceil(list.clientHeight/height)>start+pending.current.size)requestWindow(anchor,direction,fast)
       }
       return
     }
     const firstTop=list.firstElementChild.offsetTop
     const lastBottom=list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight+deferred*height
     const viewportEnd=list.scrollTop+list.clientHeight
-    const before=start>0&&list.scrollTop<firstTop+(direction<0?4*height:0)
-    const after=start+rows.length<count&&viewportEnd>lastBottom-(direction>0?4*height:0)
-    if(before||after)requestWindow(viewportAnchor(list,start,stride,count))
+    const distance=direction<0?offset-firstTop:lastBottom-viewportEnd
+    const runway=Math.min(list.clientHeight,(lastBottom-firstTop-list.clientHeight)*.38)
+    if(direction<0?start===0:start+rows.length>=count)return
+    if(distance<runway)requestWindow(anchor,direction,fast)
+    else if(buffer&&distance<2*list.clientHeight){
+      const {next,size}=windowFor(anchor,direction)
+      if(next!==start)preload.current=requestAnimationFrame(()=>buffer(next,size,direction,fast,true).catch(()=>{}))
+    }
   }
   return <div className="virtual-shell">
     <div {...props} ref={ref} data-virtual-list="true" aria-rowcount={count} aria-busy={loading}

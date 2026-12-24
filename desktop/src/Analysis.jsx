@@ -55,7 +55,7 @@ export function useReport(query){
     {page+1} / {Math.ceil(summary.count/64)}
     <button title="下一页" disabled={(page+1)*64>=summary.count} onClick={()=>setPage(page+1)}><IconChevronRight/></button>
   </div>
-  return {summary,rows:rows??[],message:<>{message}{summary&&query.cluster==null&&!rows&&!error&&<p role="status">加载中…</p>}</>,pager,page,token:report.token}
+  return {summary,error,rows:rows??[],message:<>{message}{summary&&query.cluster==null&&!rows&&!error&&<p role="status">加载中…</p>}</>,pager,page,token:report.token}
 }
 
 function Proof({event,files,related}){

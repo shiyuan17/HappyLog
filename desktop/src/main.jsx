@@ -24,7 +24,7 @@ import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
 import './search.css'
 import './workspace.css'
-import VirtualList,{invokeWindow} from './VirtualList'
+import VirtualList,{invokeWindow,createWindowBuffer} from './VirtualList'
 import {useSelection,SelectionBar} from './Selection'
 import {summaryDefaults} from './JsonDisplay'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
@@ -148,6 +148,8 @@ function App({settings,saveSettings}){
   const [tail,setTail]=useState(null)
   const [loading,setLoading]=useState(false)
   const scrolling=useRef(false)
+  const scrollRequest=useRef(null)
+  const [scrollVersion,requestScroll]=React.useReducer(value=>value+1,0)
   const resizeColumn=useRef(null)
   const draggingColumn=useRef(null)
   const [light,setLight]=useState(document.documentElement.dataset.theme!=='dark')
@@ -268,17 +270,19 @@ function App({settings,saveSettings}){
     setTool('')
     try{setTail(await invoke('tail_preview',{id:preview.id,limit:64}))}catch(reason){warn(String(reason))}
   }
-  let pinnedWidth=0
   const lineDigits=Math.max(3,...files.map(file=>String(file.count??0).length),...rows.map(row=>String(row.line).length))
   const pinnedOffset=27+lineDigits*7
   const widthOf=key=>Math.max(60,Math.min(900,Number(layout.widths[key])||({time:128,level:84,duration:111,message:240,request:240}[key]||136)))
-  const fields=layout.order.filter(key=>!layout.hidden.includes(key)&&(json||layout.pinned.includes(key)||
+  const fields=React.useMemo(()=>{
+    let pinnedWidth=0
+    return layout.order.filter(key=>!layout.hidden.includes(key)&&(json||layout.pinned.includes(key)||
     (!(size.narrow&&['trace','service','ip'].includes(key))&&(reading.preset!=='auto'||columns[key]!==false||!defaults.includes(key)||preset==='http'&&key==='duration'&&profile.duration))))
     .sort((left,right)=>Number(layout.pinned.includes(right))-Number(layout.pinned.includes(left))).map(key=>{
       const left=layout.pinned.includes(key)?pinnedWidth+pinnedOffset:null
       if(left!=null)pinnedWidth+=widthOf(key)
       return [key,json?key:Object.hasOwn(labels,key)?labels[key]:key,left]
     })
+  },[layout,json,size.narrow,reading.preset,preset,profile.duration,columns.service,columns.trace,columns.duration,pinnedOffset])
   const grid=pinnedOffset+'px '+fields.map(([key])=>layout.pinned.includes(key)||layout.widths[key]?widthOf(key)+'px':
     json?jsonColumnWidth(key):['message','request'].includes(key)?'minmax(110px,1fr)':defaults.includes(key)||['status','bytes','ip'].includes(key)?'var(--col-'+key+')':'136px').join(' ')
   function addColumn(key){
@@ -585,6 +589,14 @@ function App({settings,saveSettings}){
   const signature=result?.token!=null?result.token+':'+result.count:JSON.stringify(subset.map(f=>[f.id,Math.min(f.count,start+PAGE),f.cached,f.rule,f.issue,f.live?.revision]))
   const pageScope=result&&listColumns&&subset.length<=8&&!unavailable
     ?JSON.stringify([signature,revision,listColumns]):null
+  const bufferScope=JSON.stringify([revision,result?.token,chronological,count,listColumns,
+    subset.map(file=>[file.id,file.count,file.done,file.cached,file.rule,file.issue,!!file.live])])
+  const buffer=React.useMemo(()=>{
+    if(streams.length||subset.length>8||!count||!result&&subset.some(file=>!file.done))return null
+    return result
+      ?createWindowBuffer('query_window',{token:result.token,hit:null,columns:JSON.parse(listColumns)},count)
+      :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological},count)
+  },[bufferScope])
   useEffect(()=>{
     if(follow)setStart(Math.max(0,Math.floor((count-1)/PAGE)*PAGE))
     else if(start>=count&&start>0)setStart(0)
@@ -640,12 +652,16 @@ function App({settings,saveSettings}){
     if(!count){restored.current=null;setRows([]);setLoading(false);return}
     if(restore&&restore.start<count&&restore.start!==start){setStart(restore.start);return}
     const hit=jumping&&applied.locate&&result?.hits?search.hit:null
-    const args=result&&{token:result.token,start,limit:PAGE,hit,columns:JSON.parse(listColumns)}
-    const request=result
+    const scroll=scrollRequest.current
+    const buffered=scroll?.start===start&&scroll.scope===bufferScope&&hit==null
+    const limit=buffered?scroll.size:PAGE
+    const args=result&&{token:result.token,start,limit,hit,columns:JSON.parse(listColumns)}
+    const request=buffered&&buffer?buffer(start,limit,scroll.direction,scroll.fast):result
       ?invokeWindow('query_window',args)
-      :invokeWindow('view_window',{ids:subset.map(f=>f.id),start,limit:PAGE,chronological})
+      :invokeWindow('view_window',{ids:subset.map(f=>f.id),start,limit,chronological})
     request.then(data=>{
-      if(stale)return
+      if(stale||!data)return
+      scrollRequest.current=null
       setLoading(false)
       const next=result?queryRows(data):data
       setKeyboardRows(false)
@@ -673,9 +689,13 @@ function App({settings,saveSettings}){
       }
     }).catch(err=>{if(!stale){setLoading(false);setRows([]);warn(String(err))}})
     return ()=>{stale=true}
-  },[signature,start,revision,search.hit,jumping,unavailable,listColumns])
+  },[signature,start,revision,search.hit,jumping,unavailable,listColumns,scrollVersion])
+  const lastSelection=useRef(null)
   useLayoutEffect(()=>{
+    const changed=lastSelection.current!==selected
+    lastSelection.current=selected
     if(scrolling.current){if(!loading)scrolling.current=false;return}
+    if(!changed&&!pageFocus.current)return
     const grid=list.current
     const first=grid?.firstElementChild
     const row=selected&&(first?.dataset.key===selected?first:grid?.querySelector('[data-key="'+selected+'"]'))
@@ -687,7 +707,7 @@ function App({settings,saveSettings}){
       }
       row.scrollIntoView({block:'nearest',inline:'nearest'})
     }
-  },[selected,mode,compact,collapsed,result,jumping,rows])
+  },[selected,result,jumping,rows])
   function close(){
     list.current?.querySelector('[data-key="'+selected+'"]')?.focus()
     clearPick()
@@ -841,7 +861,7 @@ function App({settings,saveSettings}){
       setDetailsOpen(false)
     }
     if(!rows[index+step]){
-      if(step>0&&start+PAGE<count)page(start+PAGE,0,!e.shiftKey&&detailsOpen,e.shiftKey)
+      if(step>0&&start+rows.length<count)page(start+rows.length,0,!e.shiftKey&&detailsOpen,e.shiftKey)
       if(step<0&&start>0)page(Math.max(0,start-PAGE),Math.min(start,PAGE)-1,!e.shiftKey&&detailsOpen,e.shiftKey)
       return
     }
@@ -1065,10 +1085,16 @@ function App({settings,saveSettings}){
                 onLostPointerCapture={()=>{resizeColumn.current=null}}/>
             </button>)}
         </div></div>}
-        <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading}} header={mode===0?tableHeader:null}
+        <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading,buffer}} header={mode===0?tableHeader:null}
+          layoutKey={JSON.stringify([mode,wrap,compact,preset,summaryLayout])} dynamic={wrap||mode!==0}
           deferred={rows.length-visibleRows.length} expandPage={expandPage}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
-          onWindow={next=>{if(!detailsOpen)clearPick(true);pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
+          onWindow={(next,size,direction,fast)=>{
+            if(!detailsOpen)clearPick(true)
+            pageFocus.current=null
+            scrollRequest.current={start:next,size,direction,fast,scope:bufferScope}
+            scrolling.current=true;requestScroll();setLoading(true);setJumping(0);setStart(next)
+          }}
           className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
           {!unavailable&&visibleRows.map((r,i)=><Row r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
             onContextMenu={event=>{event.preventDefault();setContext({batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
