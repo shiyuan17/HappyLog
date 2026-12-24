@@ -1,4 +1,5 @@
-import React,{useLayoutEffect,useRef,useState} from 'react'
+import React,{useLayoutEffect,useRef} from 'react'
+import {useT} from './i18n'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 
 export async function invokeWindow(command,args){
@@ -15,77 +16,113 @@ export async function invokeWindow(command,args){
   throw Error('无法读取记录窗口')
 }
 
-function Overview({count,rows,start,result,marks,jump,viewport}){
-  const bins=result?.bins||[]
-  const percent=position=>100*position/Math.max(count,1)+'%'
-  const density=bins.map(bin=>(bin.ERROR||0)+(bin.FATAL||0))
-  const peak=Math.max(...density,1)
-  const seen=new Set()
-  return <button className="overview-ruler" aria-label="概览标尺" title="点击定位到结果位置" disabled={!count}
+function Overview({count,rows,start,marks,jump}){
+  const translate=useT()
+  return <button className="overview-ruler" aria-label={translate('概览标尺')} title={translate('点击定位到结果位置，标记仅显示当前加载的记录')} disabled={!count}
     onClick={event=>{
       const box=event.currentTarget.getBoundingClientRect()
       const ratio=event.detail?(event.clientY-box.top)/box.height:.5
       jump(Math.max(0,Math.min(count-1,Math.floor(count*ratio))))
     }}>
-    {density.map((value,index)=>value>0&&<i key={index} className="heat" style={{top:index*100/bins.length+'%',height:100/bins.length+'%',opacity:.35+.65*value/peak}}/>)}
     {rows.map((row,index)=>{
       const key=row.id+'-'+row.line
-      seen.add(key)
       const kind=Object.hasOwn(marks,key)?'pin':row.matched?'hit':/^(ERROR|FATAL)$/.test(row.level)?'heat':''
-      return kind&&<i key={key} className={kind} style={{top:percent(start+index)}}/>
+      return kind&&<i key={key} className={kind} style={{top:100*(start+index)/Math.max(count,1)+'%'}}/>
     })}
-    {Object.keys(marks).filter(key=>!seen.has(key)).map(key=><i key={key} className="pin" style={{top:percent(Math.min(count-1,Number(key.split('-')[1])-1))}}/>)}
-    <span style={{top:percent(viewport.first),height:percent(Math.min(viewport.length,count-viewport.first))}}/>
   </button>
 }
-export default function VirtualList({ref,children,rows,start,count,compact,result,marks,jump,onWindow,loading,follow,onScroll,...props}){
+function viewportAnchor(list,start,stride,count){
+  const offset=list.scrollTop
+  const first=list.firstElementChild
+  const last=list.lastElementChild
+  if(offset<=0)return {index:0,inset:0}
+  if(offset+list.clientHeight>=list.scrollHeight-1)return {index:count-1,inset:0,tail:true}
+  if(offset<first.offsetTop){
+    const distance=first.offsetTop-offset
+    const steps=Math.ceil(distance/stride)
+    return {index:Math.max(0,start-steps),inset:steps*stride-distance}
+  }
+  const end=last.offsetTop+last.offsetHeight
+  if(offset>=end){
+    const steps=Math.floor((offset-end)/stride)
+    return {index:Math.min(count-1,start+list.childElementCount+steps),inset:offset-end-steps*stride}
+  }
+  const index=Array.prototype.findIndex.call(list.children,row=>row.offsetTop+row.offsetHeight>offset)
+  return {index:start+index,inset:offset-list.children[index].offsetTop}
+}
+
+export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,...props}){
   const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
-  const [viewport,set]=useState({first:0,length:1})
-  const requested=useRef(null)
+  const pending=useRef(null)
+  const displayedStart=loading&&pending.current?.next===start?pending.current.from:start
   const stride=Math.min(height,16000000/Math.max(count,1))
-  const top=virtual?Math.round(start*stride):0
-  const bottom=virtual?Math.max(0,Math.round((count-start-64)*stride)):0
-  const position=useRef(null)
+  const top=virtual?Math.round(displayedStart*stride):0
+  const bottom=virtual?Math.max(0,Math.round((count-displayedStart-64)*stride)):0
   const lastScroll=useRef(0)
   const lastInput=useRef('')
   useLayoutEffect(()=>{
     const list=ref.current
-    if(requested.current!==start&&!follow)list.scrollTop=top
-    lastScroll.current=list.scrollTop
-    requested.current=null
-    set({first:start,length:Math.ceil(list.clientHeight/height)})
-  },[start,virtual,height])
-  useLayoutEffect(()=>{
-    if(!loading&&position.current){
-      const {key,offset}=position.current
-      const anchor=ref.current.querySelector('[data-key="'+key+'"]')
-      if(anchor)ref.current.scrollTop+=anchor.getBoundingClientRect().top-offset
-      position.current=null
+    const head=header?.current
+    if(!head)return
+    function sync(){
+      head.style.width=list.clientWidth+'px'
+      head.scrollLeft=list.scrollLeft
     }
-  },[rows,loading])
+    sync()
+    const observer=new ResizeObserver(sync)
+    observer.observe(list)
+    return ()=>observer.disconnect()
+  },[ref,header])
+  function requestWindow(anchor){
+    const next=Math.min(count-64,Math.max(0,anchor.index-16))
+    if(next===start)return
+    const list=ref.current
+    pending.current={from:start,next,anchor,maxScroll:list.scrollHeight-list.clientHeight}
+    lastScroll.current=list.scrollTop
+    onWindow(next)
+  }
+  useLayoutEffect(()=>{
+    const list=ref.current
+    const request=pending.current
+    if(request?.next===start&&loading&&virtual)return
+    pending.current=null
+    if(request?.next===start&&virtual&&rows.length){
+      let {anchor}=request
+      if(list.scrollTop!==lastScroll.current){
+        if(list.scrollTop===0)anchor={index:0,inset:0}
+        else if(list.scrollTop>=Math.min(request.maxScroll,list.scrollHeight-list.clientHeight)-1){
+          anchor={index:count-1,inset:0,tail:true}
+        }
+      }
+      const row=list.children[anchor.index-start]
+      if(!row){
+        requestWindow(anchor)
+        return
+      }
+      list.scrollTop=anchor.tail?list.scrollHeight:row.offsetTop+Math.min(anchor.inset,row.offsetHeight-1)
+      if(start+rows.length<count&&list.scrollTop+list.clientHeight>list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight){
+        requestWindow(anchor)
+      }
+    }else if(!follow)list.scrollTop=top
+    lastScroll.current=list.scrollTop
+  },[start,virtual,height,loading])
   function scroll(event){
-    onScroll(event)
     const list=event.currentTarget
-    const visible=Array.from(list.children).find(item=>item.dataset.key&&item.offsetTop+item.offsetHeight>list.scrollTop)
-    const index=visible?Array.prototype.indexOf.call(list.children,visible):-1
-    const inWindow=index>=0&&visible.offsetTop<=list.scrollTop+1
-    const first=inWindow?start+index:Math.floor(list.scrollTop/stride)
-    const length=Math.ceil(list.clientHeight/height)
-    set({first:Math.min(count,first),length})
+    if(header?.current)header.current.scrollLeft=list.scrollLeft
     const direction=list.scrollTop-lastScroll.current
     lastScroll.current=list.scrollTop
-    if(!virtual||loading||!direction||lastInput.current==='key')return
-    if(start+64>=count&&direction>0)return
-    if(start===0&&direction<0)return
-    if(start+rows.length>=count&&rows.length<64&&list.scrollTop+list.clientHeight>=list.scrollHeight-1)return
-    if(direction<0&&first<start||direction>0&&first+length>=start+60&&start+64<count){
-      const next=Math.min(count-64,Math.max(0,first-16))
-      if(next===start||requested.current===next)return
-      if(inWindow)position.current={key:visible.dataset.key,offset:visible.getBoundingClientRect().top}
-      requested.current=next
-      onWindow(next)
+    if(!virtual||!direction||lastInput.current==='key'||!rows.length||!list.firstElementChild?.dataset.key)return
+    if(loading){
+      if(pending.current)pending.current.anchor=viewportAnchor(list,displayedStart,stride,count)
+      return
     }
+    const firstTop=list.firstElementChild.offsetTop
+    const lastBottom=list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight
+    const viewportEnd=list.scrollTop+list.clientHeight
+    const before=start>0&&list.scrollTop<firstTop+(direction<0?4*height:0)
+    const after=start+rows.length<count&&viewportEnd>lastBottom-(direction>0?4*height:0)
+    if(before||after)requestWindow(viewportAnchor(list,start,stride,count))
   }
   return <div className="virtual-shell">
     <div {...props} ref={ref} data-virtual-list="true" aria-rowcount={count} aria-busy={loading}
@@ -93,6 +130,6 @@ export default function VirtualList({ref,children,rows,start,count,compact,resul
       onPointerDownCapture={()=>{lastInput.current='pointer'}}
       style={{'--before':top+'px','--after':bottom+'px'}} onScroll={scroll}>{children}</div>
     {loading&&<small className="loading-window">读取中…</small>}
-    <Overview {...{count,rows,start,result,marks,jump,viewport}}/>
+    {overview&&<Overview {...{count,rows,marks,jump}} start={displayedStart}/>}
   </div>
 }

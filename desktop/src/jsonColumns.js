@@ -1,5 +1,17 @@
 const cache=new WeakMap()
 
+export function jsonColumnWidth(key){
+  switch(key.toLowerCase()){
+    case '@timestamp':case 'timestamp':return 'calc(33ch + 16px)'
+    case '@version':case 'version':case 'level':return '82px'
+    case 'level_value':return '114px'
+    case 'thread_name':return '138px'
+    case 'message':case 'msg':return 'minmax(240px,1.7fr)'
+    case 'logger_name':return 'minmax(180px,1fr)'
+    default:return 'minmax(136px,1fr)'
+  }
+}
+
 export function jsonDocument(row){
   if(cache.has(row))return cache.get(row)
   let document=null

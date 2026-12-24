@@ -20,7 +20,7 @@ main{position:relative;min-width:0}
 .app.focused main>.timeline{display:none}
 .event{position:relative}
 .event .flag{position:absolute;left:6px;border:5px solid var(--amber);border-bottom-color:transparent;height:14px}
-.head{overflow:hidden}
+.head-viewport{overflow:hidden;flex:none;max-width:100%}
 .event.table>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .event.table .duration{text-align:right}
 .details .analysis.inline{display:block;width:100%;padding:0;font-size:12px}
@@ -107,7 +107,7 @@ dialog.tools{display:block;width:min(440px,96vw);max-height:85vh;height:auto;pad
  .reading main>.tabs{gap:6px}
  .reading main>.tabs .total{display:block;white-space:nowrap;font-size:11px;padding-left:5px}
  .reading .order{display:block;white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis}
- .reading .event.table{font-size:12px}
+ .reading .event.table,.workspace.reading .table.head{font-size:12px}
  .reading .details .tabs{gap:10px}
 }
 @media(max-width:1210px){.navigation button:nth-child(-n+2),.reading header .btn span{display:none}}
@@ -209,10 +209,9 @@ dialog textarea{width:100%;min-width:0;resize:vertical;border:1px solid var(--bo
 .virtual-list::after{height:var(--after)}
 .loading-window{position:absolute;top:45%;left:44%;background:var(--panel);padding:6px 12px;box-shadow:var(--hl-shadow-1)}
 .overview-ruler{display:block;width:10px;flex:none;background:var(--side);position:relative;overflow:hidden;padding:0;cursor:crosshair}
-.overview-ruler i,.overview-ruler span{position:absolute;left:0;width:100%;height:3px;min-height:3px;background:var(--red)}
+.overview-ruler i{position:absolute;left:0;width:100%;height:3px;background:var(--red)}
 .overview-ruler .pin{background:var(--blue);z-index:1;width:55%}
 .overview-ruler .hit{background:var(--amber);left:35%;width:65%}
-.overview-ruler span{background:color-mix(in srgb,var(--hl-color-action-text) 24%,transparent);border:1px solid var(--hl-color-action-text);min-height:5px}
 .find-split{max-height:42%;min-height:85px;display:flex;flex-direction:column;flex:none}
 .find-split [role=separator]{height:6px;cursor:row-resize;touch-action:none;background:var(--edge);flex:none}
 .find-split header{height:auto;padding:2px 8px;overflow:auto}

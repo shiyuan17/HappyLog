@@ -62,7 +62,7 @@ function WindowControls(){
 }
 const PAGE=64
 import {WorkspaceHeader,ViewMenu,StatusBar,readingState,legacyLayout,baseLayouts,exportKeys,useProfile} from './Reading'
-import {jsonKeys} from './jsonColumns'
+import {jsonColumnWidth,jsonKeys} from './jsonColumns'
 import './reading.css'
 const fmt=n=>Number(n??0).toLocaleString('zh-CN')
 const sum=files=>files.reduce((n,f)=>n+Number(f.count??0),0)
@@ -131,6 +131,7 @@ function App({settings,saveSettings}){
   const sampleRestore=useRef(null)
   const findRef=useRef(null)
   const [wrap,setWrap]=useState(()=>localStorage.happylogWrap==='true')
+  const [overview,setOverview]=useState(()=>localStorage.happylogOverview==='true')
   const [baselineRow,setBaselineRow]=useState(null)
   const [context,setContext]=useState(null)
   const [highlights,setHighlights]=useState(()=>{
@@ -209,6 +210,7 @@ function App({settings,saveSettings}){
   const previous=useRef({})
   const lastId=useRef(0)
   const list=useRef()
+  const tableHeader=useRef()
   const pageFocus=useRef(null)
   const streams=subset.filter(file=>file.live)
   const receiving=streams.filter(item=>!item.live.ended&&!item.live.stopped)
@@ -249,7 +251,8 @@ function App({settings,saveSettings}){
     try{setTail(await invoke('tail_preview',{id:preview.id,limit:64}))}catch(reason){warn(String(reason))}
   }
   let pinnedWidth=0
-  const pinnedOffset=48
+  const lineDigits=Math.max(3,...files.map(file=>String(file.count??0).length),...rows.map(row=>String(row.line).length))
+  const pinnedOffset=27+lineDigits*7
   const widthOf=key=>Math.max(60,Math.min(900,Number(layout.widths[key])||({time:128,level:84,duration:111,message:240,request:240}[key]||136)))
   const fields=layout.order.filter(key=>!layout.hidden.includes(key)&&(json||layout.pinned.includes(key)||
     (!(size.narrow&&['trace','service','ip'].includes(key))&&(reading.preset!=='auto'||columns[key]!==false||!defaults.includes(key)||preset==='http'&&key==='duration'&&profile.duration))))
@@ -259,7 +262,7 @@ function App({settings,saveSettings}){
       return [key,json?key:Object.hasOwn(labels,key)?labels[key]:key,left]
     })
   const grid=pinnedOffset+'px '+fields.map(([key])=>layout.pinned.includes(key)||layout.widths[key]?widthOf(key)+'px':
-    json?'minmax(136px,1fr)':['message','request'].includes(key)?'minmax(110px,1fr)':defaults.includes(key)||['status','bytes','ip'].includes(key)?'var(--col-'+key+')':'136px').join(' ')
+    json?jsonColumnWidth(key):['message','request'].includes(key)?'minmax(110px,1fr)':defaults.includes(key)||['status','bytes','ip'].includes(key)?'var(--col-'+key+')':'136px').join(' ')
   function addColumn(key){
     setLayout({...layout,order:layout.order.includes(key)?layout.order:[...layout.order,key],hidden:layout.hidden.filter(name=>name!==key)})
     setMode(0)
@@ -849,6 +852,7 @@ function App({settings,saveSettings}){
             {mode===0&&<button type="button" onClick={panel('columns')}><IconColumns/>{t(json?'JSON 字段设置':'表格列')}</button>}
             <button type="button" aria-pressed={compact} onClick={()=>setCompact(!compact)}><IconLineHeight/>{t('紧凑行高')}</button>
             <button type="button" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>{t('自动换行')}</button>
+            <button type="button" aria-pressed={overview} onClick={()=>{localStorage.happylogOverview=String(!overview);setOverview(!overview)}}>{t('概览标尺')}</button>
             <button type="button" onClick={panel('highlights')}>{t('高亮规则')}</button>
             <button type="button" onClick={focusReading}><IconMaximize/>{t('专注阅读')}</button>
             {canSplit&&<button type="button" aria-pressed={split} onClick={()=>toggleSplit(!split)}>{t('分屏面板')}</button>}
@@ -864,7 +868,7 @@ function App({settings,saveSettings}){
         </div>}
         <div className={'reading-body '+(size.vertical?'side-detail':'bottom-detail')+(expanded||size.overlay?' overlay-detail':'')}>
         <div className="log-grid">
-        {mode===0&&<div className="table head"><span className="line-number">#</span>
+        {mode===0&&<div className="head-viewport" ref={tableHeader}><div className="table head"><span className="line-number">#</span>
           {fields.map(([field,label,left])=>
             <button key={field} className={json?'json-column':field} style={left!=null?{position:'sticky',left}:undefined}
               draggable onDragStart={event=>{draggingColumn.current=field;event.dataTransfer.setData('text/plain',field)}}
@@ -891,11 +895,11 @@ function App({settings,saveSettings}){
                 }}
                 onLostPointerCapture={()=>{resizeColumn.current=null}}/>
             </button>)}
-        </div>}
-        <VirtualList {...{rows,start,count,compact,result,marks,follow,loading}}
+        </div></div>}
+        <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading}} header={mode===0?tableHeader:null}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
           onWindow={next=>{if(!detailsOpen)clearPick();pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
-          className="list virtual-list" role="grid" aria-label={t('日志记录')} ref={list} onScroll={event=>{const head=document.querySelector('.head');if(head)head.scrollLeft=event.currentTarget.scrollLeft}} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
+          className="list virtual-list" role="grid" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
           {!unavailable&&displayedRows.map((r,i)=><Row r={r} json={json} fields={fields} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
             onContextMenu={event=>{event.preventDefault();setContext({json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
             onClick={()=>{if(follow)hold();detailsOpen&&selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r)}else move(e,i)}}/>)}

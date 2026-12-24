@@ -391,7 +391,7 @@ function QuickFilters({active,apply,pin}){
       </select>
     </div>}
     {!valid&&<small role="alert">{levels?'请至少选择一个日志级别':'耗时必须大于 0'}</small>}
-    <div className="inline">
+    <div className="inline panel-actions">
       <button type="button" onClick={()=>setDraft(quickDefaults[editing])}>{t('恢复默认')}</button>
       <button type="button" className="push" onClick={()=>setEditing('')}>{t('取消')}</button>
       <button type="button" className="primary" disabled={!valid} onClick={save}>{t('保存')}</button>
@@ -522,7 +522,9 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
             {chips.map(([label,remove],index)=><button type="button" className="tag" title={label} key={index} onClick={()=>{setPanel('');remove()}}><span>{label}</span><IconX/></button>)}
           </div>}
           {chips.length>0&&<button type="button" className="tag-more" aria-label={t('已选条件')} aria-expanded={panel==='tags'} onClick={()=>setPanel(panel==='tags'?'':'tags')}>
-            {chips.length>2&&<span>+{chips.length-2}</span>}<b>+{chips.length}</b>
+            {chips.length>2&&<span className="wide-count">+{chips.length-2}</span>}
+            {chips.length>1&&<span className="medium-count">+{chips.length-1}</span>}
+            <span className="narrow-count">{t('已选条件')} · {chips.length}</span>
           </button>}
           {previous&&<button type="button" title={t('撤销')} onClick={()=>{setPanel('');submit(previous)}}><IconArrowBackUp/></button>}
           {chips.length>0&&<button type="button" className="clear-query" aria-label={t('清空')} title={t('清空')} onClick={()=>{setEdits(null);setFind(null);setPanel('');clear()}}><span>{t('清空')}</span><IconX/></button>}
@@ -590,7 +592,7 @@ function TimeRange({apply,applied,result,close,zone}){
   return <Popover.Content onCloseAutoFocus={preserveNewFocus} align="end" collisionPadding={10} sideOffset={6} aria-label={t('时间范围')} className="time-panel">
     <form className="range" onSubmit={submit}>
     <div className="inline"><strong>{t('时间范围')}</strong><small className="push">{zone==='local'?t('本地时间'):zone}</small></div>
-    {result?.firstStamp!=null&&latest!=null&&<small>{dateTime(result.firstStamp)} – {dateTime(latest)}</small>}
+    {result?.firstStamp!=null&&latest!=null&&<small>{t('日志首末时间')}<br/>{dateTime(result.firstStamp)} – {dateTime(latest)}</small>}
     <div className="presets">
     {latest!=null&&[15,60].map(minutes=>
       <button key={minutes} type="button" onClick={()=>apply([until-minutes*60000000,until])}>日志末 {minutes} 分钟</button>)}
@@ -599,7 +601,7 @@ function TimeRange({apply,applied,result,close,zone}){
     <label>{t('起点')} <input type="datetime-local" name="from" step="0.001" defaultValue={initialFrom} required/></label>
     <label>{t('终点（不含）')} <input type="datetime-local" name="to" step="0.001" defaultValue={initialTo} required/></label>
     {error&&<strong role="alert" className="danger">{error}</strong>}
-    <div className="inline"><button type="button" onClick={()=>apply(null)}>{t('全时段')}</button>
+    <div className="inline panel-actions"><button type="button" onClick={()=>apply(null)}>{t('全时段')}</button>
       <button type="button" className="push" onClick={close}>{t('关闭')}</button>
       <button className="btn primary" type="submit">{t('应用')}</button></div>
   </form></Popover.Content>

@@ -37,7 +37,9 @@
   --hl-control-lg: 40px;
   --hl-header-height: 70px;
   --hl-header-height-compact: 54px;
-  --hl-search-height-compact: 36px;
+  --hl-search-height-compact: 48px;
+  --hl-search-height: 52px;
+  --hl-search-control-height: 34px;
   --hl-tabs-height-compact: 36px;
   --hl-column-head-height-compact: 28px;
   --hl-footer-height-compact: 32px;
