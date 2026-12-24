@@ -37,7 +37,7 @@ export function Privacy({refresh}){
 
 export default function Export({range,close,clear,refresh}){
   const dialog=useDialog(cancel)
-  const [one,setOne]=useState(!!range.selected)
+  const [one,setOne]=useState(!!(range.selected||range.ranges))
   const [partial,setPartial]=useState(false)
   const [format,setFormat]=useState('jsonl')
   const jsonl=format==='jsonl'
@@ -67,7 +67,8 @@ export default function Export({range,close,clear,refresh}){
     let stale=false
     setPreview(null);setOriginal(false);setMessage('');setFailed(false)
     if(blocked)return
-    invoke('prepare_export',{request:{ids:range.ids,token:range.token,filtered:range.filtered,selected:one?range.selected:null,partial}})
+    invoke('prepare_export',{request:{ids:range.ids,token:range.token,filtered:range.filtered,selected:one?range.selected:null,partial},
+      ...(one&&range.ranges?{ranges:range.ranges,chronological:range.chronological}:{})})
       .then(data=>{if(!stale)setPreview(data)})
       .catch(reason=>{if(!stale){setMessage(String(reason));setFailed(true)}})
     return ()=>{stale=true}
@@ -95,7 +96,7 @@ export default function Export({range,close,clear,refresh}){
       <fieldset disabled={saving}>
         <p>只写入新文件，不覆盖已有文件。</p>
         <label>导出范围<select value={one?'one':'all'} onChange={event=>setOne(event.target.value==='one')}>
-          <option value="all">当前列表全部 {range.count.toLocaleString()} 条</option><option value="one" disabled={!range.selected}>当前选中记录 · 1 条</option>
+          <option value="all">当前列表全部 {range.count.toLocaleString()} 条</option><option value="one" disabled={!range.selected&&!range.ranges}>当前选中记录 · {range.selectionCount||1} 条</option>
         </select></label>
         {range.conditions.length>0&&<p>当前条件　{range.conditions.join(' · ')}</p>}
         {range.hits!=null&&<p>查找命中 {range.hits.toLocaleString()} 条。「当前列表全部」也包含未命中项。仅导出命中项请返回列表切换为筛选。</p>}

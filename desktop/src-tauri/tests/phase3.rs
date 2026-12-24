@@ -38,6 +38,50 @@ fn run(library: &mut Library, token: u64, mut options: Value) -> Value {
 use happylog::{ExportRequest, ExportStatus, ReportRequest, filter};
 
 #[test]
+fn range_export_respects_rank_order_and_rejects_stale_positions() {
+    let data = (1..=140)
+        .map(|line| format!("INFO item{line}\n"))
+        .collect::<String>();
+    let (_dir, mut library) = fixtures(&[("range.log", &data)]);
+    run(&mut library, 55, json!({}));
+    for token in [None, Some(55)] {
+        let plan = || {
+            library
+                .export_plan(ExportRequest {
+                    ids: vec![1],
+                    token,
+                    filtered: false,
+                    selected: None,
+                    partial: false,
+                })
+                .unwrap()
+        };
+        let selected = plan()
+            .select_ranges(vec![[62, 65], [132, 135]], false)
+            .unwrap();
+        let preview = selected.preview().unwrap();
+        assert_eq!(preview["total"], 6);
+        assert_eq!(preview["first"]["line"], 63);
+        let target = _dir.path().join(format!("selection-{token:?}.jsonl"));
+        selected
+            .save(&target, true, false, &ExportStatus::default())
+            .unwrap();
+        let lines = fs::read_to_string(target)
+            .unwrap()
+            .lines()
+            .map(|record| {
+                serde_json::from_str::<serde_json::Value>(record).unwrap()["line"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [63, 64, 65, 133, 134, 135]);
+        assert!(plan().select_ranges(vec![[0, 10], [4, 6]], false).is_err());
+        assert!(plan().select_ranges(vec![[0, 141]], false).is_err());
+    }
+}
+
+#[test]
 fn json_table_preserves_order_and_exports_masked_source_fields() {
     let (dir, mut library) = fixtures(&[(
         "source.jsonl",

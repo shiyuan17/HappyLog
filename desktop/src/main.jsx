@@ -25,6 +25,8 @@ import './style.css'
 import './search.css'
 import './workspace.css'
 import VirtualList,{invokeWindow} from './VirtualList'
+import {useSelection,SelectionBar} from './Selection'
+import {summaryDefaults} from './JsonDisplay'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 import FindSplit from './FindSplit'
 import Highlights,{compileRules,HighlightContext} from './Highlights'
@@ -160,6 +162,13 @@ function App({settings,saveSettings}){
   const [rows,setRows]=useState([])
   const [revision,setRevision]=useState(0)
   const [mode,setMode]=useState(0)
+  const [summaryLayout,setSummaryLayout]=useState(()=>{
+    try{
+      const saved=JSON.parse(localStorage.happylogSummaryFields)
+      if(Array.isArray(saved?.order)&&Array.isArray(saved.hidden))return saved
+    }catch{}
+    return {order:summaryDefaults,hidden:[],widths:{},pinned:[]}
+  })
   const [start,setStart]=useState(0)
   const [selected,select]=useState('')
   const [detailsOpen,setDetailsOpen]=useState(false)
@@ -182,10 +191,10 @@ function App({settings,saveSettings}){
   const originalLayout=reading.layouts[preset]
   const jsonDefaults=profile.roots.slice(0,7)
   const availableJson=React.useMemo(()=>{
-    if(!json)return []
+    if(!json&&mode!==3)return []
     const windowKeys=jsonKeys(rows)
     return [...new Set([...profile.roots,...windowKeys.roots,...subset.flatMap(file=>profile.samples[file.id]?.paths??[]),...windowKeys.paths])]
-  },[json,rows,profile.samples,source])
+  },[json,mode,rows,profile.samples,source])
   const layout=React.useMemo(()=>{
     if(json&&!originalLayout.order.length)return {...originalLayout,order:jsonDefaults.length?jsonDefaults:availableJson.slice(0,7)}
     if(preset!=='http'||originalLayout.order.join()!==baseLayouts.http.join()||originalLayout.pinned.length||originalLayout.hidden.length||Object.keys(originalLayout.widths).length)return originalLayout
@@ -288,6 +297,7 @@ function App({settings,saveSettings}){
   const count=unavailable?0:result?.count??sum(subset)
   const follow=streams.length>0&&atTail&&!selected&&!paused&&!applied.sort&&!applied.locate
   const chronological=result?applied.sort==='time':subset.length>1&&subset.every(f=>f.cached)
+  const batch=useSelection({rows,start,count,result,subset,revision,chronological,fields,json,notify,marks,updateMarks,search})
   const current=rows.find(r=>keyOf(r)===selected)??(selectedSnapshot.current&&keyOf(selectedSnapshot.current)===selected?selectedSnapshot.current:null)
   const listColumns=mode===0&&!json&&!streams.length?JSON.stringify(fields.map(([key])=>key)):null
   const [loadedDetail,setLoadedDetail]=useState(null)
@@ -321,13 +331,15 @@ function App({settings,saveSettings}){
     setSidebarWidth(width)
     localStorage.sidebarWidth=String(width)
   }
-  function pick(row,openDetails=true){
+  function pick(row,openDetails=true,position=start+rows.indexOf(row),keepSelection=false){
+    if(!keepSelection)batch.single(position)
     pendingPage.current=null
     selectedSnapshot.current=row
     select(keyOf(row))
     setDetailsOpen(openDetails)
   }
-  function clearPick(){
+  function clearPick(keepSelection=false){
+    if(!keepSelection)batch.single(null)
     pendingPage.current=null
     selectedSnapshot.current=null
     setExpanded(false)
@@ -358,11 +370,12 @@ function App({settings,saveSettings}){
     setRange({columns:json?fields.map(([key])=>'json:'+key):exportKeys(fields.map(([key])=>key)),bookmarks:Object.entries(marks).map(([key,note])=>{
       const [id,line]=key.split('-').map(Number)
       return {id,line,note}
-    }),ids:subset.map(item=>item.id),token:result?.token,selected:current?[current.id,current.line]:null,incomplete:scanning||failed,filtered:search.filtered,count,hits:applied.locate?result?.hits:null,conditions:search.chips.map(([label])=>label)})
+    }),ids:subset.map(item=>item.id),token:result?.token,selected:current&&!batch.total?[current.id,current.line]:null,
+      ranges:batch.ranges,selectionCount:batch.total,chronological,incomplete:scanning||failed,filtered:search.filtered,count,hits:applied.locate?result?.hits:null,conditions:search.chips.map(([label])=>label)})
   }
   function updateMarks(updated){
     setMarks(updated)
-    if(applied.pins)search.submit({...applied,pins:Object.keys(updated).map(key=>key.split('-').map(Number))})
+    if(applied.pins&&!applied.selectionOnly)search.submit({...applied,pins:Object.keys(updated).map(key=>key.split('-').map(Number))})
   }
   function undoBookmark({key,note}){
     if(Object.hasOwn(marks,key))return
@@ -642,7 +655,7 @@ function App({settings,saveSettings}){
       if(restore){
         restored.current=null
         const restoredRow=next.find(row=>keyOf(row)===restore.selected)
-        if(restoredRow)pick(restoredRow,restore.detailsOpen!==false)
+        if(restoredRow)pick(restoredRow,restore.detailsOpen!==false,start+next.indexOf(restoredRow))
         else clearPick()
         requestAnimationFrame(()=>{if(list.current)list.current.scrollTop=restore.scroll??0})
       }
@@ -651,12 +664,12 @@ function App({settings,saveSettings}){
         const target=next.at(Math.min(index,next.length-1))
         if(target){
           pageFocus.current.key=keyOf(target)
-          pick(target,openDetails)
+          pick(target,openDetails,start+next.indexOf(target),pageFocus.current.keepSelection)
         }
         else pageFocus.current=null
       }
       if(result&&data.focus!=null){
-        setStart(data.start);pick(next[data.focus])
+        setStart(data.start);pick(next[data.focus],true,data.start+data.focus)
       }
     }).catch(err=>{if(!stale){setLoading(false);setRows([]);warn(String(err))}})
     return ()=>{stale=true}
@@ -705,7 +718,7 @@ function App({settings,saveSettings}){
     }
     await refresh()
   }
-  function page(pos,index=null,openDetails=detailsOpen){
+  function page(pos,index=null,openDetails=detailsOpen,keepSelection=false){
     if(pos<0||pos>=count||unavailable)return
     const origin=pendingPage.current?.start??start
     const repeated=!!pendingPage.current
@@ -740,7 +753,7 @@ function App({settings,saveSettings}){
         setRows(next)
         setJumping(0)
         setStart(pos)
-        pick(target,openDetails)
+        pick(target,openDetails,pos+next.indexOf(target),keepSelection)
       }
       readPage().catch(reason=>{
         if(pendingPage.current!==ticket)return
@@ -749,7 +762,7 @@ function App({settings,saveSettings}){
       })
       return
     }
-    pageFocus.current=index==null?null:{start:pos,index,openDetails}
+    pageFocus.current=index==null?null:{start:pos,index,openDetails,keepSelection}
     if(index==null&&!detailsOpen)clearPick()
     setJumping(0);setStart(pos)
     scrolling.current=false
@@ -791,11 +804,20 @@ function App({settings,saveSettings}){
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('.search input')?.focus()}
       if(files.length&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'){e.preventDefault();setTool('jump')}
       const editing=e.target.closest?.('textarea,input,select,[contenteditable]')
-      if(e.key.toLowerCase()==='b'&&!e.metaKey&&!e.ctrlKey&&!editing)toggleMark()
+      if(!editing&&!e.target.closest?.('.details,.sources,.reading-menu')&&(e.ctrlKey||e.metaKey)&&count){
+        if(e.key.toLowerCase()==='a'&&(list.current?.contains(e.target)||e.target===document.body)){
+          e.preventDefault();if(follow)hold();batch.all();setDetailsOpen(false);return
+        }
+        if(e.key.toLowerCase()==='c'&&batch.total&&!window.getSelection()?.toString()){
+          e.preventDefault();batch.apply('raw');return
+        }
+      }
+      if(e.key.toLowerCase()==='b'&&!e.metaKey&&!e.ctrlKey&&!editing)batch.total?batch.apply('add'):toggleMark()
       if(files.length&&e.key==='F8'){e.preventDefault();findError(e.shiftKey?'previous':'next')}
       if(e.key==='Escape'){
         if(drawer)setDrawer(false)
         else if(expanded)setExpanded(false)
+        else if(batch.total)clearPick()
         else if(selected)close()
         else if(focus)focusReading()
       }
@@ -814,9 +836,13 @@ function App({settings,saveSettings}){
     const step=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0
     if(!step)return
     e.preventDefault()
+    if(e.shiftKey&&start+index+step>=0&&start+index+step<count){
+      batch.extend(start+index+step,start+index,e.ctrlKey||e.metaKey)
+      setDetailsOpen(false)
+    }
     if(!rows[index+step]){
-      if(step>0&&start+PAGE<count)page(start+PAGE,0)
-      if(step<0&&start>0)page(Math.max(0,start-PAGE),Math.min(start,PAGE)-1)
+      if(step>0&&start+PAGE<count)page(start+PAGE,0,!e.shiftKey&&detailsOpen,e.shiftKey)
+      if(step<0&&start>0)page(Math.max(0,start-PAGE),Math.min(start,PAGE)-1,!e.shiftKey&&detailsOpen,e.shiftKey)
       return
     }
     if(follow)hold()
@@ -826,7 +852,7 @@ function App({settings,saveSettings}){
       setPageLimit(PAGE)
       pageFocus.current={key:keyOf(rows[index+step])}
     }
-    pick(rows[index+step],detailsOpen)
+    pick(rows[index+step],!e.shiftKey&&detailsOpen,start+index+step,e.shiftKey)
   }
   function favorite(name,query){
     const updated=saved.some(item=>item.name===name)
@@ -850,6 +876,21 @@ function App({settings,saveSettings}){
   const subscribe=platform==='windows'&&<button className="btn" title={t('Windows 本机事件')} onClick={()=>{setDrawer(false);setChannels(true)}}><IconBroadcast/>{t('事件订阅')}</button>
   const closeTool=()=>setTool('')
   const panel=name=>()=>{setDrawer(false);setTool(name)}
+  const columnTitle=mode===3?'摘要字段':json?'JSON 字段设置':'表格列'
+  function columnMenu(event,field){
+    event.preventDefault()
+    const fixed=layout.pinned.includes(field)
+    const sortKey=!json&&field==='request'?'path':field
+    const sort=desc=>search.submit({...applied,manual:true,sort:sortKey,desc,second:'',second_desc:false})
+    setContext({x:event.clientX,y:event.clientY,actions:[
+      ...(json||field!=='delta'?[['升序排列',()=>sort(false)],['降序排列',()=>sort(true)]]:[]),
+      [fixed?'取消固定':'固定此列',()=>setLayout({...layout,pinned:fixed?layout.pinned.filter(key=>key!==field):[...layout.pinned,field]})],
+      ['隐藏此列',fields.length>1?()=>setLayout({...layout,hidden:[...layout.hidden,field]}):null],
+      ['自动调整列宽',()=>setLayout({...layout,widths:{...layout.widths,[field]:''}})],
+      [columnTitle,panel('columns')],
+      ['恢复默认列',()=>setLayout({order:baseLayouts[preset],hidden:[],widths:{},pinned:[]})]
+    ]})
+  }
   const phaseTools=tabs&&<>
     {!multi&&tabAdd}
     <button className="icon" aria-label={t('命令面板')} title={t('命令面板')+' (Ctrl/⌘+Shift+P)'} onClick={panel('palette')}><IconTerminal2/></button>
@@ -971,7 +1012,7 @@ function App({settings,saveSettings}){
           </>}/>
         <SearchBar key={revision} {...{search,jump,findRef,saved}} historyPanel={panel('queries')} zone={settings.timezone} openRules={subset.some(file=>!file.live)?()=>setRules(subset.find(file=>!file.live)):null}
           chart={reading.chartOpen} setChart={chartOpen=>{localStorage.chartOpen=String(chartOpen);patchReading({chartOpen})}}
-          view={<ViewMenu mode={mode} preset={preset} manual={reading.preset!=='auto'} choose={(index,key)=>{setMode(index);if(key)patchReading({preset:key})}}>
+          view={<><ViewMenu mode={mode} preset={preset} manual={reading.preset!=='auto'} choose={(index,key)=>{setMode(index);if(key)patchReading({preset:key})}}>
             {mode===0&&<button type="button" onClick={panel('columns')}><IconColumns/>{t(json?'JSON 字段设置':'表格列')}</button>}
             <button type="button" aria-pressed={compact} onClick={()=>setCompact(!compact)}><IconLineHeight/>{t('紧凑行高')}</button>
             <button type="button" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>{t('自动换行')}</button>
@@ -980,7 +1021,10 @@ function App({settings,saveSettings}){
             <button type="button" onClick={focusReading}><IconMaximize/>{t('专注阅读')}</button>
             {canSplit&&<button type="button" aria-pressed={split} onClick={()=>toggleSplit(!split)}>{t('分屏面板')}</button>}
             <button type="button" onClick={()=>search.sort('',false)}>{t('按来源查看')}</button>
-          </ViewMenu>}/>
+          </ViewMenu>
+          {(mode===0||mode===3)&&<button className="columns-shortcut" type="button" title={t(columnTitle)} aria-label={t(columnTitle)} onClick={panel('columns')}>
+            <IconColumns/><span>{mode===3?t('摘要字段'):json?t('字段')+' '+fields.length:t('表格列')}</span>
+          </button>}</>}/>
         {streams.length>0&&<div className="live-bar" title="暂停显示仍在后台接收；停止读取会中断接收，可能遗漏日志。">
           <span>{receiving.length?'正在接收'+(stopped.length?' · '+stopped.length+' 个已停止':''):stopped.length?'已停止读取':'输入已结束'}
             {paused?' · 显示已暂停':receiving.length>0&&(follow?' · 自动跟随':' · 固定位置')}</span>
@@ -991,9 +1035,11 @@ function App({settings,saveSettings}){
         </div>}
         <div className={'reading-body '+(size.vertical?'side-detail':'bottom-detail')+(expanded||size.overlay?' overlay-detail':'')}>
         <div className="log-grid">
+        {mode===0&&<button className="head-columns" title={'配置'+columnTitle} aria-label={'配置'+columnTitle} onClick={panel('columns')}><IconColumns/></button>}
         {mode===0&&<div className="head-viewport" ref={tableHeader}><div className="table head"><span className="line-number">#</span>
           {fields.map(([field,label,left])=>
             <button key={field} className={json?'json-column':field} style={left!=null?{position:'sticky',left}:undefined}
+              onContextMenu={event=>columnMenu(event,field)}
               draggable onDragStart={event=>{draggingColumn.current=field;event.dataTransfer.setData('text/plain',field)}}
               onDragOver={event=>event.preventDefault()} onDragEnd={()=>{draggingColumn.current=null}}
               onDrop={event=>{
@@ -1022,14 +1068,24 @@ function App({settings,saveSettings}){
         <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading}} header={mode===0?tableHeader:null}
           deferred={rows.length-visibleRows.length} expandPage={expandPage}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
-          onWindow={next=>{if(!detailsOpen)clearPick();pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
-          className="list virtual-list" role="grid" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
-          {!unavailable&&visibleRows.map((r,i)=><Row r={r} json={json} fields={fields} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
-            onContextMenu={event=>{event.preventDefault();setContext({json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
-            onClick={()=>{if(follow)hold();detailsOpen&&selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r)}else move(e,i)}}/>)}
+          onWindow={next=>{if(!detailsOpen)clearPick(true);pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
+          className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
+          {!unavailable&&visibleRows.map((r,i)=><Row r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
+            onContextMenu={event=>{event.preventDefault();setContext({batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
+            onClick={event=>{
+              if(follow)hold()
+              const add=event.ctrlKey||event.metaKey
+              if(event.shiftKey||add){
+                if(event.shiftKey)batch.extend(start+i,start+i,add)
+                else if(!batch.change(start+i)){clearPick();return}
+                pick(r,false,start+i,true)
+              }else if(detailsOpen&&selected===keyOf(r))close()
+              else pick(r,true,start+i)
+            }} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r,true,start+i)}else move(e,i)}}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
             !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button></>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
         </VirtualList>
+        {!!batch.total&&<SelectionBar selection={batch} exportRows={prepareExport} clear={()=>clearPick()}/>}
         {canSplit&&split&&<FindSplit key={result?.token} {...{rows,marks,result,hits}} close={()=>toggleSplit(false)} onSelect={row=>{
           const local=rows.findIndex(item=>keyOf(item)===keyOf(row))
           locate(local<0?{kind:'line',id:row.id,line:row.line}:{kind:'position',position:start+local}).catch(reason=>warn(String(reason)))
@@ -1131,9 +1187,14 @@ function App({settings,saveSettings}){
     {tool==='shortcuts'&&<Panel title={t('快捷键说明')} close={()=>setTool('')}>
       <div className="shortcuts"><p><kbd>Ctrl/⌘ K</kbd> 聚焦搜索</p><p><kbd>Ctrl/⌘ F</kbd> 结果内查找</p><p><kbd>Ctrl/⌘ O</kbd> 打开日志</p><p><kbd>Ctrl/⌘ G</kbd> 跳转定位</p><p><kbd>↑ ↓</kbd> 浏览记录 · <kbd>Enter</kbd> 打开详情</p><p><kbd>PageUp / PageDown</kbd> 翻页</p><p><kbd>B</kbd> 添加或移除书签 · <kbd>F8 / Shift+F8</kbd> 定位错误</p></div>
     </Panel>}
-    {tool==='columns'&&<ColumnPanel candidates={json?availableJson:undefined} layout={layout} resetOrder={baseLayouts[preset]} setLayout={setLayout} close={()=>setTool('')}/>}
+    {tool==='columns'&&(mode===3?<ColumnPanel summary candidates={availableJson} layout={summaryLayout} resetOrder={summaryDefaults}
+      setLayout={next=>{setSummaryLayout(next);localStorage.happylogSummaryFields=JSON.stringify(next)}} close={()=>setTool('')}/>
+      :<ColumnPanel candidates={json?availableJson:undefined} layout={layout} resetOrder={baseLayouts[preset]} setLayout={setLayout} close={()=>setTool('')}/>)}
     {tool==='highlights'&&<Highlights rules={highlights} rows={rows} close={()=>setTool('')} onChange={setHighlights}/>}
-    {context&&<ContextMenu {...context} hide={fields.length>1&&context.field?()=>{
+    {context&&<ContextMenu {...context} actions={context.batch?[
+      ['复制选中原文',()=>batch.apply('raw')],['复制选中 JSON',()=>batch.apply('json')],['复制表格列',()=>batch.apply('columns')],
+      ['添加书签',()=>batch.apply('add')],['移除书签',()=>batch.apply('remove')],['仅看选中',()=>batch.apply('only')],['导出选中',prepareExport]
+    ]:context.actions} hide={fields.length>1&&context.field?()=>{
       const key=context.column||context.field
       setLayout({...layout,hidden:[...layout.hidden,key]})
     }:null} close={()=>setContext(null)} notify={notify}

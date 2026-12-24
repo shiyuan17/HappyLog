@@ -42,7 +42,7 @@ function combined(options,manual=options.manualExpression??options.expression,qu
 }
 function tagsFor(applied,submit,toggle){
   const chips=[]
-  if(applied.pins)chips.push(['书签 · '+applied.pins.length,()=>submit({...applied,pins:null})])
+  if(applied.pins)chips.push([(applied.selectionOnly?'选中记录 · ':'书签 · ')+applied.pins.length,()=>submit({...applied,pins:null,selectionOnly:false})])
   for(const group of ['include','exclude'])for(const [field,values] of Object.entries(applied[group])){
     for(const value of values)chips.push([(group==='exclude'?'排除 ':'')+(names[field]||field)+' · '+value,()=>toggle(group,field,value)])
   }

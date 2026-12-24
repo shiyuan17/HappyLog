@@ -233,6 +233,7 @@ const english={
   "撤销": "Undo",
   "日志分布": "Log Distribution",
   "图表": "Charts",
+  "智能摘要": "Smart summary",
   "指标趋势": "Metrics",
   "条无时间戳未绘制": "untimed records omitted",
   "拖选时段": "Drag to select a time range",

@@ -98,6 +98,41 @@ test('JSON 表头与换行数据在滚动条占位、横滚和详情切换后保
   await list.evaluate(element=>element.scrollLeft=0)
   await aligned()
 })
+test('智能摘要折叠堆栈，原文语义高亮，字段入口及预设',async({page})=>{
+  await page.addInitScript(()=>{
+    const data={level:'WARN',message:'清理失败',rootCauseType:'dm.jdbc.DMException',vendorCode:-5502,level_value:30000,stackFrames:['java.lang.Thread','app.cleanup:88'],service:'audit'}
+    const rows=[{id:1,line:1,end:1,raw:JSON.stringify(data),time:'12:00:00',message:data.message,level:'WARN',fields:{message:data.message}}]
+    window.__TAURI__={core:{invoke:async command=>{
+      if(command==='status')return {files:[{id:1,name:'backend.jsonl',count:1,size:300,done:true}],warnings:[]}
+      if(command==='view_window')return rows
+      if(command==='poll_query')return {summary:{count:1,levels:{WARN:1},bins:[],facets:{}}}
+      if(command==='query_window')return {rows,start:0}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await page.getByRole('button',{name:'JSON 字段设置',exact:true}).click()
+  await page.getByText('异常排查',{exact:true}).click()
+  await page.getByText('保存为预设').click()
+  await page.getByLabel('预设名称').fill('排查')
+  await page.getByLabel('预设名称').press('Enter')
+  await page.getByText('完成',{exact:true}).click()
+  await expect(page.locator('.head button')).toHaveText(['level','message','rootCauseType','vendorCode'])
+  await page.locator('.head button').first().click({button:'right'})
+  await page.getByRole('menuitem',{name:'隐藏此列'}).click()
+  await page.locator('.head-columns').click()
+  await page.getByLabel('自定义预设').selectOption({label:'排查'})
+  await page.getByText('完成',{exact:true}).click()
+  await expect(page.locator('.head button')).toHaveCount(4)
+  await menu(page,'view','智能摘要')
+  await expect(page.locator('.summary-tags .json-error').first()).toContainText('DMException')
+  await expect(page.locator('.summary-stack')).toHaveCount(0)
+  await page.getByText('调用堆栈 (2)').click()
+  await expect(page.locator('.summary-stack')).toContainText('app.cleanup:88')
+  await expect(page.locator('.summary-stack')).not.toContainText('java.lang.Thread')
+  await menu(page,'view','原文')
+  await expect(page.locator('.event .json-number')).toHaveText('30000')
+  await expect(page.locator('.event .json-error')).toHaveText(['"dm.jdbc.DMException"','-5502'])
+})
 test('JSON 原始列、嵌套字段、视图隔离及 A/B 多选',async({page})=>{
   await page.addInitScript(()=>{
     const files=Array.from({length:10},(_,index)=>({id:index+1,name:`server-${index+1}.jsonl`,count:1,size:300,done:true}))

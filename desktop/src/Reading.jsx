@@ -106,7 +106,7 @@ export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,
 }
 export function ViewMenu({mode,preset,manual,choose,children}){
   const translate=useT()
-  const choices=[[0,'general','表格 · 通用',IconTable],[0,'http','表格 · HTTP',IconTable],[0,'json','表格 · JSON',IconBraces],[1,null,'原文',IconTerminal2],[2,null,'键值',IconListDetails]]
+  const choices=[[0,'general','表格 · 通用',IconTable],[0,'http','表格 · HTTP',IconTable],[0,'json','表格 · JSON',IconBraces],[3,null,'智能摘要',IconListDetails],[1,null,'原文',IconTerminal2],[2,null,'键值',IconListDetails]]
   const [,,label,Icon]=choices.find(([index,key])=>index===mode&&(!key||key===preset))
   return <div className="menu-root view-menu"><Dropdown.Root modal={false}>
     <Dropdown.Trigger className="menu-trigger" title={translate('阅读方式')} aria-label={translate('阅读方式')}><Icon/>{translate(label)}<IconChevronDown/></Dropdown.Trigger>

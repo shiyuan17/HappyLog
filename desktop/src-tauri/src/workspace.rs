@@ -117,7 +117,7 @@ fn validate_view(version: u32, view: &Value) -> Result<()> {
     }
     if view
         .get("mode")
-        .is_some_and(|mode| mode.as_u64().is_none_or(|number| number > 2))
+        .is_some_and(|mode| mode.as_u64().is_none_or(|number| number > 3))
         || view.get("start").is_some_and(|start| {
             start
                 .as_u64()

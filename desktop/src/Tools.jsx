@@ -139,7 +139,45 @@ export function Jump({files,count,close,locate}){
 }
 export const defaults=['time','level','service','trace','message','duration']
 export const labels={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',delta:'Δt',request:'请求',method:'请求方法',path:'请求路径',ip:'客户端 IP',status:'状态码',bytes:'大小',thread:'线程'}
-export function ColumnPanel({candidates,layout,setLayout,close,resetOrder=defaults}){
+function ColumnPresets({columns,layout,setLayout}){
+  const [saved,save]=useState(()=>{
+    try{
+      const value=JSON.parse(localStorage.happylogColumnPresets)
+      if(Array.isArray(value))return value
+    }catch{}
+    return []
+  })
+  const [name,rename]=useState('')
+  const [editing,edit]=useState(false)
+  const presets=[
+    ['异常排查',['@timestamp','timestamp','time','level','message','msg','rootCauseType','exceptionType','sqlState','vendorCode','logger_name']],
+    ['HTTP 请求',['@timestamp','timestamp','time','method','path','url','status','statusCode','duration','duration_ms','traceId','service']]
+  ]
+  function persist(next){
+    localStorage.happylogColumnPresets=JSON.stringify(next)
+    save(next)
+  }
+  return <div className="column-presets">
+    {presets.map(([label,keys])=>{
+      const order=keys.filter(key=>columns.includes(key))
+      return <button key={label} disabled={!order.length} onClick={()=>setLayout({order,widths:{},hidden:[],pinned:[]})}>{label}</button>
+    })}
+    {!!saved.length&&<select value="" aria-label="自定义预设" onChange={event=>setLayout(saved[Number(event.target.value)].layout)}>
+      <option disabled value="">自定义预设</option>{saved.map((item,index)=><option key={item.name} value={index}>{item.name}</option>)}
+    </select>}
+    <button onClick={()=>edit(!editing)}>{editing?'取消':'保存为预设'}</button>
+    {editing&&<form onSubmit={event=>{
+      event.preventDefault()
+      if(!name.trim())return
+      persist([{name:name.trim(),layout},...saved.filter(item=>item.name!==name.trim())])
+      rename('');edit(false)
+    }}>
+      <input autoFocus aria-label="预设名称" placeholder="预设名称" value={name} maxLength={36} onChange={event=>rename(event.target.value)}/>
+      <button disabled={!name.trim()}>{saved.some(item=>item.name===name.trim())?'覆盖同名预设':'保存'}</button>
+    </form>}
+  </div>
+}
+export function ColumnPanel({candidates,layout,setLayout,close,resetOrder=defaults,summary=false}){
   const {order,widths,hidden,pinned=[]}=layout
   const [term,setTerm]=useState('')
   const columns=[...new Set([...order,...(candidates??Object.keys(labels))])]
@@ -159,14 +197,16 @@ export function ColumnPanel({candidates,layout,setLayout,close,resetOrder=defaul
     next.splice(order.indexOf(target),0,...next.splice(order.indexOf(key),1))
     setLayout({...layout,order:next})
   }
-  return <Panel title={candidates?"JSON 字段设置":"表格列"} close={close} className="column-panel">
+  return <Panel title={summary?'摘要字段':candidates?"JSON 字段设置":"表格列"} close={close} className="column-panel">
+    {candidates&&!summary&&<ColumnPresets columns={columns} layout={layout} setLayout={setLayout}/>}
+    {summary&&<small>时间、级别和消息始终显示。以下字段作为摘要标签。</small>}
     {candidates&&<div className="column-filter">
       <input type="search" placeholder="搜索字段名称" aria-label="搜索字段名称" value={term} onChange={event=>setTerm(event.target.value)}/>
       <div>{Object.entries({'全部':columns.length,'已显示':visible.length,'未显示':columns.length-visible.length}).map(([name,count])=>
         <button key={name} aria-pressed={filter===name} onClick={()=>setFilter(name)}>{name} {count}</button>)}</div>
     </div>}
     <div className="column-list">
-      <div className="column-row column-heading"><span/>字段名称<span>列宽 (px)</span><span>固定</span></div>
+      <div className="column-row column-heading"><span/>字段名称{!summary&&<><span>列宽 (px)</span><span>固定</span></>}</div>
       {!matches.length&&<p>{columns.length?'没有匹配的字段':'未发现 JSON 字段，请切换至通用或原文'}</p>}
       {matches.map(key=>{
         const shown=enabled.has(key),fixed=pinned.includes(key)
@@ -182,7 +222,7 @@ export function ColumnPanel({candidates,layout,setLayout,close,resetOrder=defaul
             }}><IconGripVertical/></button>:<span/>}
           <label title={key}><input type="checkbox" checked={shown} disabled={shown&&visible.length===1}
             onChange={()=>setLayout({...layout,order:order.includes(key)?order:[...order,key],hidden:shown?[...hidden,key]:hidden.filter(name=>name!==key)})}/><span>{label(key)}</span></label>
-          {(shown||!candidates)&&<>
+          {!summary&&(shown||!candidates)&&<>
             <input aria-label={key+' 宽度'} type="number" min="60" max="900" placeholder="自动" value={widths[key]??''} onChange={event=>setLayout({...layout,widths:{...widths,[key]:event.target.value}})}/>
             <button aria-pressed={fixed} title="固定列" aria-label={'固定列 '+key} onClick={()=>setLayout({...layout,pinned:fixed?pinned.filter(item=>item!==key):[...pinned,key]})}>{fixed?<IconPinnedFilled/>:<IconPin/>}</button>
           </>}

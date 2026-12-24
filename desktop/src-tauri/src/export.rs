@@ -25,6 +25,8 @@ pub struct ExportPlan {
     sources: Vec<(Arc<Source>, usize)>,
     output: Option<Arc<Mutex<Output>>>,
     selected: Option<[u64; 2]>,
+    ranges: Vec<[usize; 2]>,
+    chronological: bool,
     pub total: usize,
 }
 #[derive(Default)]
@@ -123,13 +125,106 @@ impl Library {
             sources,
             output,
             selected: request.selected,
+            ranges: Vec::new(),
+            chronological: false,
             total,
         })
     }
 }
 
 impl ExportPlan {
+    pub fn select_ranges(mut self, ranges: Vec<[usize; 2]>, chronological: bool) -> Result<Self> {
+        if self.selected.is_some() || ranges.is_empty() {
+            return Err("选区无效".into());
+        }
+        let mut previous = 0;
+        let mut count = 0;
+        for &[start, end] in &ranges {
+            if start < previous || end <= start || end > self.total {
+                return Err("选区已变化，请重新选择".into());
+            }
+            count += end - start;
+            previous = end;
+        }
+        self.total = count;
+        self.ranges = ranges;
+        self.chronological = chronological;
+        Ok(self)
+    }
+
+    fn visit_ranges(&self, mut emit: impl FnMut(Value) -> Fallible<bool>) -> Fallible<()> {
+        if let Some(output) = &self.output {
+            for &[begin, end] in &self.ranges {
+                for start in (begin..end).step_by(crate::PAGE) {
+                    let limit = (end - start).min(crate::PAGE);
+                    let mut page = output
+                        .lock()
+                        .unwrap()
+                        .page_limit(start, None, limit, false)?;
+                    let rows = page["rows"].as_array_mut().ok_or("无法读取结果页")?;
+                    if rows.len() != limit {
+                        return Err("选区已变化".into());
+                    }
+                    for row in rows {
+                        if !emit(row.take())? {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if self.chronological {
+            let locks: Vec<_> = self
+                .sources
+                .iter()
+                .map(|(source, _)| source.progress.lock().unwrap())
+                .collect();
+            let mut ordered = Vec::new();
+            for (progress, (_, count)) in locks.iter().zip(&self.sources) {
+                let cached = progress
+                    .cache
+                    .as_ref()
+                    .ok_or("时间排序已变化，请重新选择")?;
+                ordered.extend(cached.iter().take(*count));
+            }
+            ordered
+                .sort_by_key(|event| (event.order.is_none(), event.order, event.id, event.offset));
+            for &[start, end] in &self.ranges {
+                for event in ordered.get(start..end).ok_or("选区已变化")? {
+                    if !emit(json!(event))? {
+                        return Ok(());
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let mut base = 0;
+        for (source, count) in &self.sources {
+            for &[begin, end] in &self.ranges {
+                let stop = end.saturating_sub(base).min(*count);
+                for start in (begin.saturating_sub(base)..stop).step_by(crate::PAGE) {
+                    let limit = (stop - start).min(crate::PAGE);
+                    let rows = source.page(start, limit)?;
+                    if rows.len() != limit {
+                        return Err("选区已变化".into());
+                    }
+                    for row in rows {
+                        if !emit(json!(row))? {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            base += count;
+        }
+        Ok(())
+    }
+
     fn visit(&self, mut emit: impl FnMut(Value) -> Fallible<bool>) -> Fallible<()> {
+        if !self.ranges.is_empty() {
+            return self.visit_ranges(emit);
+        }
         if let Some([_, line]) = self.selected {
             let source = &self.sources[0].0;
             let mark = {

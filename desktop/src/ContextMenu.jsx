@@ -3,7 +3,7 @@ import React,{useLayoutEffect,useRef} from 'react'
 import {cellValue} from './Events'
 import {copyToClipboard} from './Tools'
 
-export default function ContextMenu({x,y,row,field,json,close,filter,range,baseline,clear,bookmark,hide,notify}){
+export default function ContextMenu({x,y,row={},field,json,close,filter,range,baseline,clear,bookmark,hide,notify,actions}){
   const ref=useRef(null)
   const value=field&&(json?jsonCell:cellValue)(row,field)
   const usable=field&&(json||field!=='delta')&&value!=null&&value!==''
@@ -32,7 +32,7 @@ export default function ContextMenu({x,y,row,field,json,close,filter,range,basel
   }
   async function copy(text){notify(await copyToClipboard(String(text))?'已复制':'复制失败')}
   const timed=row.stamp!=null
-  const items=[
+  const items=actions??[
     ['仅看此值',target&&(()=>filter('include',key,target))],
     ['排除此值',target&&(()=>filter('exclude',key,target))],
     ['设为时间起点',timed&&(()=>range(true))],['设为时间终点',timed&&(()=>range(false))],

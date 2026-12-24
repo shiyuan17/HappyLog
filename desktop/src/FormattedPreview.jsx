@@ -56,7 +56,9 @@ function prettyXml(raw){
   },Object.assign([],{level:0})).join('\n')
 }
 
+import {jsonTokens} from './JsonDisplay'
 function syntaxParts(text,language){
+  if(language==='json')return jsonTokens(text)
   const pattern=/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|<!--[\s\S]*?-->|\/\/[^\n]*|\b\d+(?:\.\d+)?\b|\b(?:true|false|null|undefined)\b|\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b)/gi
   const parts=[]
   let previous=0

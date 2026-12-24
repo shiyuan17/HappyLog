@@ -1,4 +1,5 @@
 import {jsonCell} from './jsonColumns'
+import JsonSummary,{fieldTone,jsonTokens} from './JsonDisplay'
 import React, {useEffect,useRef,useState} from 'react'
 import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinus,IconTablePlus,IconMaximize,IconMinimize,IconBookmark,IconBookmarkFilled} from '@tabler/icons-react'
 import {SourceContext,copyToClipboard} from './Tools'
@@ -19,7 +20,7 @@ function highlight(text){
 }
 function marked(text,marks,syntax=false){
   if(text.includes('\x1b['))return ansiText(text,marks)
-  const render=part=><Paint text={part} render={syntax?highlight:undefined}/>
+  const render=part=><Paint text={part} render={syntax==='json'?jsonTokens:syntax?highlight:undefined}/>
   if(!marks?.length)return render(text)
   const bytes=new TextEncoder().encode(text)
   const decoder=new TextDecoder()
@@ -32,10 +33,10 @@ function marked(text,marks,syntax=false){
   }
   return [...parts,render(decoder.decode(bytes.subarray(previous)))]
 }
-function snippet(text,marks,limit=2000){
+function snippet(text,marks,limit=2000,syntax=limit===2000){
   const clipped=text.length>limit
   const end=clipped&&/[\uD800-\uDBFF]/.test(text[limit-1])?limit-1:limit
-  return <>{marked(text.slice(0,end),marks,limit===2000)}{clipped&&<small className="truncated" title="已截断，打开详情查看全文">…</small>}</>
+  return <>{marked(text.slice(0,end),marks,/^\s*[{[]/.test(text)?'json':syntax)}{clipped&&<small className="truncated" title="已截断，打开详情查看全文">…</small>}</>
 }
 export function cellValue(row,field){
   if(field==='duration')return row.ms
@@ -58,11 +59,12 @@ const TextCell=React.memo(function TextCell({field,left,value,marks}){
   return <span data-field={field} style={style} className={className}>{marked(String(value??'—'),marks)}</span>
 })
 
-export function Row({r,json,mode,fields:visible,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
+export function Row({r,json,mode,fields:visible,summaryLayout,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
   return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
     data-baseline={r.baseline} data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} style={wrap?{whiteSpace:'normal'}:undefined} onContextMenu={onContextMenu} onClick={event=>{
       const selection=window.getSelection()
-      if(selection?.toString()&&selection.containsNode(event.currentTarget,true))return
+      if(event.shiftKey||event.ctrlKey||event.metaKey)selection?.removeAllRanges()
+      else if(selection?.toString()&&selection.containsNode(event.currentTarget,true))return
       event.currentTarget.focus({preventScroll:true})
       onClick(event)
     }} onKeyDown={onKeyDown}>
@@ -72,18 +74,19 @@ export function Row({r,json,mode,fields:visible,toggleBookmark,bookmarked,bookma
       onClick={event=>{event.stopPropagation();toggleBookmark()}} onKeyDown={event=>event.stopPropagation()}>
       <span>{r.line}</span>{bookmarked?markedIcon:bookmarkIcon}
     </button>}
-    <RowCells row={r} json={json} mode={mode} visible={visible} showDate={showDate}/>
+    <RowCells row={r} json={json} mode={mode} visible={visible} showDate={showDate} summaryLayout={summaryLayout}/>
   </div>
 }
 
-const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate}){
-  const fields=mode!==0&&mode!==1?Object.entries(r.fields):null
+const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,summaryLayout}){
+  if(mode===3)return <><span className="line">{lines(r)}</span><JsonSummary row={r} render={snippet} layout={summaryLayout}/></>
+  const fields=mode===2?Object.entries(r.fields):null
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return mode===0 ? visible.map(([field,label,left])=>{
       const cell={'data-field':field,style:left!=null?{left,position:'sticky'}:undefined}
       if(json){
         const value=jsonCell(r,field)
-        return <span key={field} {...cell} className={value==null||value==='null'?'json-empty':'custom-field'}>{snippet(String(value??'—'),r.fieldMarks?.[field])}</span>
+        return <span key={field} {...cell} className={value==null||value==='null'?'json-empty':'custom-field '+fieldTone(field,value)}>{snippet(String(value??'—'),r.fieldMarks?.[field],2000,false)}</span>
       }
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
@@ -101,7 +104,7 @@ const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate}){
       </span>
     </>
 },(before,after)=>before.row===after.row&&before.json===after.json&&before.mode===after.mode
-  &&before.showDate===after.showDate&&before.visible.length===after.visible.length
+  &&before.showDate===after.showDate&&before.summaryLayout===after.summaryLayout&&before.visible.length===after.visible.length
   &&before.visible.every(([field,,left],index)=>field===after.visible[index][0]&&left===after.visible[index][2]))
 export function useDetailSize(sidebar,reading,patchReading,active,compact){
   const [viewport,setViewport]=useState({width:innerWidth,height:innerHeight})
@@ -217,7 +220,7 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
       {visible.issue && <strong className="danger">{visible.issue}</strong>}
-      {tab==='raw'&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} formatMode={formatMode} setFormatMode={setFormatMode}/>}
+      {tab==='raw'&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} addColumn={addColumn} formatMode={formatMode} setFormatMode={setFormatMode}/>}
       {tab==='fields' && (Object.keys(visible.fields).length?<><h4>{visible.message}</h4><FieldTree fields={visible.fields} render={(k,v,name)=>
         <div key={k} className="field-row"><dt><span className="field-name" title={k}>{name}</span><span className="field-actions">
           {fieldAction('复制字段 '+k,feedback('field:'+k)&&copy.success?<IconCheck/>:<IconCopy/>,()=>copyText(v,'field:'+k))}
@@ -236,7 +239,7 @@ function lineRender(marks){
     .map(([from,to])=>[Math.max(0,from-start),Math.min(end,to)-start]))
 }
 const suffix='… [超过 1 MiB，仅显示前缀]'
-function RawDetail({row,visible,original,file,filter,formatMode,setFormatMode}){
+function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFormatMode}){
   const [selected,setSelected]=useState('')
   const [more,setMore]=useState({text:'',next_start:8192,has_more:visible.raw.endsWith(suffix)})
   const [error,fail]=useState('')
@@ -261,7 +264,7 @@ function RawDetail({row,visible,original,file,filter,formatMode,setFormatMode}){
       <button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button>
     </div>
     <div onMouseUp={selection} onKeyUp={selection}>
-      {formatMode==='tree'&&tree?<JsonTree value={tree} filter={original?null:filter}/>:
+      {formatMode==='tree'&&tree?<JsonTree value={tree} filter={original?null:filter} addColumn={addColumn}/>:
         <Stack text={raw} render={lineRender(visible.marks)}>
           <FormattedPreview raw={raw} plain={formatMode==='raw'} hint={formatHint(file)} marks={visible.marks}/>
         </Stack>}

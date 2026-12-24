@@ -283,6 +283,8 @@ async fn prepare_export(
     state: State<'_, Store>,
     transfer: State<'_, Transfer>,
     request: ExportRequest,
+    ranges: Option<Vec<[usize; 2]>>,
+    chronological: Option<bool>,
 ) -> Result<Value, String> {
     let version = {
         let mut slot = transfer.plan.lock().unwrap();
@@ -290,7 +292,10 @@ async fn prepare_export(
         slot.1 = None;
         slot.0
     };
-    let plan = state.lock().unwrap().export_plan(request)?;
+    let mut plan = state.lock().unwrap().export_plan(request)?;
+    if let Some(ranges) = ranges {
+        plan = plan.select_ranges(ranges, chronological.unwrap_or(false))?;
+    }
     let mut preview = plan.preview()?;
     let mut slot = transfer.plan.lock().unwrap();
     if slot.0 != version {
