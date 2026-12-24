@@ -149,7 +149,7 @@ test('高级筛选按请求方法多选、组合级别并重置',async({page})=>
   const advanced=page.getByTitle('筛选',{exact:true})
   await advanced.click()
   const form=page.getByRole('form',{name:'高级筛选条件'})
-  await expect(form.getByRole('group',{name:'请求方法'}).getByRole('button')).toHaveText(['GET','POST','PUT','DELETE'])
+  await expect(form.getByRole('group',{name:'请求方法'}).getByRole('button')).toHaveText(['GET','POST','PUT','PATCH','DELETE'])
   await expect(form.getByRole('group',{name:'日志级别'}).getByText('TRACE',{exact:true})).toBeVisible()
   for(const name of ['INFO','GET','POST'])await form.getByRole('button',{name,exact:true}).click({timeout:3000})
   await expect(form.getByText('应用筛选')).toHaveCount(0)

@@ -530,9 +530,14 @@ test('深浅主题筛选菜单与面板同色，快捷保存使用蓝色状态�
   await launch(page)
   for(const theme of ['深色','浅色']){
     await setTheme(page,theme)
-    await page.locator('.filter-toggle').click()
     await page.getByLabel('搜索范围').click()
-    await expect(page.locator('.field-options')).toHaveCSS('background-color',await page.locator('.advanced').evaluate(node=>getComputedStyle(node).backgroundColor))
+    const background=await page.locator('.scope-options').evaluate(node=>getComputedStyle(node).backgroundColor)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.scope-options')).toHaveCount(0)
+    await page.locator('.filter-toggle').click()
+    await expect(page.locator('.advanced')).toHaveCSS('background-color',background)
+    await page.locator('.advanced').getByLabel('服务',{exact:true}).click()
+    await expect(page.locator('.field-options')).toHaveCSS('background-color',background)
     await page.keyboard.press('Escape')
     await expect(page.locator('.advanced')).toBeVisible()
 

@@ -1010,7 +1010,7 @@ function App({settings,saveSettings}){
             {tabs&&<button onClick={panel('palette')}><IconTerminal2/>{t('命令面板')}</button>}
             <button onClick={panel('shortcuts')}><IconKeyboard/>{t('快捷键说明')}</button>
           </>}/>
-        <SearchBar key={revision} {...{search,jump,findRef,saved}} historyPanel={panel('queries')} zone={settings.timezone} openRules={subset.some(file=>!file.live)?()=>setRules(subset.find(file=>!file.live)):null}
+        <SearchBar key={revision} {...{search,jump,findRef,saved}} sampleFields={availableJson} historyPanel={panel('queries')} zone={settings.timezone} openRules={subset.some(file=>!file.live)?()=>setRules(subset.find(file=>!file.live)):null}
           chart={reading.chartOpen} setChart={chartOpen=>{localStorage.chartOpen=String(chartOpen);patchReading({chartOpen})}}
           view={<><ViewMenu mode={mode} preset={preset} manual={reading.preset!=='auto'} choose={(index,key)=>{setMode(index);if(key)patchReading({preset:key})}}>
             {mode===0&&<button type="button" onClick={panel('columns')}><IconColumns/>{t(json?'JSON 字段设置':'表格列')}</button>}

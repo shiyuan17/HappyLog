@@ -28,6 +28,13 @@ function normalizeProgress(value,previous,find){
   const progress=value&&typeof value==='object'?value:{}
   return {...progress,disk:progress.disk??previous?.disk,find}
 }
+function rangeConditions({httpClasses=[],minMs='',maxMs=''}){
+  const conditions=[]
+  if(httpClasses.length)conditions.push(['httpClasses',httpClasses.map(code=>'(status >= '+code*100+' AND status < '+(code+1)*100+')').join(' OR '),'HTTP '+httpClasses.map(code=>code+'xx').join(' / ')])
+  if(minMs!=='')conditions.push(['minMs','duration >= '+Number(minMs)+'ms','耗时 ≥ '+minMs+' ms'])
+  if(maxMs!=='')conditions.push(['maxMs','duration <= '+Number(maxMs)+'ms','耗时 ≤ '+maxMs+' ms'])
+  return conditions
+}
 function combined(options,manual=options.manualExpression??options.expression,quick=options.quick??''){
   let quote='',split=manual.length
   for(let index=0;index<manual.length;index++){
@@ -38,7 +45,9 @@ function combined(options,manual=options.manualExpression??options.expression,qu
     if(character==='|'){split=index;break}
   }
   const filter=manual.slice(0,split).trim()
-  const expression=quick?((filter?'('+filter+') AND ('+quick+')':quick)+' '+manual.slice(split)).trim():manual
+  const additions=[quick,...rangeConditions(options).map(([,condition])=>condition)].filter(Boolean)
+  const clauses=[filter,...additions].filter(Boolean)
+  const expression=additions.length?((clauses.length===1?clauses[0]:clauses.map(clause=>'('+clause+')').join(' AND '))+' '+manual.slice(split)).trim():manual
   return {...options,expression,manualExpression:manual,quick}
 }
 function tagsFor(applied,submit,toggle){
@@ -54,6 +63,7 @@ function tagsFor(applied,submit,toggle){
   const manual=applied.manualExpression??applied.expression
   if(manual)chips.push([manual,()=>submit(combined(applied,''))])
   if(applied.quick)chips.push([applied.quick,()=>submit(combined(applied,manual,''))])
+  for(const [key,,title] of rangeConditions(applied))chips.push([title,()=>submit(combined({...applied,[key]:undefined}))])
   return chips
 }
 export function useSearch(files,revision,reset,warn,frozen){
@@ -92,6 +102,7 @@ export function useSearch(files,revision,reset,warn,frozen){
   const scheduled=useRef(null)
   const composing=useRef(false)
   const running=useRef(null)
+  const pendingScope=useRef(null)
   function unschedule(){
     clearTimeout(scheduled.current?.timer)
     scheduled.current=null
@@ -100,7 +111,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     if(!Object.keys(patch).length&&progress&&running.current===(edits??applied))return
     unschedule()
     const next={...draft,...patch}
-    const options=patch.expression!=null?combined(next,patch.expression):next
+    const options=['expression','httpClasses','minMs','maxMs'].some(key=>Object.hasOwn(patch,key))?combined(next,patch.expression):next
     setEdits(options)
     if(composing.current)return
     const request={}
@@ -144,6 +155,10 @@ export function useSearch(files,revision,reset,warn,frozen){
         if(token!==serial.current)return
         if(response?.summary){
           const summary=normalizeSummary(response.summary)
+          if(pendingScope.current?.token===token){
+            options={...options,field:pendingScope.current.field}
+            submittedEdits=pendingScope.current.edits
+          }
           if(remember){
             setEdits(current=>current===submittedEdits?null:current)
             setPrevious(applied)
@@ -223,14 +238,24 @@ export function useSearch(files,revision,reset,warn,frozen){
     }
     submit(options)
   }
-  function clearLevels(){
+  function clearField(field){
     const include={...draft.include},exclude={...draft.exclude}
-    delete include.level
-    delete exclude.level
-    submit({...draft,include,exclude})
+    delete include[field]
+    delete exclude[field]
+    update({include,exclude})
   }
+  const clearLevels=()=>clearField('level')
   const chips=tagsFor(applied,submit,toggle)
-  return {applied,draft,scope,update,composition:{
+  function changeScope(field){
+    if(field===draft.field)return
+    if(!draft.text&&progress&&!running.current?.text&&(!edits||edits===running.current||edits===pendingScope.current?.edits)){
+      const next={...(edits??{}),field}
+      pendingScope.current={token:serial.current,field,edits:next}
+      setEdits(next)
+    }else if(!draft.text&&!applied.text&&!edits)setApplied({...applied,field})
+    else update({field})
+  }
+  return {applied,draft,scope,update,changeScope,clearField,composition:{
     onCompositionStart:()=>{composing.current=true;unschedule()},
     onCompositionEnd:()=>{composing.current=false;update({},350)}
   },restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
@@ -245,59 +270,80 @@ export function useSearch(files,revision,reset,warn,frozen){
     }}
 }
 
-function Facet({search,field,entries,counts,children}){
+function Facet({search,field,entries,counts,remove}){
+  const t=useT()
   const {applied,result,toggle,progress}=search
   const [prefix,setPrefix]=useState('')
-  const remote=useValues(result?.token,prefix?field:null,prefix)
+  const [expanded,setExpanded]=useState(false)
+  const included=applied.include[field]??[],excluded=applied.exclude[field]??[]
+  const selected=[...included,...excluded]
+  const level=field==='level'
+  const total=level?result?.levelTotal??result?.count:result?.count
+  const remote=useValues(result?.token,prefix&&!level?field:null,prefix)
+  const searchable=!!remove||entries.length>6||prefix
+  entries=level?entries:[...new Set([...selected,...entries])]
   if(prefix){
     entries=remote?.map(([value])=>value)??entries.filter(value=>value.toLowerCase().includes(prefix.toLowerCase()))
     if(remote)counts=Object.fromEntries(remote)
   }
-  return <details className={'facet '+(field==='level'?'level-facet':'')} open>
-    <summary>{names[field]??field}</summary>
-    <input aria-label={'搜索分面值 '+field} placeholder="搜索分面值…" value={prefix} onChange={event=>setPrefix(event.target.value)}/>
-    {children}
-    {entries.map(value=><div key={value}>
-      <button disabled={!!progress} aria-pressed={!!applied.include[field]?.includes(value)} onClick={()=>toggle('include',field,value)}>
-        <span className={field==='level'?value:''}>{value}</span>
-        {result&&<small className="push">{fmt(counts[value]??0)}</small>}
-      </button>
-      <button disabled={!!progress} aria-pressed={!!applied.exclude[field]?.includes(value)} title={'排除 '+value} onClick={()=>toggle('exclude',field,value)}><IconMinus/></button>
-    </div>)}
-  </details>
+  const limit=Math.max(6,selected.length)
+  const title=Object.hasOwn(names,field)?t(names[field]):field
+  return <section className="facet">
+    <details open>
+      <summary title={field}><b>{title}</b>{selected.length>0&&<small>{selected.length}</small>}</summary>
+      {searchable&&<input aria-label={t('搜索分面值')+' '+field} placeholder={t('搜索分面值')+'…'} value={prefix} onChange={event=>setPrefix(event.target.value)}/>}
+      {level&&<button className="level-choice" aria-pressed={!selected.length} disabled={!!progress} onClick={search.clearLevels}>{t('全部')}{result&&<small className="level-count">{fmt(total)}</small>}</button>}
+      {(expanded||prefix?entries:entries.slice(0,limit)).map(value=>{
+        const count=Object.hasOwn(counts,value)?counts[value]:0
+        return <div className="facet-row" key={value}>
+          <button disabled={!!progress} title={value} aria-pressed={included.includes(value)} onClick={()=>toggle('include',field,value)}>
+            {included.includes(value)&&<IconCheck/>}
+            <span className={level?value:''} data-excluded={excluded.includes(value)}>{value}</span>
+            {result&&<><i aria-hidden="true"><i style={{width:(total?Math.min(100,100*count/total):0)+'%'}}/></i><small>{fmt(count)}</small></>}
+          </button>
+          <button disabled={!!progress} aria-pressed={excluded.includes(value)} title={t('排除')+' '+value} onClick={()=>toggle('exclude',field,value)}><IconMinus/></button>
+        </div>
+      })}
+      {!entries.length&&<small>{t('暂无匹配值')}</small>}
+      {!prefix&&entries.length>limit&&<button className="facet-more" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?t('收起'):t('显示更多')}</button>}
+    </details>
+    <div className="facet-actions">
+      {selected.length>0&&<button disabled={!!progress} aria-label={t('清空')+' '+title} onClick={()=>search.clearField(field)}>{t('清空')}</button>}
+      {remove&&<button disabled={!!progress} aria-label={t('移除分面')+' '+field} onClick={remove}><IconX/></button>}
+    </div>
+  </section>
 }
 
 const commonLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
-const commonMethods=['GET','POST','PUT','DELETE']
-function FieldFacets({search}){
+const commonMethods=['GET','POST','PUT','PATCH','DELETE']
+const defaultFacets=['level','service','status','kind','type']
+function FieldFacets({search,knownFields}){
+  const t=useT()
   const [custom,setCustom]=useState('')
-  const fields=search.applied.facet_fields??[]
+  const {draft,result,update,progress,choices}=search
+  const fields=(draft.facet_fields??[]).filter(field=>!defaultFacets.includes(field))
+  const available=knownFields.filter(field=>!defaultFacets.includes(field)&&!fields.includes(field))
+  const name=custom.trim()
   function updateFields(list){
-    submit({...applied,facet_fields:list});setCustom('')
+    update({facet_fields:list});setCustom('')
   }
-  const {draft:applied,result,toggle,submit,progress}=search
   const counts=result?.levels??{}
-  const filterCount=[...Object.values(applied.include),...Object.values(applied.exclude)].flat().length
-  const chosen=applied.include.level??[]
-  const excluded=applied.exclude.level??[]
+  const chosen=draft.include.level??[]
+  const excluded=draft.exclude.level??[]
   const levels=new Set([...Object.keys(counts),...chosen,...excluded])
   const options=result?[...commonLevels.filter(level=>levels.has(level)),...[...levels].filter(level=>!commonLevels.includes(level))]:commonLevels
-  const active=!!(chosen.length||excluded.length)
-
-  const all=<button className="level-choice" aria-pressed={!active} disabled={!!progress} onClick={search.clearLevels}>全部{result&&<small className="level-count">{fmt(result.levelTotal??result.count)}</small>}</button>
   return <div className="filter-menu">
-      <div className="filter-heading">点选立即生效
-        <button className="push" disabled={!filterCount||!!progress} onClick={()=>submit({...applied,include:{},exclude:{}})}>清空字段</button>
-      </div>
       <div className="facet-add">
-        <input list="known" aria-label="添加自定义分面" placeholder="添加自定义分面" value={custom} onChange={event=>setCustom(event.target.value)}/>
-        <datalist id="known">{result?.knownFields?.map(field=><option key={field}>{field}</option>)}</datalist>
-        <button disabled={!!progress||!custom.trim()||fields.includes(custom.trim())} onClick={()=>updateFields([...fields,custom.trim()])}>添加</button>
-        {fields.map(field=><button key={field} aria-label={'移除分面 '+field} onClick={()=>updateFields(fields.filter(name=>name!==field))}>{field} ×</button>)}
+        <FieldPicker label={t('添加自定义分面')} placeholder={t('添加自定义分面')} options={available} value={custom} live onChange={setCustom}/>
+        <button disabled={!!progress||!name||fields.includes(name)||defaultFacets.includes(name)} onClick={()=>updateFields([name,...fields])}>{t('添加')}</button>
       </div>
-      {options.length>0&&<Facet search={search} field="level" entries={options} counts={counts}>{all}</Facet>}
-      {result&&Object.entries(search.choices).map(([field,entries])=>field!=='level'&&(entries.length>0||fields.includes(field))&&
-        <Facet key={field} search={search} field={field} entries={entries} counts={Object.fromEntries(result.facets[field]??[])}/>)}
+      {[...fields,...defaultFacets].map(field=>{
+        const entries=field==='level'?options:choices[field]??[]
+        const remove=fields.includes(field)?()=>updateFields(fields.filter(item=>item!==field)):null
+        return (entries.length>0||remove||draft.include[field]||draft.exclude[field])&&
+          <Facet key={field} search={search} field={field} entries={entries} remove={remove}
+            counts={field==='level'?counts:Object.fromEntries(result?.facets[field]??[])}/>
+      })}
   </div>
 }
 
@@ -310,29 +356,41 @@ function MatchOptions({term,update}){
 function preserveNewFocus(event){
   if(document.activeElement.closest('.search,.advanced,.time-panel')&&!event.target.contains(document.activeElement))event.preventDefault()
 }
-function Advanced({search,close,pin,toggleQuick}){
+function Advanced({search,close,pin,toggleQuick,knownFields}){
   const [facets,setFacets]=useState(false)
   const t=useT()
+  const {include,exclude}=search.draft
+  const filterCount=[...Object.values(include),...Object.values(exclude)].flat().length
   return <Popover.Content onCloseAutoFocus={preserveNewFocus} className="advanced" aria-label={t('筛选')} align="end" sideOffset={6} collisionPadding={10}>
-    <div>
+    <div className="advanced-head">
       <strong>{t('筛选')}</strong>
       <button aria-pressed={!facets} onClick={()=>setFacets(false)}>{t('条件编辑')}</button>
-      <button className="facets-toggle" aria-pressed={facets} onClick={()=>setFacets(true)}>{t('字段分面')}</button>
+      <button className="facets-toggle" aria-pressed={facets} onClick={()=>setFacets(true)}>{t('字段分面')}{filterCount>0&&<small>{filterCount}</small>}</button>
+      {facets&&<button disabled={!filterCount||!!search.progress} onClick={()=>search.update({include:{},exclude:{}})}>{t('清空字段')}</button>}
       <button className="push" title={t('关闭筛选')} onClick={close}><IconX/></button>
     </div>
     {!facets&&<QuickFilters active={search.applied.quick} apply={toggleQuick} pin={pin}/>}
-    {facets&&<FieldFacets search={search}/>}
+    {facets&&<FieldFacets search={search} knownFields={knownFields}/>}
     <div hidden={facets}>
-      <ConditionEditor search={search}/>
+      <ConditionEditor search={search} knownFields={knownFields}/>
     </div>
   </Popover.Content>
 }
-function ConditionEditor({search}){
+function ConditionEditor({search,knownFields}){
   const t=useT()
   const {result,draft,choices,update,error,progress,composition}=search
-  const {field,include,exclude}=draft
+  const {include,exclude,httpClasses=[],minMs='',maxMs=''}=draft
+  const requestKeys=['requestId','request_id','request.id','requestID']
+  const requestField=requestKeys.find(key=>include[key])??requestKeys.find(key=>knownFields.includes(key))
+  const [invalidBounds,setInvalidBounds]=useState(null)
+  function changeBound(key,value){
+    const bounds={minMs,maxMs,...invalidBounds,[key]:value}
+    const valid=Object.values(bounds).every(item=>Number.isFinite(+item)&&+item>=0)&&
+      (!bounds.minMs||!bounds.maxMs||+bounds.minMs<=+bounds.maxMs)
+    setInvalidBounds(valid?null:bounds)
+    if(valid)update(bounds,350)
+  }
   const expression=draft.manualExpression??draft.expression
-  const [custom,setCustom]=useState(!!field&&!Object.hasOwn(names,field))
   function change(key,values,delay=0){
     const next={...include},excluded={...exclude}
     if(values.length)next[key]=values
@@ -344,8 +402,8 @@ function ConditionEditor({search}){
     update({include:next,exclude:excluded},delay)
   }
   function reset(){
-    setCustom(false)
-    update({field:'',expression:'',include:{},exclude:{}})
+    setInvalidBounds(null)
+    update({expression:'',include:{},exclude:{},httpClasses:[],minMs:'',maxMs:''})
   }
   return <form className="conditions" aria-label={t('高级筛选条件')} {...composition} onSubmit={event=>event.preventDefault()}
     onKeyDown={event=>{
@@ -353,12 +411,6 @@ function ConditionEditor({search}){
         event.preventDefault();update({})
       }
     }}>
-    <label>搜索范围<FieldPicker label="搜索范围" editable={false} value={custom?'custom':field}
-      options={[['','全部原文'],...Object.entries(names),['custom','自定义字段路径']]} onChange={value=>{
-        setCustom(value==='custom')
-        update({field:value==='custom'?'':value})
-      }}/></label>
-    {custom&&<label>{t('字段路径')}<input placeholder="例如 request.id" value={field} onChange={event=>update({field:event.target.value.trim()},350)}/></label>}
     {[['level','日志级别',commonLevels],['method','请求方法',commonMethods]].map(([key,label,defaults])=>{
       const values=include[key]||[]
       const options=key==='method'?defaults:[...new Set([...defaults,...choices[key]||[],...values])]
@@ -370,12 +422,29 @@ function ConditionEditor({search}){
         })}
       </div></div>
     })}
-    {['service','trace'].map(key=><label key={key}>{names[key]}
+    <div className="advanced-levels" role="group" aria-label={t('状态码')}>{t('状态码')}<div className="level-options">
+      {[2,3,4,5].map(code=>{
+        const selected=httpClasses.includes(code)
+        return <button key={code} type="button" aria-pressed={selected}
+          onClick={()=>update({httpClasses:selected?httpClasses.filter(item=>item!==code):[...httpClasses,code]})}>{code}xx</button>
+      })}
+    </div></div>
+    <div className="advanced-levels" role="group" aria-label={t('耗时')}>{t('耗时')}
+      <div className="duration-bounds">
+        <input type="number" min="0" step="any" aria-label={t('最小耗时')} placeholder={t('最小值')} aria-invalid={!!invalidBounds}
+          value={invalidBounds?.minMs??minMs} onChange={event=>changeBound('minMs',event.target.value)}/>
+        –
+        <input type="number" min="0" step="any" aria-label={t('最大耗时')} placeholder={t('最大值')} aria-invalid={!!invalidBounds}
+          value={invalidBounds?.maxMs??maxMs} onChange={event=>changeBound('maxMs',event.target.value)}/> ms
+      </div>
+    </div>
+    {invalidBounds&&<small role="alert">{t('耗时需满足 0 ≤ 最小值 ≤ 最大值')}</small>}
+    {['service','trace',requestField].filter(Boolean).map(key=><label key={key} title={key}>{key===requestField?'Request ID':t(names[key])}
       {include[key]?.length>1?<div className="level-options">{include[key].map(value=>
         <button type="button" key={value} onClick={()=>change(key,include[key].filter(item=>item!==value))}>{value}<IconX/></button>
       )}</div>:key==='service'?<FieldPicker label={names[key]} placeholder="全部服务" live value={include[key]?.[0]||''} options={choices.service??[]}
         onChange={(value,immediate)=>change(key,value?[value]:[],immediate?0:350)}/>:
-        <input placeholder="输入完整 Trace ID" value={include[key]?.[0]||''}
+        <input placeholder={key==='trace'?'输入完整 Trace ID':'输入完整 Request ID'} value={include[key]?.[0]||''}
           onChange={event=>change(key,event.target.value?[event.target.value]:[],350)}/>}
     </label>)}
     <details open={!!expression}><summary>{t('自定义条件表达式')}</summary>
@@ -462,12 +531,63 @@ function QuickFilters({active,apply,pin}){
     </div>
   </div>
 }
-export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart,view,zone,openRules}){
+const structuredFields=['level','time','status','duration','ms','method','kind','type']
+function SearchScope({field,knownFields,open,onOpenChange,change}){
+  const t=useT()
+  const [text,setText]=useState('')
+  const [index,select]=useState(0)
+  const id=React.useId()
+  const path=text.trim()
+  const label=key=>!key?t('全部原文'):Object.hasOwn(names,key)?t(names[key]):key
+  const keys=new Set(['','message',...knownFields.filter(key=>key!=='raw'&&!structuredFields.includes(key)),field])
+  const matches=[...keys].filter(key=>(label(key)+' '+(key||'raw')).toLowerCase().includes(path.toLowerCase()))
+  const custom=path&&path!=='raw'&&!keys.has(path)&&!matches.some(key=>label(key)===path)
+  if(custom)matches.push(path)
+  const active=Math.min(index,matches.length-1)
+  function choose(key){
+    change(key==='raw'?'':key)
+    onOpenChange(false)
+  }
+  function navigate(event){
+    if(event.nativeEvent.isComposing)return
+    if(event.key==='Enter'){
+      event.preventDefault()
+      choose(matches[active])
+    }else if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+      event.preventDefault()
+      const next=Math.max(0,Math.min(active+(event.key==='ArrowDown'?1:-1),matches.length-1))
+      select(next)
+      document.getElementById(id+'-'+next)?.scrollIntoView({block:'nearest'})
+    }
+  }
+  return <Popover.Root open={open} onOpenChange={next=>{setText('');select(0);onOpenChange(next)}}>
+    <Popover.Trigger type="button" className="scope" aria-label={t('搜索范围')} title={t('搜索范围')+' · '+label(field)} aria-pressed={!!field}>
+      <span>{label(field)}</span><IconChevronDown/>
+    </Popover.Trigger>
+    <Popover.Portal container={document.querySelector('.app')}>
+      <Popover.Content className="field-options scope-options" align="start" sideOffset={6} collisionPadding={8} onCloseAutoFocus={preserveNewFocus}>
+        <input role="combobox" aria-label={t('搜索字段或输入路径')} placeholder={t('搜索字段或输入路径')} aria-expanded="true" aria-controls={id}
+          aria-activedescendant={id+'-'+active} value={text} onChange={event=>{setText(event.target.value);select(0)}} onKeyDown={navigate}/>
+        <div id={id} role="listbox" aria-label={t('字段路径')}>
+          {matches.map((key,position)=><button key={key} id={id+'-'+position} type="button" tabIndex={-1} role="option" aria-selected={key===field}
+            aria-label={label(key)} data-highlighted={active===position} onClick={()=>choose(key)}>
+            {custom&&key===path?t('使用路径')+' · '+path:label(key)}
+            {key!==label(key)&&<small>{key||'raw'}</small>}
+            {key===field&&<IconCheck/>}
+          </button>)}
+        </div>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>
+}
+export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart,view,zone,openRules,sampleFields}){
   const t=useT()
   const [metrics,setMetrics]=useState(false)
   const [expanded,setExpanded]=useState(false)
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
   const {edits,setEdits,draft,update,composition}=search
+  const knownFields=[...new Set([...sampleFields,...result?.knownFields??[],...Object.keys(search.choices).filter(key=>search.choices[key].length),...draft.facet_fields??[]])]
+  if(result?.columns?.trace&&!knownFields.includes('trace'))knownFields.push('trace')
   const [pinned,setPinned]=useState(()=>localStorage.quickPin||'')
   const [,refresh]=React.useReducer(value=>value+1,0)
   const pin={key:pinned,refresh,change:key=>{localStorage.quickPin=key===pinned?'':key;setPinned(localStorage.quickPin)}}
@@ -566,7 +686,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
       <div className="search">
         <form className="search-box" onSubmit={event=>{event.preventDefault();if(!event.nativeEvent.isComposing){setPanel('');if(edits||!result||error)update({})}}}>
         <button type="submit" title={t('执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)')}><IconSearch/></button>
-        {draft.field&&<button type="button" className="scope" title={t('清除字段限制')} onClick={()=>update({field:''})}>{names[draft.field]||draft.field}<IconX/></button>}
+        <SearchScope field={draft.field} knownFields={knownFields} open={panel==='scope'} onOpenChange={changePanel('scope')} change={search.changeScope}/>
         <input ref={main} onFocus={()=>setPanel('options')} onClick={()=>setPanel('options')} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容…')} {...composition} value={draft.text} onChange={event=>update({text:event.target.value},350)}/>
         {!edits&&<kbd>{navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd>}
         <button type="button" title={t('搜索选项')} aria-expanded={panel==='options'} onClick={()=>setPanel(panel==='options'?'':'options')}><IconChevronDown/></button>
@@ -580,7 +700,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
         {pinnedExpression&&<button className="quick-pin" type="button" aria-pressed={applied.quick===pinnedExpression} onClick={()=>toggleQuick(pinnedExpression)}>{t(quickTitles[pinned]||'HTTP 5xx')}</button>}
         <Popover.Root open={advanced} onOpenChange={changePanel('advanced')}>
           <Popover.Trigger className="filter-toggle" title={t('筛选')} aria-label={t('筛选')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</Popover.Trigger>
-          <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick}} search={search} close={()=>setPanel('')}/></Popover.Portal>
+          <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick,knownFields}} search={search} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
         <Popover.Root open={timeOpen} onOpenChange={changePanel('time')}>
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>

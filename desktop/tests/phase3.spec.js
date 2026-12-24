@@ -26,6 +26,7 @@ test.beforeEach(async({page})=>{
         case 'view':case 'view_window':return rows
         case 'search':queries[args.token]=args.query;window.query=args.query;return
         case 'poll_query':{
+          if(window.holdQuery)return {progress:{read:1,total:40}}
           const query=queries[args.token]
           const summary={count:40,errors:[],origin,width,firstStamp:origin,lastStamp:origin+width*3,levels:{INFO:40},
             bins:[{INFO:1},{INFO:3},{INFO:4}],knownFields:['request.id','bytes'],facets:{service:[['api',12],['db',8]],level:[['INFO',40]]}}
@@ -41,6 +42,7 @@ test.beforeEach(async({page})=>{
             const trace_analysis={elapsed_ms:tree.length>3?1000:100,coverage:tree.length>3?[]:[{service:'gateway',spans:2,timed:2,total_ms:160,union_ms:100,self_ms:80,coverage_pct:100},{service:'db',spans:1,timed:1,total_ms:20,union_ms:20,self_ms:20,coverage_pct:20}],quality:{timed:tree.length,events:0,annotations:0,orphan:0,clock_skew:tree.length>3?0:1}}
             Object.assign(summary,{from:origin,until:origin+width,tree,trace_analysis})}
           if(query.facet_fields?.includes('request.id'))summary.facets['request.id']=[['first',1]]
+          if(window.facetFixture)Object.assign(summary.facets,window.facetFixture)
           if(query.expression?.includes('| stats'))summary.statsTable={columns:['service','count'],rows:[['api',12],['db',8]],groups:2}
           if(query.analysis)Object.assign(summary,{groups:[],events:40,stats:{total:0}})
           if(query.cluster)summary.groups=0
@@ -132,6 +134,96 @@ test('输入防抖，组合输入不查询，回车不重复提交，关闭筛�
   await panel.getByLabel('Trace ID',{exact:true}).fill('abc')
   await panel.getByTitle('关闭筛选').click()
   await expect.poll(async()=> (await last(page,'search')).query.include).toEqual({service:['db'],trace:['abc']})
+})
+
+test('字段分面在宽窄窗口纵向排列，长值和计数不挤压操作区',async({page})=>{
+  const longName='gateway-'.repeat(30)
+  await page.evaluate(name=>{window.facetFixture={service:[[name,30],['api',10]],status:Array.from({length:10},(_,index)=>[String(400+index),10-index])}},longName)
+  await page.getByLabel('查询内容').fill('gateway')
+  await page.getByLabel('查询内容').press('Enter')
+  await button(page,'筛选').click()
+  await button(page,'字段分面').click()
+  const panel=page.locator('.advanced')
+  await expect(panel.locator('.facet')).toHaveCount(3)
+  for(const width of [1440,440]){
+    await page.setViewportSize({width,height:width===440?480:900})
+    await expect(panel).toBeInViewport({ratio:.99})
+    expect(await panel.evaluate(node=>{
+      const groups=[...node.querySelectorAll('.facet')].map(item=>item.getBoundingClientRect())
+      return node.scrollWidth<=node.clientWidth&&groups.every((box,index)=>box.width>node.clientWidth*.8&&(!index||box.top>=groups[index-1].bottom))
+    })).toBe(true)
+    const value=panel.getByTitle(longName,{exact:true})
+    await expect(value).toContainText('30')
+    expect(await value.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true)
+  }
+  await panel.getByText('显示更多').click()
+  await panel.getByTitle('排除 409').click()
+  await expect(panel.getByTitle('排除 409')).toHaveAttribute('aria-pressed','true')
+  await panel.getByLabel('清空 状态码').click()
+  await expect.poll(async()=> (await last(page,'search')).query.exclude).toEqual({})
+})
+
+test('搜索范围支持实际字段与自定义路径，空关键词不发起查询',async({page})=>{
+  const scope=button(page,'搜索范围')
+  const initial=await last(page,'search')
+  await scope.click()
+  await expect(page.getByRole('option',{name:'级别'})).toHaveCount(0)
+  await page.getByRole('option',{name:'request.id'}).click()
+  await expect(scope).toHaveText('request.id')
+  expect(await last(page,'search')).toEqual(initial)
+  await page.getByLabel('查询内容').fill('abc')
+  await page.getByLabel('查询内容').press('Enter')
+  await expect.poll(async()=> (await last(page,'search')).query).toMatchObject({text:'abc',field:'request.id'})
+  await scope.click()
+  const paths=page.getByLabel('搜索字段或输入路径')
+  await expect(paths).toBeFocused()
+  await paths.fill('metadata.client.id')
+  await paths.press('Enter')
+  await expect.poll(async()=> (await last(page,'search')).query).toMatchObject({text:'abc',field:'metadata.client.id'})
+  await scope.click()
+  await page.getByRole('option',{name:'全部原文'}).click()
+  await expect.poll(async()=> (await last(page,'search')).query).toMatchObject({text:'abc',field:''})
+})
+
+test('查询进行中切换空关键词范围不重复扫描，完成后保留范围',async({page})=>{
+  await page.evaluate(()=>{window.holdQuery=true})
+  await button(page,'筛选').click()
+  await page.locator('.advanced').getByText('INFO',{exact:true}).click()
+  await page.getByTitle('关闭筛选').click()
+  await expect(page.locator('.query-state')).toBeVisible()
+  const before=await last(page,'search')
+  await button(page,'搜索范围').click()
+  await page.getByRole('option',{name:'消息',exact:true}).click()
+  await page.evaluate(()=>{window.holdQuery=false})
+  await expect(page.locator('.query-state')).toHaveCount(0)
+  expect(await last(page,'search')).toEqual(before)
+  await expect(button(page,'搜索范围')).toHaveText('消息')
+  await page.getByLabel('查询内容').fill('hello')
+  await page.getByLabel('查询内容').press('Enter')
+  await expect.poll(async()=> (await last(page,'search')).query).toMatchObject({text:'hello',field:'message',include:{level:['INFO']}})
+})
+
+test('状态分组、耗时和 Request ID 与手写管道独立组合及移除',async({page})=>{
+  await button(page,'筛选').click()
+  const panel=page.locator('.advanced')
+  await panel.getByText('自定义条件表达式').click()
+  const manual='service = "db" | stats count() by service'
+  await panel.getByLabel('条件表达式',{exact:true}).fill(manual)
+  await panel.getByLabel('Request ID',{exact:true}).fill('req-1')
+  await button(page,'4xx').click()
+  await button(page,'5xx').click()
+  await panel.getByLabel('最小耗时').fill('100')
+  await panel.getByLabel('最大耗时').fill('50')
+  await expect(panel.getByRole('alert')).toBeVisible()
+  await panel.getByLabel('最大耗时').fill('300')
+  await expect.poll(async()=> (await last(page,'search')).query).toMatchObject({
+    include:{'request.id':['req-1']},manualExpression:manual,
+    expression:'(service = "db") AND ((status >= 400 AND status < 500) OR (status >= 500 AND status < 600)) AND (duration >= 100ms) AND (duration <= 300ms) | stats count() by service'
+  })
+  await panel.getByTitle('关闭筛选').click()
+  await button(page,'已选条件').click()
+  await page.getByTitle('HTTP 4xx / 5xx').click()
+  await expect.poll(async()=> (await last(page,'search')).query.expression).toBe('(service = "db") AND (duration >= 100ms) AND (duration <= 300ms) | stats count() by service')
 })
 
 test('添加、检索 Top 25 外的分面值与移除',async({page})=>{
