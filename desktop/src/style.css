@@ -52,25 +52,35 @@ strong{color:var(--text)}
 .error-screen{align-items:center;justify-content:center;text-align:center}
 .error-screen section{display:grid;justify-items:center;gap:12px;padding:32px}
 .error-screen p{color:var(--secondary)}
-.welcome{background:radial-gradient(ellipse 470px 300px at 50% 39%,color-mix(in srgb,var(--hl-color-action-text) 7%,transparent),transparent)}
-.welcome section{margin:auto;text-align:center;padding:0 18px 6vh}
-.welcome h1{font-size:26px;letter-spacing:.02em}
-.welcome p{color:var(--secondary);margin:9px auto 28px;text-wrap:balance}
-.welcome footer,.actions{justify-content:center;gap:12px}
-.welcome .actions{flex-wrap:wrap}
-.actions .btn{height:40px;padding:0 18px;font-size:14px}
-.welcome footer{background:none;border:0;height:56px}
-.art{width:214px;margin:0 auto 36px;position:relative}
-.art:before{content:"";position:absolute;inset:-54px -90px;background:radial-gradient(var(--border) 1px,transparent 1.2px) 0 0/15px 15px;mask-image:radial-gradient(ellipse,var(--hl-mask-opaque),transparent 72%)}
-.art div{display:flex;align-items:center;gap:10px;height:35px;margin-top:7px;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:0 14px;transform:translateX(-14px) rotate(-6deg)}
+.mac .welcome .phase-tools{margin-left:72px}
+.welcome-scroll{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;scrollbar-width:thin;container:welcome / size}
+.welcome section{flex:none;width:min(100%,716px);margin:auto;text-align:center;padding:0 18px 18px}
+.welcome h1{font-size:clamp(22px,3.4vh,28px);letter-spacing:.02em}
+.welcome p{color:var(--secondary);margin:8px auto clamp(16px,3vh,26px);text-wrap:balance}
+.welcome p svg.tabler-icon{width:15px;height:15px;vertical-align:-2px;color:var(--muted)}
+.welcome footer,.actions,.welcome-links{justify-content:center;gap:12px}
+.welcome .actions,.welcome-links{flex-wrap:wrap}
+.actions .btn{height:42px;padding:0 20px;font-size:14px;box-shadow:var(--hl-shadow-1);border-radius:9px}
+.actions .primary{box-shadow:0 3px 9px color-mix(in srgb,var(--hl-color-action) 22%,transparent)}
+.welcome-links{display:flex;margin-top:12px;gap:6px}
+.welcome-links button{background:none;border:0;color:var(--secondary);font-size:13px;border-radius:6px;padding:0 10px;height:32px;gap:6px}
+.welcome-links button:hover:not(:disabled){background:var(--hover);color:var(--hl-color-action-text)}
+.welcome-links svg.tabler-icon{width:16px;height:16px}
+.welcome footer{background:none;border:0;height:48px;gap:6px}
+.welcome footer svg.tabler-icon{width:16px;height:16px}
+.art{font-size:clamp(10px,2.1cqh,16px);width:13.5em;margin:0 auto;position:relative;display:grid;gap:.45em;padding:3.4em 0 2.1em;isolation:isolate}
+.art:before,.art:after{content:"";position:absolute;inset:0 -5.5em;z-index:-1;pointer-events:none}
+.art:before{background:radial-gradient(color-mix(in srgb,var(--hl-color-action-text) 26%,transparent) 1px,transparent 1.2px) center/1em 1em;mask-image:radial-gradient(ellipse,var(--hl-mask-opaque),transparent 71%)}
+.art:after{background:radial-gradient(ellipse,color-mix(in srgb,var(--hl-color-action-text) 11%,transparent),transparent 70%)}
+.art div{display:flex;align-items:center;gap:.65em;height:2.2em;background:var(--panel);border:1px solid var(--border);border-radius:.55em;padding:0 .9em;transform:translateX(-.9em) rotate(-6deg);box-shadow:var(--hl-shadow-1)}
 .art div:nth-child(2){transform:rotate(-6deg);background:var(--active);border-color:color-mix(in srgb,var(--hl-color-action-text) 48%,transparent);box-shadow:var(--hl-shadow-1)}
-.art div:last-child{transform:translateX(14px) rotate(-6deg)}
-.art i{height:5px;border-radius:5px;background:var(--border);width:30px}
-.art i:first-child{height:8px;width:8px;background:var(--purple)}
+.art div:last-child{transform:translateX(.9em) rotate(-6deg)}
+.art i{height:.33em;border-radius:5px;background:var(--border);width:1.9em}
+.art i:first-child{height:.53em;width:.53em;background:var(--purple)}
 .art div:nth-child(2) i{background:var(--hl-color-action-text);opacity:.65}
 .art div:last-child i:first-child{background:var(--amber)}
-.art i:nth-child(3){width:75px}
-.art div:last-child i:nth-child(3){width:45px}
+.art i:nth-child(3){width:4.7em}
+.art div:last-child i:nth-child(3){width:2.8em}
 aside{position:relative;background:var(--side);border-right:1px solid var(--edge);width:var(--sidebar-width,220px);flex:none}
 aside header{height:40px;justify-content:flex-end;gap:4px;padding:0 12px}
 .side-brand{display:flex;align-items:center;height:48px;flex:none;padding:0 22px}
@@ -132,10 +142,17 @@ main{--col-time:124px;--col-level:84px;--col-service:minmax(90px,13%);--col-trac
 .duration{text-align:right}
 .event b{font-weight:500}
 .event .level{display:inline-flex;max-width:100%;font-size:11px;vertical-align:middle;border-radius:4px;padding:1px 6px;background:color-mix(in srgb,currentColor 10%,transparent)}
-.INFO,.GET{color:var(--hl-color-action-text)}
-.ERROR,.FATAL,.danger,.error-text,.event .msg svg,.source>strong{color:var(--red)}
-.WARN,.warn{color:var(--amber)}
-.DEBUG,.SELECT,.UPDATE,.FROM,.WHERE,.JOIN,.INSERT,.DELETE,.POST{color:var(--purple)}
+.TRACE{color:var(--hl-color-log-trace)}
+.DEBUG{color:var(--hl-color-log-debug)}
+.INFO{color:var(--hl-color-log-info)}
+.SUCCESS{color:var(--hl-color-log-success)}
+.WARN{color:var(--hl-color-log-warn)}
+.ERROR{color:var(--hl-color-log-error)}
+.FATAL{color:var(--hl-color-log-fatal)}
+.GET{color:var(--hl-color-action-text)}
+.danger,.error-text,.event .msg svg,.source>strong{color:var(--red)}
+.warn{color:var(--amber)}
+.SELECT,.UPDATE,.FROM,.WHERE,.JOIN,.INSERT,.DELETE,.POST{color:var(--purple)}
 .msg svg,.multi{vertical-align:middle;margin-right:8px}
 .multi{display:inline-block;font:11px/18px Inter,sans-serif;border:1px solid var(--border);padding:0 5px;border-radius:4px}
 .stream{display:grid;grid-template-columns:68px 1fr;gap:12px;padding:8px var(--pad);height:auto;min-height:var(--row);align-items:start}
@@ -217,12 +234,20 @@ dialog .toast{position:static;transform:none;max-width:100%;margin:8px auto}
  main{--col-time:98px;--col-level:62px;--col-duration:66px}
  .event,.event.table>span:first-child{font-size:11px}
  .btn{padding:0 10px}
- .actions .btn{padding:0 12px}
+ .welcome .actions,.welcome-links{gap:6px}
+ .actions .btn,.welcome-links button{padding:0 9px;font-size:13px;gap:5px}
+ .welcome-links button{padding:0 5px;font-size:12px}
+ .welcome p{font-size:13px}
+}
+@container welcome (max-height:610px){
+ .art{font-size:clamp(8px,1.9cqh,11px);padding-block:2.4em 1.5em}
+ .welcome p{margin:4px auto 12px}
+ .welcome-links{margin-top:6px}
+ .actions .btn{height:36px}
+ .welcome section{padding-bottom:8px}
 }
 @media(max-height:600px){
  .app main>header,.welcome header,.window-controls{height:50px}
- .art{margin-bottom:22px}
- .welcome section{padding-bottom:0}
  .welcome footer{height:38px}
  main>.tabs{height:36px}
  .head{height:30px}

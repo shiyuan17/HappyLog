@@ -78,31 +78,31 @@
 
   /* semantic: dark theme */
   color-scheme: dark;
-  --hl-color-canvas: #0f1216;
-  --hl-color-side: #15191e;
-  --hl-color-panel: #171c22;
-  --hl-color-raised: #1a2026;
-  --hl-color-hover: #20262e;
-  --hl-color-hairline: #222830;
-  --hl-color-edge: #292f37;
-  --hl-color-border: #353c45;
-  --hl-color-text: #edf1f5;
-  --hl-color-text-primary: #d4dbe3;
-  --hl-color-text-secondary: #a7b1be;
-  --hl-color-text-muted: #8c98a9;
-  --hl-color-text-faint: #687483;
-  --hl-color-action: #2766f2;
-  --hl-color-action-hover: #1d55d1;
-  --hl-color-action-text: #83afff;
-  --hl-color-action-subtle: #203659;
+  --hl-color-canvas: #10141c;
+  --hl-color-side: #141a24;
+  --hl-color-panel: #181e29;
+  --hl-color-raised: #202836;
+  --hl-color-hover: #263143;
+  --hl-color-hairline: #212a38;
+  --hl-color-edge: #2b3545;
+  --hl-color-border: #3b485e;
+  --hl-color-text: #e8edf5;
+  --hl-color-text-primary: #cbd5e1;
+  --hl-color-text-secondary: #b1bed1;
+  --hl-color-text-muted: #94a3b8;
+  --hl-color-text-faint: #798aa3;
+  --hl-color-action: #2563eb;
+  --hl-color-action-hover: #1d4ed8;
+  --hl-color-action-text: #90baff;
+  --hl-color-action-subtle: #203453;
   --hl-color-on-action: #fff;
   --hl-color-focus: #83afff;
-  --hl-color-success: #4adbc4;
-  --hl-color-warning: #f5ba61;
-  --hl-color-danger: #ff7d84;
+  --hl-color-success: #34d399;
+  --hl-color-warning: #fbbf24;
+  --hl-color-danger: #f87171;
   --hl-color-info: #7eb1fa;
   --hl-color-violet: #ad9af8;
-  --hl-color-selection: #203659;
+  --hl-color-selection: #203453;
   --hl-color-wash: #182942;
   --hl-color-mark-solid: #f5ba61;
   --hl-color-mark-solid-text: #181922;
@@ -110,10 +110,12 @@
   --hl-color-mark-event-text: #ffd580;
 
   /* semantic: log level */
-  --hl-color-log-debug: #adb8ce;
-  --hl-color-log-info: #6799f8;
-  --hl-color-log-warn: #f9bb50;
-  --hl-color-log-error: #f36a71;
+  --hl-color-log-trace: var(--hl-color-text-muted);
+  --hl-color-log-debug: #a78bfa;
+  --hl-color-log-info: #38bdf8;
+  --hl-color-log-success: var(--hl-color-success);
+  --hl-color-log-warn: var(--hl-color-warning);
+  --hl-color-log-error: var(--hl-color-danger);
   --hl-color-log-fatal: #ff4f6d;
 
   /* semantic: HTTP outcome */
@@ -202,41 +204,39 @@
   --mono: var(--hl-font-mono);
 }
 
-.app.light {
+:root[data-theme="light"], .app.light {
   color-scheme: light;
-  --hl-color-canvas: #fff;
-  --hl-color-side: #f6f8fc;
+  --hl-color-canvas: #f6f8fc;
+  --hl-color-side: #eff3f8;
   --hl-color-panel: #fff;
   --hl-color-raised: #fff;
-  --hl-color-hover: #edf1f5;
-  --hl-color-hairline: #edf0f5;
-  --hl-color-edge: #e3e8ef;
-  --hl-color-border: #d4dce3;
-  --hl-color-text: #101d2b;
-  --hl-color-text-primary: #233347;
-  --hl-color-text-secondary: #4e6072;
-  --hl-color-text-muted: #5d6e81;
-  --hl-color-text-faint: #8695a4;
-  --hl-color-action: #2766f2;
-  --hl-color-action-hover: #1d55d1;
-  --hl-color-action-text: #235fe9;
-  --hl-color-action-subtle: #e6eeff;
-  --hl-color-focus: #235fe9;
-  --hl-color-success: #007e70;
-  --hl-color-warning: #a55e00;
-  --hl-color-danger: #c63542;
+  --hl-color-hover: #e8eef7;
+  --hl-color-hairline: #e9eef5;
+  --hl-color-edge: #e0e6ef;
+  --hl-color-border: #ced8e6;
+  --hl-color-text: #172033;
+  --hl-color-text-primary: #334155;
+  --hl-color-text-secondary: #475569;
+  --hl-color-text-muted: #5f7087;
+  --hl-color-text-faint: #79899e;
+  --hl-color-action: #2563eb;
+  --hl-color-action-hover: #1d4ed8;
+  --hl-color-action-text: #1d55cf;
+  --hl-color-action-subtle: #eaf2ff;
+  --hl-color-focus: #2563eb;
+  --hl-color-success: #047857;
+  --hl-color-warning: #a64b08;
+  --hl-color-danger: #c82332;
   --hl-color-info: #215eba;
   --hl-color-violet: #6d46c6;
-  --hl-color-selection: #e6eeff;
+  --hl-color-selection: #eaf2ff;
   --hl-color-wash: #f0f5ff;
   --hl-color-mark-solid: #edac40;
   --hl-color-mark-solid-text: #181922;
   --hl-color-mark-event: #ffe5a3;
   --hl-color-mark-event-text: #704000;
-  --hl-color-log-debug: #66758c;
-  --hl-color-log-info: #2766f2;
-  --hl-color-log-warn: #a55e00;
-  --hl-color-log-error: #c63542;
+  --hl-color-log-debug: #7235d6;
+  --hl-color-log-info: #0369a1;
   --hl-color-log-fatal: #9f1830;
   --hl-color-http-info: #215eba;
   --hl-color-http-success: #007e70;

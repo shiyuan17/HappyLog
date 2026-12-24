@@ -1,17 +1,52 @@
-.phase-tools,.session-strip,.session-tab,.phase-actions,.recent h3,.recent>div{display:flex;align-items:center}
+.phase-tools,.session-strip,.session-tab,.phase-actions{display:flex;align-items:center}
 .phase-tools{min-width:max-content}
 .session-strip{flex:none;gap:4px;min-width:0;padding:3px var(--pad);background:var(--side);overflow-x:auto;scrollbar-width:thin}
 .session-tab{flex:none;border-radius:6px;background:var(--bg)}
 .session-tab:has([aria-pressed=true]),.phase-actions button[aria-pressed=true],.phase-list button[aria-pressed=true]{background:var(--active);color:var(--hl-color-action-text)}
 .session-tab button:first-child{height:30px;padding-left:10px}
-.session-tab span,.recent span{overflow:hidden;text-overflow:ellipsis;max-width:160px}
+.session-tab span{overflow:hidden;text-overflow:ellipsis;max-width:160px}
 .session-strip>.icon{position:sticky;right:0;background:var(--side)}
-.recent{max-height:24vh;overflow:auto;max-width:400px;margin:20px auto 0}
-.recent h3{margin:0 0 6px;font-size:13px}
-.recent>div{border-top:1px solid var(--edge)}
-.recent>div button:first-child{flex:1;min-width:0;justify-content:flex-start;height:32px}
-.recent span{max-width:none}
-.welcome section{max-width:100%;overflow:auto}
+dialog.tools.recent-panel{width:min(724px,96vw)}
+.recent{text-align:left;font-size:13px;margin-bottom:12px}
+.recent-preview{margin:clamp(16px,3.4vh,34px) auto 0}
+.recent-heading,.recent-row,.recent-meta small{display:flex;align-items:center}
+.recent-heading{gap:8px;margin:0 2px 8px}
+.recent-count{background:var(--hover);color:var(--secondary);font-size:12px;min-width:21px;padding:1px 6px;text-align:center;border-radius:10px}
+.recent-heading .recent-all{color:var(--hl-color-action-text);gap:2px;font-weight:500;padding:4px}
+.recent-all svg.tabler-icon{width:15px;height:15px}
+.recent-menu .menu-trigger{width:28px;height:28px;color:var(--secondary);border-radius:6px}
+.recent-menu .menu-trigger:hover,.recent-menu .menu-trigger[aria-expanded=true]{background:var(--hover)}
+.recent-menu .reading-menu{width:max-content}
+.recent .recent-menu .reading-menu button{color:var(--red);padding:0 10px;height:32px;border-radius:5px}
+.recent-card{background:var(--panel);border:1px solid var(--edge);border-radius:12px;box-shadow:var(--hl-shadow-1);overflow:hidden}
+.recent-row{position:relative}
+.recent-row+.recent-row{border-top:1px solid var(--hair)}
+.recent-row:hover,.recent-row:focus-within{background:var(--wash)}
+.recent-open{flex:1;min-width:0;min-height:56px;text-align:left;padding:8px 44px 8px 14px;gap:12px}
+.recent-symbol{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--hl-color-action-subtle);color:var(--hl-color-action-text)}
+.workspace-symbol{background:color-mix(in srgb,var(--purple) 12%,transparent);color:var(--purple)}
+.recent-meta{display:grid;flex:1;min-width:0;gap:2px;grid-template-columns:minmax(0,1fr)}
+.recent-name,.recent-meta small span{overflow:hidden;text-overflow:ellipsis}
+.recent-name,.recent-meta small span:last-child{direction:rtl;text-align:left}
+.recent-name{font-weight:550;color:var(--text);font-size:14px}
+.recent-meta small span:first-child{flex:none;max-width:38%}
+.recent-open time{font-size:12px;color:var(--muted)}
+.recent-remove{position:absolute;right:6px;opacity:0}
+.recent-row:hover .recent-remove,.recent-row:focus-within .recent-remove{opacity:1}
+.recent-row .recent-remove:hover:not(:disabled){color:var(--red)}
+@media(hover:none){.recent-remove{opacity:1}}
+@container welcome (max-height:670px){.recent-preview .recent-row:nth-child(n+4){display:none}}
+@container welcome (max-height:500px){.recent-preview .recent-row:nth-child(n+3){display:none}}
+@container welcome (max-height:610px){
+ .recent-preview{margin-top:12px}
+ .recent-preview .recent-heading{margin-bottom:4px}
+ .recent-preview .recent-open{min-height:48px;padding-block:5px}
+}
+@media(max-width:520px){
+ .recent-open{padding-left:9px;padding-right:37px;gap:8px}
+ .recent-name{font-size:13px}
+ .recent-symbol{width:28px;height:28px}
+}
 dialog.tools.phase-panel{width:min(590px,96vw);overflow-wrap:anywhere}
 .phase-panel form,.phase-panel .preferences,.phase-list,.phase-panel .preferences label{display:grid;gap:10px;min-width:0}
 .phase-panel .preferences{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px}
@@ -24,9 +59,9 @@ dialog.tools.phase-panel{width:min(590px,96vw);overflow-wrap:anywhere}
 .phase-actions{flex-wrap:wrap;gap:6px;margin:14px 0}
 .phase-list{max-height:52vh;overflow:auto;margin:10px 0;gap:2px}
 .phase-list button{padding:7px 9px;justify-content:flex-start;white-space:normal;text-align:left;border-radius:6px}
-.phase-list button:hover,.recent button:hover{background:var(--wash)}
+.phase-list button:hover{background:var(--wash)}
 .app .event{font-family:var(--log-font);font-size:var(--log-size)}
 @media(max-width:1320px){main .phase-tools .optional-tool{display:none}}
 .reading main .phase-tools .optional-tool{display:none}
-@media(max-width:690px){.phase-tools .optional-tool{display:none}.mac .welcome .phase-tools{margin-left:72px}.phase-tools button.icon{width:24px}.app main>header:has(.phase-tools button:nth-child(2)){gap:4px}.phase-panel .preferences{grid-template-columns:1fr}}
+@media(max-width:690px){.phase-tools .optional-tool{display:none}.phase-tools button.icon{width:24px}.app main>header:has(.phase-tools button:nth-child(2)){gap:4px}.phase-panel .preferences{grid-template-columns:1fr}}
 @media(max-width:560px){.app main>header:has(.phase-tools button:nth-child(2)) .btn{padding:0 5px;gap:2px}.app main>header .phase-tools button.icon{width:21px}.app main>header:has(.phase-tools button:nth-child(2)) .compare-open{display:none}.app.mac .welcome header .brand{font-size:14px}.app.mac .welcome header .brand img{display:none}}

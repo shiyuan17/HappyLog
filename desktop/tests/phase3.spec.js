@@ -131,6 +131,7 @@ test('嵌套瀑布图、折叠、缩放、服务过滤和慢 Span',async({page})
   await expect(tree.locator('.proof')).toContainText('raw 0')
 })
 test('同一 Trace 数据切换真实时间轴、可排序列表和服务覆盖',async({page})=>{
+  await setTheme(page,'深色')
   await page.locator('.event').first().click()
   await page.getByTitle('同请求',{exact:true}).click()
   const tree=page.locator('.waterfall').first()
@@ -281,9 +282,9 @@ test('紧凑虚拟行高、密度切换与目标视口不发生页面溢出',asy
     await page.setViewportSize({width,height})
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
   }
-  await setTheme(page,'浅色')
-  const lightCanvas=await page.locator('.app').evaluate(element=>getComputedStyle(element).getPropertyValue('--hl-color-canvas').trim())
-  expect(lightCanvas).not.toBe(tokens.canvas)
+  await setTheme(page,'深色')
+  const darkCanvas=await page.locator('.app').evaluate(element=>getComputedStyle(element).getPropertyValue('--hl-color-canvas').trim())
+  expect(darkCanvas).not.toBe(tokens.canvas)
 })
 test('2000 Span 视图切换、绘制、悬停与缩放性能预算',async({page})=>{
   test.setTimeout(60000)

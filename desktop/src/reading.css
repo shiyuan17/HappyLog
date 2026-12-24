@@ -73,7 +73,6 @@
 .workspace .event.selected{background:var(--active)}
 .workspace .event .level,.workspace .code{font-size:12px;font-weight:550;background:none}
 .workspace .event :is(.level,.code):is(.WARN,.ERROR,.FATAL){background:color-mix(in srgb,currentColor 10%,transparent);border-radius:4px;padding:2px 6px}
-.workspace .event .level.INFO{color:var(--secondary)}
 .workspace .line-number{position:sticky;left:0;z-index:3;font:11px var(--mono);color:var(--muted);text-align:right;justify-content:flex-end;padding-right:10px;background:var(--bg);height:100%;align-content:center;transition:none}
 .workspace .head .line-number{background:var(--side)}
 .workspace .event:hover :is(.line-number,span[style*="sticky"]){background:var(--hover)}

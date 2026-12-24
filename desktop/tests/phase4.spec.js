@@ -19,7 +19,7 @@ test.beforeEach(async({page})=>{
     let settings={language:'zh-CN',ai:{enabled:false}}
     let active=1,serial=1
     const sessions=[{id:1,title:'标签页 1',count:0}]
-    let recent=[{path:'a.log',name:'a.log',kind:'file'},{path:'b.happylog',name:'b.happylog',kind:'workspace'}]
+    let recent=JSON.parse(sessionStorage.getItem('recentFixture'))??[{path:'a.log',name:'a.log',kind:'file'},{path:'b.happylog',name:'b.happylog',kind:'workspace'}]
     const files={1:[]}
     const add=(name,live)=>{
       const file={id:1,name,path:name,encoding:'UTF-8',size:50,count:1,done:true,rule:{fields:{}},live}
@@ -90,6 +90,45 @@ test('标签页保持独立来源、查询与换行，可重命名和关闭',asy
   await button(page,'关闭标签页 secondary').click()
   await expect(page.locator('.session-strip')).toHaveCount(0)
 })
+test('系统为深色时首次仍为浅色，重启沿用显式选择',async({page})=>{
+  const app=page.locator('.app')
+  await expect(app).toHaveClass(/light/)
+  await page.getByTitle('切换深色').click()
+  await page.reload()
+  await expect(page.getByTitle('切换浅色')).toBeVisible()
+  await expect(app).not.toHaveClass(/light/)
+  await page.getByTitle('切换浅色').click()
+  await page.reload()
+  await expect(app).toHaveClass(/light/)
+})
+test('欢迎页插画完整，近期记录按高度预览并可查看全部',async({page})=>{
+  await page.evaluate(()=>{
+    const name='very-long-backend-service-'.repeat(4)+'2026-12-18.log.gz'
+    const items=Array.from({length:20},(_,index)=>({kind:'file',name,path:'/var/'+'nested/'.repeat(30)+index+'/'+name,opened_at:Date.now()-300000}))
+    sessionStorage.setItem('recentFixture',JSON.stringify(items))
+  })
+  await page.reload()
+  await expect(page.locator('.recent-count')).toHaveText('20')
+  await page.evaluate(()=>document.fonts.ready)
+  for(const [width,height,count] of [[1240,800,4],[992,640,3],[827,533,2],[440,480,2]]){
+    await page.setViewportSize({width,height})
+    await expect(page.locator('.recent-row:visible')).toHaveCount(count)
+    await expect(page.locator('.art div').first()).toBeInViewport({ratio:1})
+    await expect(page.locator('.recent-row:visible').last()).toBeInViewport({ratio:1})
+    expect(await page.locator('.welcome-scroll').evaluate(node=>node.scrollWidth<=node.clientWidth&&node.scrollHeight<=node.clientHeight)).toBe(true)
+  }
+  await expect(page.locator('.recent-open time').first()).toContainText('5')
+  await page.locator('.recent-open').first().focus()
+  await expect(page.locator('.recent-remove').first()).toHaveCSS('opacity','1')
+  await button(page,'查看全部').click()
+  const dialog=page.getByRole('dialog',{name:'最近打开'})
+  await expect(dialog.locator('.recent-row')).toHaveCount(20)
+  await dialog.getByRole('button',{name:'最近记录选项'}).click()
+  await dialog.getByRole('button',{name:'清空记录'}).click()
+  await button(page,'取消').click()
+  await expect(dialog.locator('.recent-row')).toHaveCount(20)
+  expect(await page.evaluate(()=>window.calls.some(call=>call.command==='clear_recent'))).toBe(false)
+})
 test('最近记录可打开工作区和文件、移除、清空',async({page})=>{
   await page.getByText('b.happylog',{exact:true}).click()
   await expect(page.locator('.workspace-name')).toHaveText('b.happylog')
@@ -101,7 +140,9 @@ test('最近记录可打开工作区和文件、移除、清空',async({page})=>
   await expect(page.locator('.event').first()).toContainText('a.log')
   await button(page,'更多操作').click()
   await button(page,'管理工作区').click()
-  await button(page,'清空').click()
+  await button(page,'最近记录选项').click()
+  await button(page,'清空记录').click()
+  await button(page,'继续').click()
   await expect(page.locator('.recent')).toHaveCount(0)
 })
 test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async({page})=>{

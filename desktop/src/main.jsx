@@ -1,4 +1,5 @@
-import {IconSettings,IconPlug,IconSparkles} from '@tabler/icons-react'
+import {IconSettings,IconPlug,IconSparkles,IconLayoutGrid,IconFolder,IconInfoCircle,IconBroadcast} from '@tabler/icons-react'
+import RecentList from './RecentList'
 import Settings,{defaults as preferences,normalized} from './Settings'
 import CommandPalette from './CommandPalette'
 import Providers from './Providers'
@@ -147,7 +148,7 @@ function App({settings,saveSettings}){
   const scrolling=useRef(false)
   const resizeColumn=useRef(null)
   const draggingColumn=useRef(null)
-  const [light,setLight]=useState(localStorage.theme?localStorage.theme==='light':!matchMedia('(prefers-color-scheme: dark)').matches)
+  const [light,setLight]=useState(document.documentElement.dataset.theme!=='dark')
   const [compact,setCompact]=useState(true)
   const [collapsed,setCollapsed]=useState(true)
   const [drawer,setDrawer]=useState(false)
@@ -474,13 +475,12 @@ function App({settings,saveSettings}){
       updateRecent()
     }catch(reason){setTool('');warn(String(reason))}
   }
-  const recentList=recent.length>0&&<div className="recent">
-    <h3>{t('最近打开')}<button className="push" onClick={()=>optional('clear_recent').then(updateRecent)}>{t('清空')}</button></h3>
-    {recent.map(item=><div key={item.path}>
-      <button title={item.path} onClick={()=>openRecent(item)}><small>{t(item.kind==='workspace'?'工作区':'文件')}</small><span>{item.name}</span></button>
-      <button className="icon" aria-label={t('移除')+' '+item.name} onClick={()=>optional('remove_recent',{path:item.path}).then(updateRecent)}><IconX/></button>
-    </div>)}
-  </div>
+  const recentProps={
+    items:recent,open:openRecent,
+    remove:item=>optional('remove_recent',{path:item.path}).then(updateRecent).catch(reason=>warn(String(reason))),
+    clear:()=>setConfirm({message:'清空所有最近打开记录？不会删除本地文件。',onConfirm:()=>
+      optional('clear_recent').then(updateRecent).catch(reason=>warn(String(reason)))})
+  }
   dirtyRef.current=dirty||Array.from(snapshots.current.values()).some(item=>item.dirty)
   function restoreView(status,state,name,tab=null){
       setWorkspaceName(name||tab?.workspaceName||(tab?'未命名工作区':'当前工作区'))
@@ -839,12 +839,15 @@ function App({settings,saveSettings}){
     favorite('历史查询 '+index,query)
   }
   function toggleTheme(){
-    localStorage.theme=light?'dark':'light';setLight(!light)
+    const theme=light?'dark':'light'
+    localStorage.theme=theme
+    document.documentElement.dataset.theme=theme
+    setLight(!light)
   }
   const toggle=<button className="icon" title={t(light?'切换深色':'切换浅色')} onClick={toggleTheme}>{light?<IconMoon/>:<IconSun/>}</button>
   const showPaste=()=>{setDrawer(false);setTool('paste')}
   const choose=<button className="btn primary" title={t('打开文件 (Ctrl/⌘ + O)')} onClick={()=>open('choose')}><IconFolderOpen/>{t('打开文件')}</button>
-  const subscribe=platform==='windows'&&<button className="btn" title="Windows 本机事件" onClick={()=>{setDrawer(false);setChannels(true)}}>{t('事件订阅')}</button>
+  const subscribe=platform==='windows'&&<button className="btn" title={t('Windows 本机事件')} onClick={()=>{setDrawer(false);setChannels(true)}}><IconBroadcast/>{t('事件订阅')}</button>
   const closeTool=()=>setTool('')
   const panel=name=>()=>{setDrawer(false);setTool(name)}
   const phaseTools=tabs&&<>
@@ -871,12 +874,22 @@ function App({settings,saveSettings}){
     {!files.length?<div className="welcome">
       <header data-tauri-drag-region=""><Brand/><div className="phase-tools">{phaseTools}</div><div className="push">{toggle}</div></header>
       {tabbar}
-      <section>
-        <div className="art" aria-hidden="true">{[1,2,3].map(i=><div key={i}><i/><i/><i/><i/></div>)}</div>
-        <h1>{t('拖入日志文件或文件夹')}</h1><p>{t('自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML、EVTX、CSV、TSV 和压缩日志')}</p>
-        <div className="actions"><button className="btn" onClick={()=>workspace('open')}>{t('打开工作区')}</button>{choose}<button className="btn" onClick={showPaste}>{t('粘贴日志')}</button><button className="btn" onClick={()=>open('choose_folder')}>{t('打开文件夹')}</button><button className="btn" onClick={()=>open('sample')}><IconFiles/>{t('查看示例')}</button>{subscribe}</div>
-        {recentList}
-      </section>
+      <div className="welcome-scroll"><section>
+        <div className="art" aria-hidden="true">{[1,2,3].map(row=><div key={row}><i/><i/><i/><i/></div>)}</div>
+        <h1>{t('拖入日志文件或文件夹')}</h1>
+        <p title={t('自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML、EVTX、CSV、TSV 和压缩日志')}>{t('支持多种日志格式和压缩包，自动读取子目录')} <IconInfoCircle/></p>
+        <div className="actions">
+          {choose}
+          <button className="btn" onClick={()=>open('choose_folder')}><IconFolder/>{t('打开文件夹')}</button>
+          <button className="btn" onClick={showPaste}><IconClipboard/>{t('粘贴日志')}</button>
+        </div>
+        <div className="welcome-links">
+          <button onClick={()=>workspace('open')}><IconLayoutGrid/>{t('打开工作区')}</button>
+          <button onClick={()=>open('sample')}><IconFiles/>{t('查看示例')}</button>
+          {subscribe}
+        </div>
+        {recent.length>0&&<RecentList {...recentProps} showAll={panel('recent')}/>}
+      </section></div>
       <footer><IconShieldCheck/>{t('仅在本机读取 · 离线可用')}</footer>
     </div>:<>
       {drawer&&<button className="drawer-backdrop" aria-label={t('关闭侧栏')} onClick={()=>setDrawer(false)}/>}
@@ -1041,7 +1054,9 @@ function App({settings,saveSettings}){
     }}><input required name="title" defaultValue={rename.title} aria-label={t('标签页')}/><button className="btn primary">{t('确定')}</button></form></Panel>}
     {tool==='palette'&&<CommandPalette commands={commands} close={closeTool}/>}
     {tool==='settings'&&<Settings settings={settings} save={saveSettings} close={closeTool} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}}/>}
-    {tool==='recent'&&<Panel title={t('最近打开')} close={closeTool}>{recentList}</Panel>}
+    {tool==='recent'&&<Panel title={t('最近打开')} className="recent-panel" close={closeTool}>
+      {recent.length?<RecentList {...recentProps} standalone/>:<p className="empty">{t('暂无最近打开记录')}</p>}
+    </Panel>}
     {tool==='providers'&&<Providers close={closeTool} attached={async id=>{await refresh();focusSource(id);closeTool()}}/>}
     {tool==='ai'&&<AiAssistant close={closeTool} settings={settings} configure={panel('settings')} sample={current?.raw??rows[0]?.raw??''}
       apply={ruleSource&&!ruleSource.live?async rule=>{await change(ruleSource,'reload',rule);closeTool()}:null}
@@ -1070,7 +1085,7 @@ function App({settings,saveSettings}){
     }}/>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
     {tool==='workspace'&&<Panel title={t('管理工作区')} close={()=>setTool('')}>
-      {recentList}
+      {recent.length>0&&<RecentList {...recentProps}/>}
       <div className="workspace-actions">
         <button onClick={()=>workspace('open')}>{t('打开工作区')}</button>
         <button onClick={()=>workspace('save')}>{t('保存工作区')}</button>
