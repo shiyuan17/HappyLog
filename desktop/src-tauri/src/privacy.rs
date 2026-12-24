@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -5,7 +6,14 @@ use std::sync::LazyLock;
 const MASK: &str = "••••";
 
 use serde::{Deserialize, Serialize};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,8 +35,8 @@ struct Policy {
     patterns: Vec<Regex>,
 }
 
-static POLICY: LazyLock<RwLock<Policy>> =
-    LazyLock::new(|| RwLock::new(Policy::compile(Default::default()).unwrap()));
+static POLICY: LazyLock<RwLock<Arc<Policy>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(Policy::compile(Default::default()).unwrap())));
 static CSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
 static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
 
@@ -53,7 +61,9 @@ pub(crate) fn sanitize(text: &str) -> String {
 pub fn privacy_config(config: Option<PrivacyConfig>) -> crate::Result<PrivacyConfig> {
     if let Some(config) = config {
         let policy = Policy::compile(config).map_err(|error| error.to_string())?;
-        *POLICY.write().unwrap() = policy;
+        let mut active = POLICY.write().unwrap();
+        *active = Arc::new(policy);
+        GENERATION.fetch_add(1, Ordering::Release);
     }
     Ok(POLICY.read().unwrap().config.clone())
 }
@@ -184,8 +194,9 @@ impl Policy {
                 if let Some(raw) = fields.get("raw").and_then(Value::as_str)
                     && let Some(values) = fields.get("fields").and_then(Value::as_object)
                 {
-                    let plain = strip_ansi(raw);
-                    let cookie = plain.to_ascii_lowercase().contains("cookie:");
+                    let plain = CSI.replace_all(raw, "");
+                    let cookie =
+                        plain.contains(':') && plain.to_ascii_lowercase().contains("cookie:");
                     let protected: Vec<_> = self
                         .text
                         .captures_iter(&plain)
@@ -220,6 +231,7 @@ impl Policy {
                         } else {
                             None
                         };
+                        let plain = plain.into_owned();
                         for item in fields.values_mut() {
                             if let Value::String(text) = item
                                 && columns.is_some()
@@ -284,7 +296,13 @@ impl Policy {
                     if document != before {
                         *text = document.to_string()
                     }
-                } else {
+                } else if !self.patterns.is_empty()
+                    || !text.is_ascii()
+                    || text.as_bytes().iter().any(u8::is_ascii_control)
+                    || memchr::memchr3(b':', b'=', b'<', text.as_bytes()).is_some()
+                    || (text.contains(' ')
+                        && memchr::memchr2(b'B', b'b', text.as_bytes()).is_some())
+                {
                     *text = self.clean(text)
                 }
             }
@@ -327,6 +345,48 @@ fn mask_columns(raw: &str, aliases: &std::collections::HashSet<String>) -> Optio
 pub fn masked(mut value: Value) -> Value {
     POLICY.read().unwrap().redact(&mut value, false, false);
     value
+}
+
+pub(crate) fn mask_rows(rows: &mut [Value]) {
+    let policy = POLICY.read().unwrap().clone();
+    if rows.len() < 32 {
+        for row in rows {
+            policy.redact(row, false, false);
+        }
+        return;
+    }
+    rows.par_iter_mut()
+        .with_min_len(16)
+        .for_each(|row| policy.redact(row, false, false));
+}
+
+#[test]
+fn fast_strings_match_full_cleaning() {
+    for config in [
+        PrivacyConfig::default(),
+        PrivacyConfig {
+            custom_patterns: vec!["request".into()],
+            ..Default::default()
+        },
+    ] {
+        let policy = Policy::compile(config).unwrap();
+        for text in [
+            "request 123",
+            "abc\u{7f}",
+            "中文\u{85}",
+            "BEARER xyz",
+            "Basic\tabc",
+            "cookie: abc",
+            "Authorization: secret",
+            "<token>abc</token>",
+            "password=secret",
+            "\x1b[31msecret=abc\x1b[0m",
+        ] {
+            let mut value = serde_json::json!(text);
+            policy.redact(&mut value, false, false);
+            assert_eq!(value, policy.clean(text));
+        }
+    }
 }
 pub(crate) fn public(mut value: Value) -> Value {
     fn plain(value: &mut Value) {

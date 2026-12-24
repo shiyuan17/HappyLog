@@ -421,23 +421,26 @@ impl Parser {
                 fields.entry("kind".into()).or_insert_with(|| "http".into());
             }
         }
-        let get = |name: &str, keys: &[&str]| -> (String, String) {
+        let get = |name: &str, keys: &[&str]| {
             let key = self
                 .rule
                 .fields
                 .get(name)
                 .filter(|s| !s.is_empty())
-                .cloned()
+                .map(String::as_str)
                 .or_else(|| {
                     keys.iter().find_map(|key| {
-                        fields.keys().find(|k| k.eq_ignore_ascii_case(key)).cloned()
+                        fields
+                            .keys()
+                            .find(|field| field.eq_ignore_ascii_case(key))
+                            .map(String::as_str)
                     })
                 })
                 .unwrap_or_default();
-            (key.clone(), fields.get(&key).cloned().unwrap_or_default())
+            (key, fields.get(key).map(String::as_str).unwrap_or_default())
         };
         let (_, time) = get("time", &["ts", "timestamp", "time", "@timestamp"]);
-        let dt = self.timestamp(&time);
+        let dt = self.timestamp(time);
         if !time.is_empty() && dt.is_none() && issue.is_empty() {
             issue = "时间格式不匹配".into()
         }
@@ -449,7 +452,7 @@ impl Parser {
         let level = fields
             .get("level")
             .filter(|_| matches!(self.rule.format.as_str(), "xml" | "evtx"))
-            .cloned()
+            .map(String::as_str)
             .unwrap_or(level);
         let level = match level.to_uppercase().as_str() {
             "WARNING" => "WARN",
@@ -472,13 +475,15 @@ impl Parser {
                 "properties.traceid",
             ],
         );
-        let (_, mut message) = get(
+        let (_, message) = get(
             "message",
             &["message", "msg", "sql", "messagetemplate", "path"],
         );
-        if message.is_empty() {
-            message = raw.lines().next().unwrap_or_default().into();
-        }
+        let message = if message.is_empty() {
+            raw.lines().next().unwrap_or_default()
+        } else {
+            message
+        };
         let (key, duration) = get(
             "duration",
             &[
@@ -496,17 +501,15 @@ impl Parser {
             ],
         );
         let ms = DURATION
-            .captures(&duration)
+            .captures(duration)
             .and_then(|c| {
                 let unit = c.get(2).map(|m| m.as_str()).unwrap_or_else(|| {
                     if !self.rule.unit.is_empty() {
                         &self.rule.unit
-                    } else if matches!(key.as_str(), "request_time" | "Query_time") {
+                    } else if matches!(key, "request_time" | "Query_time") {
                         "s"
-                    } else if matches!(
-                        key.as_str(),
-                        "duration_ms" | "durationMs" | "http.duration_ms"
-                    ) || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
+                    } else if matches!(key, "duration_ms" | "durationMs" | "http.duration_ms")
+                        || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
                     {
                         "ms"
                     } else {
@@ -528,13 +531,13 @@ impl Parser {
             line,
             end,
             offset,
+            time: time.into(),
+            level,
+            service: service.into(),
+            trace: trace.into(),
+            message: message.into(),
             raw: raw_text,
             fields,
-            time,
-            level,
-            service,
-            trace,
-            message,
             ms,
             issue,
             order,
