@@ -118,6 +118,177 @@ fn cache_candidates_preserve_level_facets() {
 }
 
 #[test]
+fn indexed_groups_match_scans_and_keep_dense_positions() {
+    let mut data = String::new();
+    for index in 0..317 {
+        let level = ["WARN", "INFO", "ERROR", "", "CUSTOM"][index % 5];
+        let service = ["api", "", "db"][index % 3];
+        let mut event = json!({"level":level,"service":service,"status":index%4,"message":index});
+        if index % 7 != 0 {
+            event["ts"] = json!(format!(
+                "{}T10:00:{:02}.123456Z",
+                if index % 11 == 0 {
+                    "1969-12-30"
+                } else {
+                    "2026-02-03"
+                },
+                index % 60
+            ));
+        }
+        if level == "ERROR" {
+            event["trace"] = json!("failed");
+            event["errorOnly"] = json!(true);
+        }
+        if index % 4 != 0 {
+            event["duration_ms"] = json!(index % 9);
+        }
+        data.push_str(&format!("{event}\n"));
+    }
+    let entries = [
+        ("group.jsonl", data.as_str()),
+        ("extra.log", "INFO service=db extra=1\n  at example\n"),
+    ];
+    let (_dir, mut library) = fixtures(&entries);
+    let (_reference_dir, mut reference) = fixtures(&entries);
+    let initial = run(&mut library, 1, json!({"sort":"time","desc":true}));
+    assert_eq!(initial["count"], 318);
+    for (index, options) in [
+        json!({"include":{"level":["DEBUG"]}}),
+        json!({"include":{"level":["INFO","WARN","INFO"]},"exclude":{"service":["db"]}}),
+        json!({"exclude":{"level":["ERROR","CUSTOM",""]}}),
+        json!({"include":{"service":["api","db"]},"exclude":{"level":["WARN"]},"sort":"duration","desc":true}),
+        json!({"include":{"level":["ERROR"]},"sort":"service","second":"level","second_desc":true}),
+        json!({"include":{"service":["api"]},"sort":"level","second":"trace"}),
+        json!({"include":{"level":["INFO"]},"exclude":{"level":["INFO"]}}),
+        json!({"include":{"level":["INFO"]},"facet_fields":["message"]}),
+        json!({"include":{"level":["INFO"]},"range":[0,2_000_000_000_000_000i64]}),
+        json!({"sort":"duration","second":"service","second_desc":true}),
+        json!({}),
+    ].into_iter().enumerate() {
+        let token = index as u64 + 2;
+        let mut scan = options.clone();
+        scan["expression"] = json!("level = INFO OR NOT level = INFO");
+        let expected = run(&mut reference,token,scan);
+        let mut actual = run(&mut library,token,options);
+        assert_eq!(actual["reused"],true);
+        actual["reused"] = json!(false);
+        assert_eq!(actual,expected,"case {index}");
+        for start in (0..=actual["count"].as_u64().unwrap() as usize + 37).step_by(37) {
+            assert_eq!(library.query_window(token,start,37,None).unwrap(),
+                reference.query_window(token,start,37,None).unwrap(),"case {index} page {start}");
+        }
+        for target in [json!({"kind":"next","position":5}),json!({"kind":"previous","position":0}),
+            json!({"kind":"line","id":2,"line":2}),json!({"kind":"position","position":54}),
+            json!({"kind":"time","stamp":0})] {
+            assert_eq!(library.locate(token,target.clone()),reference.locate(token,target));
+        }
+        assert_eq!(library.facet_values(token,"service","a",40).unwrap(),reference.facet_values(token,"service","a",40).unwrap());
+    }
+}
+
+#[test]
+fn duration_permutation_matches_sql_for_sparse_dense_and_unordered_data() {
+    for mode in ["sparse", "dense", "unordered", "missing"] {
+        let mut data = String::new();
+        for row in 0..347 {
+            let mut event = json!({"message":row,"level":"INFO"});
+            if row < 320 {
+                let second = if mode == "unordered" {
+                    59 - row % 60
+                } else {
+                    row / 10
+                };
+                event["ts"] = json!(format!("10:00:{second:02}"));
+            }
+            if mode == "dense"
+                || (mode != "missing" && matches!(row, 0 | 1 | 2 | 54 | 66 | 112 | 320 | 342 | 346))
+            {
+                event["duration_ms"] = json!((row % 4) as f64 * 0.25);
+            }
+            data.push_str(&format!("{event}\n"));
+        }
+        let entries = [("permutation.jsonl", data.as_str())];
+        let (_dir, mut library) = fixtures(&entries);
+        let (_reference_dir, mut reference) = fixtures(&entries);
+        run(&mut library, 1, json!({}));
+        for (index, (desc, secondary)) in
+            [(true, false), (true, false), (false, false), (false, true)]
+                .into_iter()
+                .enumerate()
+        {
+            let token = index as u64 + 2;
+            let options =
+                json!({"sort":"duration","desc":desc,"second":"time","second_desc":secondary});
+            let mut expected = options.clone();
+            expected["expression"] = json!("level = INFO");
+            run(&mut reference, token, expected);
+            let summary = run(&mut library, token, options);
+            assert_eq!(summary["count"], 347);
+            assert_eq!(
+                library.query_window(token, 0, 512, None).unwrap(),
+                reference.query_window(token, 0, 512, None).unwrap(),
+                "{mode} {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_records_preserve_offsets_facets_and_time_ranges() {
+    let data = format!(
+        "{}{}{}",
+        "{\"ts\":\"10:00:00\",\"region\":\"east\",\"level\":\"INFO\"}\r\n".repeat(69),
+        "{\"ts\":\"11:00:00\",\"region\":\"west\",\"level\":\"WARN\"}\n".repeat(35),
+        "{\"region\":\"west\",\"level\":\"ERROR\"}"
+    );
+    let (_dir, mut library) = fixtures(&[("repeat.jsonl", &data)]);
+    let summary = run(&mut library, 1, json!({}));
+    assert_eq!(summary["count"], 105);
+    let all = library.query_window(1, 0, 512, None).unwrap();
+    assert_eq!(all["rows"][104]["line"], 105);
+    assert_eq!(all["rows"][104]["level"], "ERROR");
+    let stamp = summary["firstStamp"].as_i64().unwrap();
+    let subset = run(
+        &mut library,
+        2,
+        json!({"range":[stamp,stamp+3_600_000_000i64]}),
+    );
+    assert_eq!(subset["count"], 69);
+    assert_eq!(subset["levelTotal"], 69);
+    assert_eq!(
+        library.query_page(2, 68, None).unwrap()["rows"][0],
+        all["rows"][68]
+    );
+    library.cancel_query(0);
+    let custom = run(&mut library, 3, json!({"facet_fields":["region"]}));
+    assert_eq!(
+        custom["facets"]["region"],
+        json!([["east", 69], ["west", 36]])
+    );
+}
+
+#[test]
+fn grouped_field_limit_and_high_cardinality_fallback() {
+    let data = (0..320).map(|index| {
+        let mut row = json!({"level":if index%2==0 {"INFO"} else {"WARN"},"service":format!("s{}",index/2)});
+        row[format!("field{index}")] = json!(index);
+        format!("{row}\n")
+    }).collect::<Vec<_>>();
+    for len in [180, 320] {
+        let content = data[..len].concat();
+        let (_dir, mut library) = fixtures(&[("data.jsonl", &content)]);
+        let options = json!({"include":{"level":["WARN"]}});
+        let expected = run(&mut library, 1, options.clone());
+        assert_eq!(expected["knownFields"].as_array().unwrap().len(), 64);
+        run(&mut library, 2, json!({}));
+        let mut actual = run(&mut library, 3, options);
+        assert_eq!(actual["reused"], true);
+        actual["reused"] = json!(false);
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn arbitrary_windows_keep_masked_marks() {
     let data = "{\"message\":\"hello\",\"password\":\"secret123\"}\n".repeat(600);
     let (_dir, mut library) = fixtures(&[("window.jsonl", &data)]);

@@ -239,6 +239,26 @@ fn cross_page_and_replacement() {
 }
 
 #[test]
+fn cache_survives_result_clear_and_is_counted_once() {
+    let mut library = sample();
+    run(&mut library, 1, json!({})).unwrap();
+    let base = library.storage()["queries"].as_u64().unwrap();
+    assert!(base > 0);
+    library.cancel_query(1);
+    assert_eq!(library.storage()["queries"], base);
+    let filtered = run(&mut library, 2, json!({"include":{"level":["ERROR"]}})).unwrap();
+    assert_eq!(filtered["reused"], true);
+    assert_eq!(library.storage()["queries"], base);
+    run(&mut library, 3, json!({"related":"A002"})).unwrap();
+    let with_trace = library.storage()["queries"].as_u64().unwrap();
+    library.cancel_query(2);
+    assert_eq!(library.storage()["queries"], with_trace);
+    library.cancel_query(0);
+    assert_eq!(library.storage()["queries"], 0);
+    assert_eq!(run(&mut library, 4, json!({})).unwrap()["reused"], false);
+}
+
+#[test]
 fn repeat_filter_widens_and_discard_stale_indexes() {
     let mut library = sample();
     assert_eq!(run(&mut library, 501, json!({})).unwrap()["count"], 6);
