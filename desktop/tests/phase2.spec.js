@@ -163,6 +163,29 @@ test('JSON/XML 树、内嵌解析、字段与划选解码、堆栈及续读',asy
   await expect(page.getByText('解码 Base64')).toBeVisible()
 })
 
+test('换行列表在读取下一窗时快速回顶，不留下空白占位',async({page})=>{
+  await workspaceMenu(page,'view','自动换行')
+  await page.keyboard.press('Escape')
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const invoke=core.invoke
+    core.invoke=async(command,args)=>{
+      if(['view_window','query_window'].includes(command)&&args.start>0&&!window.resumeRead){
+        await new Promise(resolve=>{window.resumeRead=resolve})
+      }
+      return invoke(command,args)
+    }
+  })
+  const list=page.locator('.virtual-list')
+  await list.evaluate(node=>node.scrollTop=node.scrollHeight)
+  await page.waitForFunction(()=>!!window.resumeRead)
+  await list.evaluate(node=>node.scrollTop=0)
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{window.resumeRead();resolve()}))))
+  await expect(list).toHaveAttribute('aria-busy','false')
+  await expect(list.locator('[data-key="1-1"]')).toBeInViewport()
+  expect(await list.evaluate(node=>node.firstElementChild.getBoundingClientRect().top-node.getBoundingClientRect().top)).toBe(0)
+})
+
 test('滚动加载、标尺、尾部预览及跨窗书签定位',async({page})=>{
   await page.getByTitle('跳至末尾预览').click()
   await expect(page.getByRole('dialog')).toContainText('record 400')
@@ -171,9 +194,16 @@ test('滚动加载、标尺、尾部预览及跨窗书签定位',async({page})=>
   await page.locator('.list').evaluate(list=>{list.scrollTop=200*32})
   await expect(page.locator('[data-key="1-201"]')).toBeVisible()
   const ruler=page.locator('.overview-ruler')
-  await expect(ruler).toHaveCSS('width','10px')
+  await expect(ruler).toHaveCount(0)
+  await workspaceMenu(page,'view','概览标尺')
+  await page.keyboard.press('Escape')
+  await expect(ruler).toBeVisible()
+  await expect(ruler.locator('span')).toHaveCount(0)
   await ruler.click()
   await expect(page.locator('.event.selected')).toHaveCount(1)
+  await workspaceMenu(page,'view','概览标尺')
+  await page.keyboard.press('Escape')
+  await expect(ruler).toHaveCount(0)
   await workspaceMenu(page,'view','分屏面板')
   await page.locator('.find-split').getByText('#1',{exact:true}).click()
   await expect(page.locator('.event.selected')).toHaveAttribute('data-key','1-1')

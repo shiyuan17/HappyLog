@@ -7,6 +7,12 @@ test('筛选按钮对齐、时段悬浮不改变列表位置',async({page})=>{
   await start(page)
   for(const [width,height] of [[1440,900],[980,720],[440,480]]){
     await page.setViewportSize({width,height})
+    const toolbar=page.locator('.search')
+    await expect(toolbar).toHaveCSS('height','48px')
+    for(const control of await toolbar.locator('.search-box,.filter-toggle,.time-toggle,.distribution-toggle,.menu-trigger').all()){
+      await expect(control).toHaveCSS('height','34px')
+      expect((await control.boundingBox()).y-(await toolbar.boundingBox()).y).toBe(7)
+    }
     await page.locator('.filter-toggle').click()
     await expect(page.locator('.quick-row')).toHaveCount(4)
     for(const row of await page.locator('.quick-row').all()){
@@ -18,10 +24,79 @@ test('筛选按钮对齐、时段悬浮不改变列表位置',async({page})=>{
     await page.locator('.time-toggle').click()
     await expect(page.locator('.advanced')).toHaveCount(0)
     await expect(page.locator('.time-panel')).toBeInViewport({ratio:.99})
+    const textLeft=await page.locator('.range .panel-actions button').first().evaluate(button=>{
+      const range=document.createRange()
+      range.selectNodeContents(button)
+      return range.getBoundingClientRect().left
+    })
+    expect(Math.abs(textLeft-(await page.locator('.range label').first().boundingBox()).x)).toBeLessThanOrEqual(1)
     expect(await top()).toBe(before)
     await page.keyboard.press('Escape')
     await expect(page.locator('.range')).toHaveCount(0)
   }
+})
+test('窄窗保留已选条件入口，可展开和移除',async({page})=>{
+  await start(page)
+  await page.setViewportSize({width:731,height:600})
+  await page.locator('.time-toggle').click()
+  await page.getByText('最近 15 分钟',{exact:true}).click()
+  const tags=page.locator('.tag-list .tag')
+  const more=page.getByRole('button',{name:'已选条件'})
+  await expect(tags).toBeVisible()
+  expect((await page.locator('.search input').boundingBox()).width).toBeGreaterThanOrEqual(160)
+  await page.locator('.filter-toggle').click()
+  await page.getByText('HTTP 5xx').click()
+  await expect(more).toHaveText(/^\+1/)
+  await page.setViewportSize({width:440,height:480})
+  await expect(more).toContainText('已选条件 · 2')
+  await more.click()
+  await expect(tags.last()).toBeInViewport()
+  await tags.last().click()
+  await expect(more).toContainText('已选条件 · 1')
+  await more.click()
+  await tags.first().click()
+  await expect(page.locator('.query-tags')).toHaveCount(0)
+})
+test('JSON 表头与换行数据在滚动条占位、横滚和详情切换后保持对齐',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.happylogWrap='true'
+    const files=[{id:1,name:'backend.log',size:40000,count:64,done:true}]
+    const fields={'@timestamp':'2026-12-22T21:41:08.110502+08:00','@version':'1',message:'Long message '.repeat(10),logger_name:'com.example.App',thread_name:'main',level:'WARN',level_value:'30000'}
+    const rows=Array.from({length:64},(_,index)=>({id:1,line:index+1234567,end:index+1234567,raw:JSON.stringify(fields),fields,message:fields.message,level:'WARN',time:'',matched:index===0}))
+    window.__TAURI__={core:{invoke:async command=>{
+      if(command==='status')return {files,warnings:[]}
+      if(command==='view_window')return rows
+      if(command==='context')return rows.slice(0,3)
+    }}}
+  })
+  await page.setViewportSize({width:1440,height:900})
+  await page.goto(server.resolvedUrls.local[0])
+  await page.addStyleTag({content:'.virtual-list{scrollbar-gutter:stable}.virtual-list::-webkit-scrollbar{width:15px;height:15px}'})
+  const row=page.locator('.event').first()
+  await expect(row.locator('[data-field]')).toHaveCount(7)
+  await page.evaluate(()=>document.fonts.ready)
+  const aligned=async()=>expect.poll(()=>row.evaluate(element=>{
+    const headings=document.querySelectorAll('.head button')
+    return Math.max(...Array.from(element.querySelectorAll('[data-field]'),(cell,index)=>
+      Math.abs(cell.getBoundingClientRect().left-headings[index].getBoundingClientRect().left)))
+  })).toBeLessThanOrEqual(1)
+  await aligned()
+  expect((await row.locator('[data-field=message]').boundingBox()).width).toBeGreaterThan((await row.locator('[data-field="@version"]').boundingBox()).width)
+  await row.hover()
+  await expect(row.locator('.line-number span')).toBeVisible()
+  expect(await row.locator('.line-number').evaluate(button=>button.querySelector('svg').getBoundingClientRect().right<=button.querySelector('span').getBoundingClientRect().left)).toBe(true)
+  await expect(row.locator('.line-number')).toHaveCSS('background-color',await row.evaluate(element=>getComputedStyle(element).backgroundColor))
+  await row.locator('[data-field=message]').click()
+  await expect(page.locator('.details')).toBeVisible()
+  await aligned()
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({width:440,height:480})
+  const list=page.locator('.virtual-list')
+  await list.evaluate(element=>element.scrollLeft=element.scrollWidth)
+  await expect(row.locator('[data-field=level_value]')).toBeInViewport()
+  await aligned()
+  await list.evaluate(element=>element.scrollLeft=0)
+  await aligned()
 })
 test('JSON 原始列、嵌套字段、视图隔离及 A/B 多选',async({page})=>{
   await page.addInitScript(()=>{
