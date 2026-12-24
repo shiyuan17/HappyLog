@@ -61,13 +61,33 @@ fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<Vec<Block>>
     let mut work = Vec::new();
     for (index, source) in sources.iter().enumerate() {
         let mut start = source.first();
-        if source.size() >= 2 * crate::LIMIT
+        let splittable = source.size() >= 2 * crate::LIMIT
             && source.snapshot.is_none()
             && source.encoding == crate::UTF_8
             && !source.structured()
-            && source.parser.single_line()
-            && source.check().is_ok()
-        {
+            && source.check().is_ok();
+        let indexed = if splittable {
+            let progress = source.progress.lock().unwrap();
+            if progress.done {
+                for &mark in &progress.marks {
+                    if cancelled.load(Relaxed) {
+                        return Err("已取消".into());
+                    }
+                    if mark.offset - start.offset >= crate::LIMIT / 2 {
+                        work.push(Block {
+                            index,
+                            start,
+                            until: mark.offset,
+                        });
+                        start = mark;
+                    }
+                }
+            }
+            progress.done
+        } else {
+            false
+        };
+        if splittable && !indexed && source.parser.single_line() {
             let mut input = BufReader::with_capacity(
                 256 * 1024,
                 File::open(&source.path).map_err(|e| e.to_string())?,
