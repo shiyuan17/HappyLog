@@ -85,6 +85,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     setProgress({find:query.find});setError('')
     try{
       await invoke('search',{token,query:{...query,ids:files.map(file=>file.id)}})
+      let delay=4
       while(token===serial.current){
         const response=await invoke('poll_query',{token})
         if(token!==serial.current)return
@@ -104,7 +105,8 @@ export function useSearch(files,revision,reset,warn,frozen){
           return token
         }
         setProgress(previous=>normalizeProgress(response?.progress,previous,query.find))
-        await new Promise(resolve=>setTimeout(resolve,80))
+        await new Promise(resolve=>setTimeout(resolve,delay))
+        delay=Math.min(delay*2,80)
       }
     }catch(reason){
       if(token===serial.current){setError(String(reason));setProgress(null)}
@@ -173,7 +175,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     clear:()=>{
       const next={...initial,sort:automatic}
       if(small)return submit(next)
-      cancel(true);reset();setPrevious(applied);setApplied(next);setResult(null);setError('')
+      cancel();reset();setPrevious(applied);setApplied(next);setResult(null);setError('')
     }}
 }
 
@@ -536,6 +538,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
           {progress.sorting?'正在排序和汇总':progress.total?'扫描 '+Math.floor(progress.read/progress.total*100)+'%':'准备查询'}
           <span>{(progress.find?progress.hits:progress.count)?'已发现 '+fmt(progress.find?progress.hits:progress.count):'暂未命中'}{result&&' · 当前列表保留上次结果'}</span>
           {!!progress.estimate&&<span>临时库 {Math.ceil(progress.disk/1048576)||0} MiB · 粗估 {Math.ceil(progress.estimate/1048576)} MiB</span>}
+          {progress.quota&&progress.estimate>progress.quota&&<span>预计超过单库配额 {Math.ceil(progress.quota/1048576)} MiB，可缩小来源范围</span>}
           {progress.leaders?.length>0&&<span title="文件编号 / 起始行">暂定最慢 {progress.leaders.map(([ms,id,line])=>ms+' ms (#'+id+'/'+line+')').join(' · ')}</span>}
           <button className="push" onClick={()=>cancel()}>{t('取消查询')}</button>
         </div>
