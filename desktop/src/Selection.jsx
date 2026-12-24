@@ -30,7 +30,7 @@ function format(row,kind,fields,json){
   }).join('\t')
 }
 export function useSelection({rows,start,count,result,subset,revision,chronological,fields,json,notify,marks,updateMarks,search}){
-  const scope=JSON.stringify([revision,result?.token,result?.generation,count,chronological,subset.map(file=>[file.id,file.live?.evicted])])
+  const scope=JSON.stringify([revision,result?.selectionToken??result?.token??'unfiltered',result?.generation??'',count,chronological,subset.map(file=>[file.id,file.live?.evicted])])
   const [selection,set]=useState(null)
   const [busy,setBusy]=useState(false)
   const task=useRef(null)

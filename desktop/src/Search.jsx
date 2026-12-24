@@ -1,4 +1,5 @@
 import QueryInput,{StatsTable,useValues} from './QueryInput'
+import FieldPicker from './FieldPicker'
 import MetricsChart,{useMetrics} from './MetricsChart'
 import {IconChartLine,IconRefresh,IconCheck} from '@tabler/icons-react'
 import React,{useEffect,useRef,useState} from 'react'
@@ -88,13 +89,49 @@ export function useSearch(files,revision,reset,warn,frozen){
   const active=result?.scope===scope?result:null
   const filtered=!!(applied.pins||applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
   const visible=files.reduce((total,file)=>total+(file.live?file.live.received-file.live.unseen:0),0)
+  const scheduled=useRef(null)
+  const composing=useRef(false)
+  const running=useRef(null)
+  function unschedule(){
+    clearTimeout(scheduled.current?.timer)
+    scheduled.current=null
+  }
+  function update(patch,delay=0){
+    if(!Object.keys(patch).length&&progress&&running.current===(edits??applied))return
+    unschedule()
+    const next={...draft,...patch}
+    const options=patch.expression!=null?combined(next,patch.expression):next
+    setEdits(options)
+    if(composing.current)return
+    const request={}
+    scheduled.current=request
+    async function run(){
+      const manual=options.manualExpression??options.expression
+      if(manual&&manual!==(applied.manualExpression??applied.expression)){
+        try{
+          const validation=await invoke('validate_expression',{expression:manual})
+          if(scheduled.current!==request||validation?.ok===false)return
+        }catch(reason){
+          if(scheduled.current===request)setError(String(reason))
+          return
+        }
+      }
+      if(scheduled.current===request)submit(options,true,false,options)
+    }
+    if(delay)request.timer=setTimeout(run,delay)
+    else run()
+  }
   function cancel(clear=false){
+    unschedule()
+    composing.current=false
     const token=serial.current++
     wake.current?.()
     invoke('cancel_query',{token:clear?0:token}).catch(reason=>warn(String(reason)))
     setProgress(null)
   }
-  async function submit(options,remember=true){
+  async function submit(options,remember=true,chartOnly=false,submittedEdits=edits){
+    if(remember)unschedule()
+    running.current=options
     const token=++serial.current
     wake.current?.()
     const query=options.locate?{...narrow(options),find:true}:options
@@ -108,13 +145,13 @@ export function useSearch(files,revision,reset,warn,frozen){
         if(response?.summary){
           const summary=normalizeSummary(response.summary)
           if(remember){
-            setEdits(current=>current===edits?null:current)
+            setEdits(current=>current===submittedEdits?null:current)
             setPrevious(applied)
             setHistory(old=>[options,...old.filter(entry=>JSON.stringify(entry)!==JSON.stringify(options))].slice(0,20))
           }
           setApplied(options);setProgress(null);setHit(0)
           if(remember)reset()
-          setResult({...summary,token,scope,generation,visible})
+          setResult({...summary,token,scope,generation,visible,selectionToken:chartOnly?'unfiltered':token})
           setChoices(old=>Object.fromEntries(Object.entries(summary.facets).map(([field,entries])=>
             [field,Array.from(new Set([...entries.map(([value])=>value),...(old[field]||[])])).slice(0,25)])))
           if(summary.errors.length)warn(summary.errors.join('\n'))
@@ -193,11 +230,15 @@ export function useSearch(files,revision,reset,warn,frozen){
     submit({...draft,include,exclude})
   }
   const chips=tagsFor(applied,submit,toggle)
-  return {applied,draft,restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
+  return {applied,draft,scope,update,composition:{
+    onCompositionStart:()=>{composing.current=true;unschedule()},
+    onCompositionEnd:()=>{composing.current=false;update({},350)}
+  },restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
     filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.length>0,
     behind:active?Math.max(0,visible-active.visible):0,
     release:()=>{cancel(true);reset();setEdits(null);setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
     clear:()=>{
+      unschedule()
       const next={...initial,sort:automatic}
       if(small)return submit(next)
       cancel();reset();setPrevious(applied);setApplied(next);setResult(null);setError('')
@@ -269,8 +310,7 @@ function MatchOptions({term,update}){
 function preserveNewFocus(event){
   if(document.activeElement.closest('.search,.advanced,.time-panel')&&!event.target.contains(document.activeElement))event.preventDefault()
 }
-function Advanced({search,apply,close,pin,toggleQuick}){
-  const {result,draft,choices,error}=search
+function Advanced({search,close,pin,toggleQuick}){
   const [facets,setFacets]=useState(false)
   const t=useT()
   return <Popover.Content onCloseAutoFocus={preserveNewFocus} className="advanced" aria-label={t('筛选')} align="end" sideOffset={6} collisionPadding={10}>
@@ -283,43 +323,42 @@ function Advanced({search,apply,close,pin,toggleQuick}){
     {!facets&&<QuickFilters active={search.applied.quick} apply={toggleQuick} pin={pin}/>}
     {facets&&<FieldFacets search={search}/>}
     <div hidden={facets}>
-      <ConditionEditor key={JSON.stringify([draft.include,draft.exclude,draft.expression])} {...{result,choices,apply,error}} draft={{...draft,expression:draft.manualExpression??draft.expression}}/>
+      <ConditionEditor search={search}/>
     </div>
   </Popover.Content>
 }
-function ConditionEditor({result,draft,choices,apply,error}){
+function ConditionEditor({search}){
   const t=useT()
-  const [field,setField]=useState(draft.field)
+  const {result,draft,choices,update,error,progress,composition}=search
+  const {field,include,exclude}=draft
+  const expression=draft.manualExpression??draft.expression
   const [custom,setCustom]=useState(!!field&&!Object.hasOwn(names,field))
-  const [expression,setExpression]=useState(draft.expression)
-  const [include,setInclude]=useState(draft.include)
-  const [exclude,setExclude]=useState(draft.exclude)
-  const [notice,setNotice]=useState('')
-  function change(key,values){
-    const next={...include}
+  function change(key,values,delay=0){
+    const next={...include},excluded={...exclude}
     if(values.length)next[key]=values
     else delete next[key]
-    setInclude(next)
-    if(exclude[key])setExclude({...exclude,[key]:exclude[key].filter(value=>!values.includes(value))})
+    if(exclude[key]){
+      excluded[key]=exclude[key].filter(value=>!values.includes(value))
+      if(!excluded[key].length)delete excluded[key]
+    }
+    update({include:next,exclude:excluded},delay)
   }
   function reset(){
-    setField('');setCustom(false);setExpression('')
-    setInclude({});setExclude({})
-    setNotice('已重置字段、级别、包含与排除条件及表达式，提交后生效。')
+    setCustom(false)
+    update({field:'',expression:'',include:{},exclude:{}})
   }
-  return <form className="conditions" aria-label={t('高级筛选条件')} onSubmit={event=>{
-    event.preventDefault()
-    apply({field:field.trim(),expression:expression.trim(),include,exclude:Object.fromEntries(Object.entries(exclude).filter(([,values])=>values.length))})
-  }}>
-    <label>搜索范围<select value={custom?'custom':field} onChange={event=>{
-      const other=event.target.value==='custom'
-      setCustom(other);setField(other?'':event.target.value)
+  return <form className="conditions" aria-label={t('高级筛选条件')} {...composition} onSubmit={event=>event.preventDefault()}
+    onKeyDown={event=>{
+      if(event.key==='Enter'&&event.target.tagName==='INPUT'&&!event.defaultPrevented&&!event.nativeEvent.isComposing){
+        event.preventDefault();update({})
+      }
     }}>
-      <option value="">全部原文</option>
-      {Object.entries(names).map(([key,title])=><option key={key} value={key}>{title}</option>)}
-      <option value="custom">自定义字段路径</option>
-    </select></label>
-    {custom&&<label>{t('字段路径')}<input required pattern=".*\\S.*" placeholder="例如 request.id" value={field} onChange={event=>setField(event.target.value)}/></label>}
+    <label>搜索范围<FieldPicker label="搜索范围" editable={false} value={custom?'custom':field}
+      options={[['','全部原文'],...Object.entries(names),['custom','自定义字段路径']]} onChange={value=>{
+        setCustom(value==='custom')
+        update({field:value==='custom'?'':value})
+      }}/></label>
+    {custom&&<label>{t('字段路径')}<input placeholder="例如 request.id" value={field} onChange={event=>update({field:event.target.value.trim()},350)}/></label>}
     {[['level','日志级别',commonLevels],['method','请求方法',commonMethods]].map(([key,label,defaults])=>{
       const values=include[key]||[]
       const options=key==='method'?defaults:[...new Set([...defaults,...choices[key]||[],...values])]
@@ -334,16 +373,18 @@ function ConditionEditor({result,draft,choices,apply,error}){
     {['service','trace'].map(key=><label key={key}>{names[key]}
       {include[key]?.length>1?<div className="level-options">{include[key].map(value=>
         <button type="button" key={value} onClick={()=>change(key,include[key].filter(item=>item!==value))}>{value}<IconX/></button>
-      )}</div>:<input list={key==='service'?'services':undefined} placeholder={key==='service'?'全部服务':'输入完整 Trace ID'} value={include[key]?.[0]||''}
-        onChange={event=>change(key,event.target.value?[event.target.value]:[])}/>}
+      )}</div>:key==='service'?<FieldPicker label={names[key]} placeholder="全部服务" live value={include[key]?.[0]||''} options={choices.service??[]}
+        onChange={(value,immediate)=>change(key,value?[value]:[],immediate?0:350)}/>:
+        <input placeholder="输入完整 Trace ID" value={include[key]?.[0]||''}
+          onChange={event=>change(key,event.target.value?[event.target.value]:[],350)}/>}
     </label>)}
-    <datalist id="services">{choices.service?.map(service=><option key={service} value={service}/>)}</datalist>
-    <details open={!!draft.expression}><summary>{t('自定义条件表达式')}</summary>
-      <QueryInput value={expression} change={setExpression} choices={choices} result={result}/>
+    <details open={!!expression}><summary>{t('自定义条件表达式')}</summary>
+      <QueryInput value={expression} change={value=>update({expression:value},400)} choices={choices} result={result}/>
     </details>
-    {notice&&<span role="status">{notice}</span>}
-    {error&&!notice&&<small>{error}</small>}
-    <div><button type="button" onClick={reset}>{t('重置')}</button><button type="submit" className="btn primary push">{t('应用筛选')}</button></div>
+    {error&&<small>{error}</small>}
+    <div><button type="button" onClick={reset}>{t('重置')}</button>
+      <span className="push" role="status">{progress?t('查询中…'):!search.edits&&result&&t('匹配')+' '+fmt(result.count)}</span>
+    </div>
   </form>
 }
 
@@ -407,15 +448,11 @@ function QuickFilters({active,apply,pin}){
       return <button type="button" key={level} aria-pressed={selected} onClick={()=>
         setDraft({levels:commonLevels.filter(item=>item===level?!selected:levels.includes(item))})}>{level}</button>
     })}</div>:<div className="quick-duration">
-      <select aria-label="比较符" value={operator} onChange={event=>setDraft({...draft,operator:event.target.value})}>
-        <option value=">=">≥</option><option value=">">&gt;</option>
-      </select>
+      <FieldPicker label="比较符" value={operator} editable={false} options={[['>=','≥'],['>','>']]} onChange={operator=>setDraft({...draft,operator})}/>
       <input autoFocus type="number" step="any" aria-label="耗时阈值" value={value} aria-invalid={!valid}
         onChange={event=>setDraft({...draft,value:event.target.value})}
         onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();save()}}}/>
-      <select aria-label="时间单位" value={unit} onChange={event=>convert(event.target.value)}>
-        <option>ms</option><option>s</option>
-      </select>
+      <FieldPicker label="时间单位" value={unit} editable={false} options={['ms','s']} onChange={convert}/>
     </div>}
     {!valid&&<small role="alert">{levels?'请至少选择一个日志级别':'耗时必须大于 0'}</small>}
     <div className="inline panel-actions">
@@ -430,7 +467,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   const [metrics,setMetrics]=useState(false)
   const [expanded,setExpanded]=useState(false)
   const {applied,result,progress,error,previous,hit,submit,cancel,chips,clear}=search
-  const {edits,setEdits,draft}=search
+  const {edits,setEdits,draft,update,composition}=search
   const [pinned,setPinned]=useState(()=>localStorage.quickPin||'')
   const [,refresh]=React.useReducer(value=>value+1,0)
   const pin={key:pinned,refresh,change:key=>{localStorage.quickPin=key===pinned?'':key;setPinned(localStorage.quickPin)}}
@@ -455,7 +492,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   }
   useEffect(()=>{
     function key(event){
-      if(event.isComposing||document.querySelector('dialog[open],.view-menu [role=menu]')||event.target.closest?.('.query-editor')?.querySelector('[role=listbox]'))return
+      if(event.isComposing||document.querySelector('dialog[open],.view-menu [role=menu],.field-options')||event.target.closest?.('.query-editor')?.querySelector('[role=listbox]'))return
       if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='f'){
         event.preventDefault();openFind()
       }else if(event.key==='Escape'&&(panel||term)){
@@ -475,7 +512,6 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
       document.removeEventListener('pointerdown',outside)
     }
   })
-  const update=patch=>setEdits({...edits,...patch})
   useEffect(()=>{if(applied===initial){setPanel('');setEdits(null);setFind(null)}},[applied])
   async function apply(incoming){
     const {intersectExpression,...patch}=incoming
@@ -508,7 +544,17 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   }
   const pinnedExpression=(Object.hasOwn(quickTitles,pinned)||pinned==='server')&&quickExpression(pinned)
   const hasBins=!!result?.bins?.length
-  const showChart=chart??(hasBins||!!(search.filtered&&result?.count===0))
+  const [requested,setRequested]=useState(null)
+  const showChart=search.canGenerate?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0))
+  const generate=()=>submit(applied,false,true)
+  function toggleChart(){
+    setChart(!showChart)
+    if(!showChart&&search.canGenerate){
+      setRequested(search.scope)
+      if(!progress)generate()
+    }
+  }
+  useEffect(()=>{if(result)setRequested(null)},[result])
   const trends=metrics&&hasBins
   const analysis=useMetrics(result,showChart&&trends)
   const timeOpen=panel==='time'
@@ -518,11 +564,10 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   return <>
     <div className="search-wrap" ref={wrap}>
       <div className="search">
-        <form className="search-box" onSubmit={event=>{event.preventDefault();if(!event.nativeEvent.isComposing){setPanel('');apply({})}}}>
+        <form className="search-box" onSubmit={event=>{event.preventDefault();if(!event.nativeEvent.isComposing){setPanel('');if(edits||!result||error)update({})}}}>
         <button type="submit" title={t('执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)')}><IconSearch/></button>
         {draft.field&&<button type="button" className="scope" title={t('清除字段限制')} onClick={()=>update({field:''})}>{names[draft.field]||draft.field}<IconX/></button>}
-        <input ref={main} onFocus={()=>setPanel('options')} onClick={()=>setPanel('options')} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容，按回车筛选…')} value={draft.text} onChange={event=>update({text:event.target.value})}/>
-        {edits&&<small className="draft">{t('回车应用')}</small>}
+        <input ref={main} onFocus={()=>setPanel('options')} onClick={()=>setPanel('options')} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容…')} {...composition} value={draft.text} onChange={event=>update({text:event.target.value},350)}/>
         {!edits&&<kbd>{navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd>}
         <button type="button" title={t('搜索选项')} aria-expanded={panel==='options'} onClick={()=>setPanel(panel==='options'?'':'options')}><IconChevronDown/></button>
         {panel==='options'&&<div className="reading-menu options">
@@ -535,13 +580,13 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
         {pinnedExpression&&<button className="quick-pin" type="button" aria-pressed={applied.quick===pinnedExpression} onClick={()=>toggleQuick(pinnedExpression)}>{t(quickTitles[pinned]||'HTTP 5xx')}</button>}
         <Popover.Root open={advanced} onOpenChange={changePanel('advanced')}>
           <Popover.Trigger className="filter-toggle" title={t('筛选')} aria-label={t('筛选')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</Popover.Trigger>
-          <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick}} search={search} apply={apply} close={()=>setPanel('')}/></Popover.Portal>
+          <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick}} search={search} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
         <Popover.Root open={timeOpen} onOpenChange={changePanel('time')}>
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
           <Popover.Portal container={wrap.current}><TimeRange zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
-        <button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={()=>setChart(!showChart)}><IconChartHistogram/><span>{t('图表')}</span></button>
+        <button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={toggleChart}><IconChartHistogram/><span>{t('图表')}</span></button>
         {view}
       </div>
         {(chips.length>0||result?.errors.length>0)&&<div className="query-tags">
@@ -606,7 +651,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
       <button className={trends||!hasBins?'push':''} title={t('收起图表')} onClick={()=>setChart(false)}><IconX/></button>
     </div>}
     {showChart&&trends&&<MetricsChart result={result} apply={apply} metrics={analysis}/>}
-    {showChart&&!trends&&<Timeline {...{search,result,expanded,openRules}} key={result?.token} apply={range=>apply({range})}/>}
+    {showChart&&!trends&&<Timeline {...{search,result,expanded,openRules,generate}} key={result?.token} apply={range=>apply({range})}/>}
 
   </>
 }
@@ -648,7 +693,7 @@ function TimeRange({apply,applied,result,close,zone}){
   </form></Popover.Content>
 }
 
-function Timeline({result,apply,search,expanded,openRules}){
+function Timeline({result,apply,search,expanded,openRules,generate}){
   const t=useT()
   const {origin,width,bins=[]}=result??{}
   const [drag,setDrag]=useState(null)
@@ -665,7 +710,7 @@ function Timeline({result,apply,search,expanded,openRules}){
       {Object.entries(result?.levels??{}).map(([level,value])=><button disabled={!!search.progress} key={level} aria-pressed={!!search.applied.include.level?.includes(level)} onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level} <small>{fmt(value)}</small></button>)}
     </div>
     {!bins.length?<div className="bars empty-chart">
-      {!result?<span className="time-note"><button disabled={!!search.progress} onClick={()=>search.submit(search.applied,false)}>{t('生成时间图和字段统计')}</button> · 将扫描当前来源，可取消</span>:result.count?<span>无可用时间 {openRules&&<button onClick={openRules}>{t('解析规则')}</button>}</span>:'没有匹配记录'}
+      {!result?(search.progress?<span role="status">{t('正在统计…')}</span>:<button onClick={generate}>{t('重新统计')}</button>):result.count?<span>无可用时间 {openRules&&<button onClick={openRules}>{t('解析规则')}</button>}</span>:'没有匹配记录'}
     </div>:<div className="bars" onPointerDown={event=>{
       event.currentTarget.setPointerCapture(event.pointerId)
       setHover(null)

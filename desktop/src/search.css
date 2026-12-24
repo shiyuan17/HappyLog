@@ -181,38 +181,47 @@ main>.tabs{container-type:inline-size;gap:14px}
 .stats-table td,.stats-table th{padding:4px 8px;border-bottom:1px solid var(--edge)}
 .stats-table button:hover,.chart-switch button:hover{background:var(--hover)}
 main>.chart-switch{margin:5px var(--pad) 0}
-.metrics-chart input{width:106px}
-.metrics-body{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:16px;padding-top:6px}
-.metrics-body svg{width:100%;height:128px;cursor:crosshair;touch-action:none;user-select:none}
-.metrics-top{max-height:145px;overflow:auto;overflow-wrap:anywhere;padding-right:8px}
-.metrics-top i{display:block;background:var(--blue);height:4px;border-radius:2px;margin:4px 0}
-@media(max-width:600px){.metrics-body{grid-template-columns:100%}.metrics-chart{max-height:38vh}.app:has(.details) main>.chart-switch{display:none}}
-
-/* Metrics workspace: every view is derived from one query_metrics response. */
-.metrics-chart{margin:var(--hl-space-2) var(--pad);padding:var(--hl-space-3);max-height:var(--hl-chart-max-height);border:var(--hl-border-width) solid var(--hl-color-edge);border-radius:var(--hl-radius-lg);background:var(--hl-color-panel);font-size:var(--hl-font-size-sm)}
-.metrics-chart input{height:var(--hl-control-sm);border-color:var(--hl-color-border);border-radius:var(--hl-radius-sm);background:var(--hl-color-raised);color:var(--hl-color-text);font-size:var(--hl-font-size-sm)}
-.metrics-fields{gap:var(--hl-space-3);padding-bottom:6px}
+.field-picker{position:relative;display:flex;align-items:center;min-width:0}
+.field-picker>svg{position:absolute;right:6px;width:14px;height:14px;color:var(--secondary);pointer-events:none}
+.field-picker input[role=combobox]{padding-right:24px;text-overflow:ellipsis}
+.field-picker input:read-only{cursor:pointer}
+.field-options,.metric-info{z-index:30;padding:4px;border:1px solid var(--border);border-radius:var(--hl-radius-md);background:var(--raised);color:var(--text);box-shadow:var(--hl-shadow-2);font-size:var(--hl-font-size-sm);outline:none}
+.field-options{width:max-content;min-width:max(100px,var(--radix-popover-trigger-width));max-width:min(420px,100vw - 20px);max-height:min(256px,var(--radix-popover-content-available-height));overflow:auto}
+.field-options button{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 8px;gap:8px;border-radius:var(--hl-radius-sm);overflow-wrap:anywhere;text-align:left}
+.field-options button[aria-selected=true]{color:var(--hl-color-action-text);background:var(--active)}
+.field-options button:hover,.field-options button[data-highlighted=true]{background:var(--hover)}
+.field-options small{display:block;padding:6px;color:var(--secondary)}
+.metric-info{display:grid;gap:5px;padding:12px;font-variant-numeric:tabular-nums}
+.metrics-chart{--plot-height:clamp(120px,20vh,204px);margin:0 var(--pad) 6px;padding:8px 12px;max-height:max(256px,42vh);background:var(--panel);font-size:var(--hl-font-size-sm);container-type:inline-size}
+.metric-tools,.metrics-fields,.metrics-fields label{display:flex;align-items:center;gap:6px}
+.metric-tools,.metrics-fields{flex-wrap:wrap;justify-content:space-between;gap:6px 12px}
+.metrics-fields label{white-space:nowrap;color:var(--secondary);min-width:0}
+.metrics-fields input{height:var(--hl-control-sm);width:128px;border-color:var(--border);border-radius:var(--hl-radius-sm);background:var(--raised);color:var(--text);font-size:var(--hl-font-size-sm)}
+.metrics-fields button{padding:4px;border-radius:var(--hl-radius-sm);color:var(--secondary)}
+.metrics-chart svg text{font:var(--hl-font-size-xs) var(--hl-font-sans);font-variant-numeric:tabular-nums}
+.metrics-modes button{white-space:nowrap}
 .metrics-modes{display:flex;gap:2px;padding:2px;width:max-content;max-width:100%;overflow:auto;border-radius:var(--hl-radius-md);background:var(--hl-color-raised)}
 .metrics-modes button{padding:5px 9px;border-radius:var(--hl-radius-xs);color:var(--hl-color-text-secondary);font-size:var(--hl-font-size-sm)}
 .metrics-modes button[aria-selected=true]{background:var(--hl-color-action-subtle);color:var(--hl-color-action-text);font-weight:600}
 .metrics-chart button:focus-visible,.histogram-view rect:focus-visible{outline:var(--hl-focus-width) solid var(--hl-color-focus);outline-offset:1px}
 .metrics-chart button:hover:not(:disabled){background:var(--hl-color-hover);color:var(--hl-color-text)}
-.metrics-sample{margin:7px 0 2px;padding:4px 8px;border-left:2px solid var(--hl-color-success);border-radius:var(--hl-radius-xs);background:color-mix(in srgb,var(--hl-color-success) 7%,transparent);color:var(--hl-color-text-secondary);font-size:var(--hl-font-size-xs)}
-.metrics-sample.incomplete{border-left-color:var(--hl-color-warning);background:color-mix(in srgb,var(--hl-color-warning) 8%,transparent)}
+.group-summary{margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--secondary);font-variant-numeric:tabular-nums}
+.plot-time{display:flex;justify-content:space-between;padding:0 8px 0 80px;font-variant-numeric:tabular-nums}
 .metrics-panel{padding-top:2px}
-.metrics-quantiles{display:flex;gap:3px;padding:4px 0}
+.metrics-quantiles{display:flex;align-items:center;gap:3px;padding:4px 0}
 .metrics-quantiles button{padding:3px 7px;border:1px solid var(--hl-color-border);border-radius:var(--hl-radius-xs);font:var(--hl-font-size-xs) var(--hl-font-mono)}
 .metrics-quantiles button[aria-pressed=false]{opacity:.42;text-decoration:line-through}
-.metrics-chart .metrics-body{grid-template-columns:minmax(0,3fr) minmax(180px,1fr);gap:var(--hl-space-4);padding-top:2px}
+.metrics-body{display:grid;grid-template-columns:minmax(0,1fr)}
+.metrics-body[data-ranked=true]{grid-template-columns:minmax(0,7fr) minmax(210px,3fr);gap:var(--hl-space-4);padding-top:2px}
 .metrics-trend{min-width:0}
-.metrics-trend svg{height:var(--hl-chart-height-compact);cursor:crosshair;touch-action:none;user-select:none}
+.metrics-trend svg{display:block;width:100%;height:var(--plot-height);cursor:crosshair;touch-action:none;user-select:none}
 .metrics-trend small{display:block;min-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--hl-color-text-muted);font-size:var(--hl-font-size-xs)}
-.metrics-top{max-height:132px;overflow:auto;padding-right:6px}
+.metrics-top{height:calc(var(--plot-height) + 18px);overflow:auto;overflow-wrap:anywhere;padding-inline:14px 6px;border-left:1px solid var(--edge)}
 .metrics-top>b{display:block;margin-bottom:4px;color:var(--hl-color-text-secondary);font-size:var(--hl-font-size-xs);font-weight:600}
 .metrics-top>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:4px 0;border-bottom:1px solid var(--hl-color-hairline)}
 .metrics-top>div span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--hl-color-text-primary)}
 .metrics-top>div b{font:var(--hl-font-size-xs) var(--hl-font-mono);color:var(--hl-color-text)}
-.metrics-top>div i{grid-column:1/-1;display:block;height:3px;margin:0;border-radius:var(--hl-radius-pill);background:var(--hl-color-raised)}
+.metrics-top>div i{grid-column:1/-1;display:block;height:5px;margin:2px 0;border-radius:var(--hl-radius-pill);background:var(--hl-color-raised)}
 .metrics-top>div i em{display:block;height:100%;border-radius:inherit;background:var(--hl-chart-p95)}
 .metrics-top>div small{grid-column:1/-1;font-size:10px}
 .histogram-view,.outcome-view,.heatmap-view{padding:var(--hl-space-2) 0}
@@ -250,11 +259,13 @@ main>.chart-switch{margin:5px var(--pad) 0}
 .outcome-legend i{width:7px;height:7px;border-radius:2px}
 .outcome-legend i.failed{background:var(--hl-color-diff-removed)}
 .outcome-legend strong{color:var(--hl-color-warning);font-weight:500}
-@media(max-width:700px){
-  .metrics-chart{margin-inline:10px;max-height:none}
-  .metrics-chart .metrics-body{grid-template-columns:minmax(0,1fr)}
-  .metrics-top{max-height:110px}
-  .operation-grid{grid-template-columns:minmax(0,1fr)}
-  .metrics-fields label{flex:1 1 135px}
+@container (max-width:650px){
+  .metrics-body[data-ranked=true],.operation-grid{grid-template-columns:minmax(0,1fr)}
+  .metrics-top{height:auto;max-height:120px;padding:0;border-left:0}
+  .metrics-fields label{flex:1 1 145px}
   .metrics-fields input{width:100%}
+}
+@media(max-width:700px){
+  .metrics-chart{margin-inline:10px;max-height:48vh}
+  .app:has(.details) main>.chart-switch{display:none}
 }

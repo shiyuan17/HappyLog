@@ -34,9 +34,9 @@
 .workspace .time-panel{width:min(402px,100vw - 20px);padding:16px;background:var(--raised);border:1px solid var(--border);box-shadow:var(--hl-shadow-2)}
 .workspace .search-wrap [data-radix-popper-content-wrapper]{z-index:10!important}
 .workspace .timeline{margin:0 var(--pad);padding:0;border:0;border-radius:0}
-.workspace main>.chart-switch{margin:4px var(--pad);min-height:36px;flex:none;flex-wrap:nowrap}
-.chart-segments{display:flex;padding:2px;gap:2px;border-radius:8px;background:var(--hl-color-side);border:1px solid var(--border)}
-.workspace .chart-segments button{display:inline-flex;gap:6px;align-items:center;white-space:nowrap;font-size:13px;height:32px;padding:0 12px;transition:background-color var(--hl-motion-fast),color var(--hl-motion-fast)}
+.workspace main>.chart-switch{margin:4px var(--pad) 7px;min-height:30px;flex:none;flex-wrap:nowrap}
+.chart-segments{display:flex;gap:4px}
+.workspace .chart-segments button{display:inline-flex;gap:6px;align-items:center;white-space:nowrap;font-size:13px;height:30px;padding:0 12px;border-radius:6px;transition:background-color var(--hl-motion-fast),color var(--hl-motion-fast)}
 .workspace .chart-segments button[aria-pressed=true]{font-weight:600;background:var(--hl-color-action);color:var(--hl-color-on-action)}
 .chart-segments button:active{transform:translateY(1px)}
 .chart-segments button:focus-visible{outline:2px solid var(--hl-color-focus);outline-offset:2px}

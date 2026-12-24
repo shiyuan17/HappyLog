@@ -255,7 +255,7 @@ test('UI-07 · 快捷条件和带管道的手写条件分别撤销',async({page}
   await page.locator('.filter-toggle').click()
   await page.getByText('自定义条件表达式').click()
   await page.locator('.query-editor textarea,.query-editor input').first().fill('service = "a|b" | stats count() by service')
-  await page.getByText('应用筛选').click()
+  await page.getByTitle('关闭筛选').click()
   await expect(page.locator('.tag')).toHaveCount(1)
   await page.locator('.filter-toggle').click()
   await page.getByText('HTTP 5xx').click()

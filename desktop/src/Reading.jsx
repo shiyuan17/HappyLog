@@ -132,11 +132,12 @@ export function ViewMenu({mode,preset,manual,choose,children}){
     </Dropdown.Content>
   </Dropdown.Root></div>
 }
-export function StatusBar({date,zone,failed,unavailable,scanning,percent,total,count,preview,jump,cancel}){
+export function StatusBar({date,zone,failed,unavailable,scanning,loading,percent,total,count,preview,jump,cancel}){
   const translate=useT()
   return <footer>
     <IconCalendar/>{scanning?<><span>{translate('正在索引')}{percent!=null?' '+percent+'%':''} · {translate('已读取')} {total}</span><button onClick={cancel}>{translate('取消索引')}</button></>:failed||unavailable?<strong className="WARN">{translate(unavailable?'待查询':'部分读取')}</strong>:<span>{date} {date&&'·'} {zone}</span>}
     {preview}
+    {loading&&<span role="status" className="window-status"><i className="metric-spinner"/>{translate('读取中…')}</span>}
     {!scanning&&<button className="push page-range" title={translate('跳转定位 (Ctrl/⌘ + G)')} aria-live="polite" onClick={jump}>{count}{total!==count&&' / '+total} {translate('条记录')}</button>}
   </footer>
 }

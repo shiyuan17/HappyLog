@@ -1,7 +1,6 @@
 import React,{useLayoutEffect,useRef} from 'react'
 import {useT} from './i18n'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
-
 const typedSpacers=globalThis.CSS?.supports('height','attr(data-before px, 0px)')
 
 export async function invokeWindow(command,args,prefetched=null){
@@ -100,7 +99,7 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const next=Math.min(count-64,Math.max(0,anchor.index-16))
     if(next===start)return
     const list=ref.current
-    pending.current={from:start,next,anchor,maxScroll:list.scrollHeight-list.clientHeight}
+    pending.current={from:displayedStart,next,anchor,maxScroll:list.scrollHeight-list.clientHeight}
     lastScroll.current=list.scrollTop
     onWindow(next)
   }
@@ -139,7 +138,11 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     if(direction&&deferred)expandPage()
     if(!virtual||!direction||lastInput.current==='key'||!rows.length||!list.firstElementChild?.dataset.key)return
     if(loading){
-      if(pending.current)pending.current.anchor=viewportAnchor(list,displayedStart,stride,count)
+      if(pending.current){
+        const anchor=viewportAnchor(list,displayedStart,stride,count)
+        pending.current.anchor=anchor
+        if(Math.abs(anchor.index-start)>96)requestWindow(anchor)
+      }
       return
     }
     const firstTop=list.firstElementChild.offsetTop
@@ -155,7 +158,7 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
       onPointerDownCapture={()=>{lastInput.current='pointer'}}
       data-before={top} data-after={bottom}
       style={typedSpacers?undefined:{'--before':top+'px','--after':bottom+'px'}} onScroll={scroll}>{children}</div>
-    {loading&&<small className="loading-window">读取中…</small>}
+
     {overview&&<Overview {...{count,rows,marks,jump}} start={displayedStart}/>}
   </div>
 }

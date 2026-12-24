@@ -323,13 +323,15 @@ test('单框筛选、查找跳转和高级筛选保留当前范围',async({page}
   await page.getByTitle('筛选',{exact:true}).click()
   const panel=page.locator('.advanced')
   await expect(panel).toBeInViewport({ratio:1})
-  await panel.getByLabel('搜索范围').selectOption('message')
+  await panel.getByLabel('搜索范围').click()
+  await page.getByRole('option',{name:'消息',exact:true}).click()
   await panel.getByText('INFO',{exact:true}).click()
   await panel.getByLabel('服务',{exact:true}).fill('api')
   await panel.getByLabel('Trace ID',{exact:true}).fill('A002')
   await panel.getByText('自定义条件表达式').click()
   await panel.getByLabel('条件表达式',{exact:true}).fill('status = 200')
-  await panel.getByText('应用筛选').click()
+  await expect.poll(()=>page.evaluate(()=>window.lastQuery.expression)).toBe('status = 200')
+  await panel.getByTitle('关闭筛选').click()
   await expect(panel).toHaveCount(0)
   expect(await page.evaluate(()=>window.lastQuery)).toMatchObject({text:'request',field:'message',expression:'status = 200',
     include:{level:['INFO'],service:['api'],trace:['A002']},within:[{text:'INFO'}]})
@@ -412,13 +414,20 @@ test('跨页方向键保持焦点，表格用本地时间',async({browser})=>{
     const time='2026-01-02T10:21:07+08:00'
     const rows=Array.from({length:65},(_,index)=>({id:1,line:index+1,end:index+1,raw:'text',message:'text',fields:{},time,stamp:Date.parse(time)*1000}))
     window.__TAURI__={core:{invoke:async(cmd,args)=>{
+      if(cmd==='search'){window.searches=(window.searches||0)+1;return}
+      if(cmd==='poll_query')return {summary:{count:65,origin:rows[0].stamp,width:1000,bins:[{INFO:65}],levels:{INFO:65}}}
+      if(cmd==='query_window')return {start:args.start,rows:rows.slice(args.start,args.start+args.limit)}
       if(cmd==='status')return {files:[{id:1,name:'app.log',size:3000000,count:65,done:true}],warnings:[]}
       if(cmd==='view')return rows.slice(args.start,args.start+64)
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
   await chart(page)
-  await expect(page.getByText('生成时间图和字段统计')).toBeVisible()
+  await expect(page.locator('.timeline .legend .INFO')).toBeVisible()
+  await expect(page.getByText('生成时间图和字段统计')).toHaveCount(0)
+  await page.getByTitle('收起图表').click()
+  await chart(page)
+  expect(await page.evaluate(()=>window.searches)).toBe(1)
   await expect(page.locator('.event').first()).toContainText('02:21:07.000')
   await page.locator('.event').last().press('ArrowDown')
   await expect(page.locator('[data-key="1-65"]')).toBeFocused()

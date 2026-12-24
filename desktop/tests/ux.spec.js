@@ -308,8 +308,8 @@ test('草稿随快捷、级别、详情字段提交，重复快捷筛选可取�
   await expect.poll(()=>page.evaluate(()=>window.query)).toMatchObject({text:'api',exclude:{service:['api']}})
   await page.getByLabel('筛选',{exact:true}).click()
   await page.locator('.advanced').getByText('重置').click()
-  await expect(page.locator('.advanced [role=status]')).toContainText('已重置')
-  await page.getByText('应用筛选').click()
+  await expect(page.locator('.advanced [role=status]')).toContainText('匹配')
+  await page.getByTitle('关闭筛选').click()
   await expect(page.locator('.tag')).toHaveCount(1)
   await expect(page.locator('.tag')).toContainText('api')
 })
@@ -406,7 +406,7 @@ test('收藏与历史摘要、更新、转存、清空互不影响',async({page}
   await page.getByText('字段分面',{exact:true}).click()
   await page.getByTitle('排除 api').click()
   await page.getByLabel('查询内容').click();await open.click()
-  await expect(page.locator('.history-row')).toContainText('正则 · 区分大小写 · 排除 service=api')
+  await expect(page.locator('.history-row').first()).toContainText('正则 · 区分大小写 · 排除 service=api')
   for(const message of ['已收藏当前查询','已更新收藏']){
     await page.getByLabel('查询名称').fill('接口')
     await page.getByText('收藏当前查询').click()
@@ -414,7 +414,7 @@ test('收藏与历史摘要、更新、转存、清空互不影响',async({page}
     await expect(page.locator('.toast')).toContainText(message)
     await page.locator('.toast .icon').click()
   }
-  await page.locator('.history-row .push').click()
+  await page.locator('.history-row .push').first().click()
   await page.getByText('清空历史').click()
   await expect(page.getByText('暂无查询历史')).toBeVisible()
   await expect(page.getByText('删除',{exact:true})).toHaveCount(2)
@@ -526,14 +526,15 @@ test('上下文加载与缩放、放大同请求、分析分页反馈',async({pa
   await expect(page.getByTitle('放大查看')).toBeVisible()
 })
 
-test('深浅主题主操作与快捷保存共用蓝色状态，标题不染红',async({page})=>{
+test('深浅主题筛选菜单与面板同色，快捷保存使用蓝色状态，标题不染红',async({page})=>{
   await launch(page)
-  const primary=page.locator('.conditions .primary')
   for(const theme of ['深色','浅色']){
     await setTheme(page,theme)
     await page.locator('.filter-toggle').click()
-    await primary.hover()
-    await expect(primary).toHaveCSS('background-color','rgb(29, 78, 216)')
+    await page.getByLabel('搜索范围').click()
+    await expect(page.locator('.field-options')).toHaveCSS('background-color',await page.locator('.advanced').evaluate(node=>getComputedStyle(node).backgroundColor))
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.advanced')).toBeVisible()
 
     await page.getByTitle('编辑慢 SQL').click()
     const save=page.locator('.quick-editor .primary')

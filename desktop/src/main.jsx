@@ -1098,7 +1098,7 @@ function App({settings,saveSettings}){
           {Object.hasOwn(marks,selected)&&<div className="mark-line"><input aria-label={t('书签备注')} placeholder={t('添加备注…')} value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/></div>}
         </Detail>}
         </div>
-        <StatusBar date={rows[0]?.stamp!=null?day(rows[0].stamp):''} percent={percent} zone={settings.timezone==='local'?t('本地时间'):settings.timezone} {...{failed,unavailable,scanning}}
+        <StatusBar date={rows[0]?.stamp!=null?day(rows[0].stamp):''} percent={percent} zone={settings.timezone==='local'?t('本地时间'):settings.timezone} {...{failed,unavailable,scanning,loading}}
           total={fmt(sum(subset))} count={fmt(count)} jump={panel('jump')} cancel={()=>subset.filter(item=>!item.done&&!item.cancelled&&!item.issue).forEach(item=>change(item,'cancel').catch(warn))}
           preview={preview&&<button title={t('跳至末尾预览')} onClick={showTail}>{t('跳至末尾预览')}</button>}/>
       </main>
