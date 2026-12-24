@@ -10,7 +10,7 @@ const js = readFileSync(join(source, 'tokens.js'), 'utf8')
 const failures = []
 const check = (condition, message) => { if (!condition) failures.push(message) }
 const declarations = block => new Map([...block.matchAll(/(--hl-[a-z0-9-]+)\s*:\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]))
-const rootBlock = tokens.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+const rootBlock = tokens.match(/:root[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? ''
 const lightBlock = tokens.match(/\.app\.light\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
 const dark = declarations(rootBlock)
 const light = declarations(lightBlock)
@@ -33,16 +33,18 @@ const walk = directory => readdirSync(directory).flatMap(name => {
 })
 for (const file of walk(source).filter(file => /\.(css|jsx|js)$/.test(file))) {
   const text = readFileSync(file, 'utf8')
-  if (file !== join(source, 'tokens.css') && /--mint\s*:/.test(text)) failures.push(`${file.slice(root.length + 1)} redeclares legacy --mint`)
-  for (const match of text.matchAll(/--mint\b/g)) {
-    if (file !== join(source, 'tokens.css') && /\.(css|jsx)$/.test(file) && text.includes('--mint')) {
-      // Legacy consumers are allowed during migration; new tokens must be used in touched/new components.
-      if (file.endsWith('Tokens.jsx') || file.endsWith('TraceCharts.jsx')) failures.push(`${file.slice(root.length + 1)} uses ambiguous --mint`)
-    }
-  }
+  const relative = file.slice(root.length + 1)
+  if (/--mint\b/.test(text)) failures.push(`${relative} still uses the ambiguous legacy mint alias`)
+  if (file !== tokensPath && file.endsWith('.css') && /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/i.test(text)) failures.push(`${relative} hard-codes a display color instead of consuming a token`)
+  if (file !== join(source, 'tokens.js') && /\.(jsx|js)$/.test(file) && /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/i.test(text)) failures.push(`${relative} hard-codes a color in JavaScript`)
 }
 check(/comfortable:\s*42\s*,\s*compact:\s*32/.test(js), 'JS virtual heights drifted from CSS (42/32)')
 check(/TRACE_ROW_HEIGHT\s*=\s*34/.test(js) && dark.get('--hl-trace-row-height') === '34px', 'trace row height mismatch')
+const highlightNames = ['coral','orange','yellow','green','blue','violet']
+const jsHighlights = [...js.matchAll(/#[0-9a-f]{6}/gi)].map(match => match[0].toLowerCase())
+const cssHighlights = highlightNames.map(name => dark.get(`--hl-highlight-${name}`)?.toLowerCase())
+check(jsHighlights.length === 6 && jsHighlights.every((color, index) => color === cssHighlights[index]), 'persisted highlight palette drifted between JS and CSS')
+check(light.has('--hl-color-mark-solid') && dark.has('--hl-color-mark-solid'), 'light/dark mark tokens are required')
 if (failures.length) {
   console.error(`Design token validation failed (${failures.length}):\n- ${failures.join('\n- ')}`)
   process.exit(1)

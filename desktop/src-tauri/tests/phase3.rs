@@ -131,7 +131,8 @@ fn metrics_are_bounded_complete_and_rank_slow_requests_independently() {
             json!({
                 "time":"2026-01-01T00:00:01Z","service":"common","kind":"http","method":"GET",
                 "route":"/orders/{id}","status":if index <= 3 { 500 } else { 200 },"duration_ms":10
-            }).to_string()
+            })
+            .to_string()
         })
         .collect::<Vec<_>>();
     rows.push(json!({"time":"2026-01-01T00:00:01Z","service":"rare-slow","kind":"sql","status":200,"duration_ms":5000,"sql":"SELECT slow"}).to_string());
@@ -153,7 +154,10 @@ fn metrics_are_bounded_complete_and_rank_slow_requests_independently() {
     assert_eq!(metrics["histogram"]["buckets"][10]["count"], 1);
     assert_eq!(metrics["heatmap"]["cells"][0][0], 100);
     assert_eq!(metrics["heatmap"]["cells"][0][3], 1);
-    assert_eq!(metrics["operations"]["http"][0]["label"], "GET /orders/{id}");
+    assert_eq!(
+        metrics["operations"]["http"][0]["label"],
+        "GET /orders/{id}"
+    );
     assert_eq!(metrics["operations"]["sql"][0]["label"], "SELECT slow");
     assert_eq!(metrics["outcomes"]["total"]["total"], 102);
     assert_eq!(metrics["outcomes"]["total"]["known"], 101);
@@ -280,8 +284,16 @@ fn trace_tree_across_pages() {
 
 #[test]
 fn gateway_database_interval_union_regression() {
-    let gateway = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/gateway.jsonl")).unwrap();
-    let database = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/database.log")).unwrap();
+    let gateway = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/gateway.jsonl"
+    ))
+    .unwrap();
+    let database = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/database.log"
+    ))
+    .unwrap();
     let (_dir, mut library) = fixtures(&[("gateway.jsonl", &gateway), ("database.log", &database)]);
     let summary = run(&mut library, 91, json!({"related":"A002"}));
     let tree = summary["tree"].as_array().unwrap();
@@ -292,16 +304,25 @@ fn gateway_database_interval_union_regression() {
     assert_eq!(root["child_union_ms"], 4200.);
     assert_eq!(root["self_ms"], 800.);
     assert_eq!(root["start_source"], "inferred");
+    let sql1 = tree.iter().find(|node| node["span"] == "S1").unwrap();
+    let sql2 = tree.iter().find(|node| node["span"] == "S2").unwrap();
+    assert_eq!(sql1["start_source"], "reported");
+    assert_eq!(sql2["start_source"], "reported");
+    assert_eq!(sql1["ms"], 4200.);
+    assert_eq!(sql2["ms"], 2400.);
     assert_eq!(summary["trace_analysis"]["elapsed_ms"], 5000.);
     let coverage = summary["trace_analysis"]["coverage"].as_array().unwrap();
-    let report = coverage.iter().find(|row| row["service"] == "report").unwrap();
+    let report = coverage
+        .iter()
+        .find(|row| row["service"] == "report")
+        .unwrap();
     let db = coverage.iter().find(|row| row["service"] == "db").unwrap();
     assert_eq!(report["union_ms"], 5000.);
     assert_eq!(report["coverage_pct"], 100.);
     assert_eq!(db["union_ms"], 4200.);
     assert_eq!(db["coverage_pct"], 84.);
     assert_eq!(db["total_ms"], 6600.);
-    assert_eq!(summary["trace_analysis"]["quality"]["inferred_start"], 3);
+    assert_eq!(summary["trace_analysis"]["quality"]["inferred_start"], 1);
     assert_eq!(summary["trace_analysis"]["quality"]["clock_skew"], 0);
 }
 

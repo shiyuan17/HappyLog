@@ -1,10 +1,11 @@
 /*
  * HappyLog design tokens
  * primitive -> semantic -> component -> product
- * Components should consume the highest applicable layer. Legacy names at the
- * end exist only for incremental migration; --mint is not a semantic token.
+ * Components should consume the highest applicable layer. Legacy bridge names
+ * at the end exist only for incremental migration and carry no new intent.
  */
-:root {
+/* Theme-scoped so var() inside component/bridge tokens resolves against .app.light. */
+:root, .app {
   /* primitive: typography, geometry, motion */
   --hl-font-sans: Inter, "PingFang SC", "Microsoft YaHei", sans-serif;
   --hl-font-mono: Jet, "SF Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
@@ -62,6 +63,16 @@
   --hl-chart-6: #7eb1fa;
   --hl-chart-7: #e18bd0;
   --hl-chart-8: #9ccf59;
+  /* primitive: ANSI terminal background palette */
+  --hl-ansi-black: #111111;
+  --hl-ansi-red: #a53037;
+  --hl-ansi-green: #148148;
+  --hl-ansi-yellow: #a87a18;
+  --hl-ansi-blue: #2048aa;
+  --hl-ansi-magenta: #85369b;
+  --hl-ansi-cyan: #0b8590;
+  --hl-ansi-white: #dddddd;
+  --hl-mask-opaque: #000000;
 
   /* semantic: dark theme */
   color-scheme: dark;
@@ -91,6 +102,10 @@
   --hl-color-violet: #ad9af8;
   --hl-color-selection: #203659;
   --hl-color-wash: #182942;
+  --hl-color-mark-solid: #f5ba61;
+  --hl-color-mark-solid-text: #181922;
+  --hl-color-mark-event: #f6c17740;
+  --hl-color-mark-event-text: #ffd580;
 
   /* semantic: log level */
   --hl-color-log-debug: #adb8ce;
@@ -153,6 +168,13 @@
   --hl-analysis-metrics-columns: 4;
   --hl-analysis-chart-min-height: 128px;
   --hl-chart-max-height: 32vh;
+  /* product: stable persisted highlight palette (hex values are stored in user rules) */
+  --hl-highlight-coral: #ff6b6b;
+  --hl-highlight-orange: #ffa94d;
+  --hl-highlight-yellow: #ffd43b;
+  --hl-highlight-green: #69db7c;
+  --hl-highlight-blue: #4dabf7;
+  --hl-highlight-violet: #da77f2;
 
   /* legacy bridge: never use for new semantic intent */
   --bg: var(--hl-color-canvas);
@@ -168,7 +190,6 @@
   --secondary: var(--hl-color-text-secondary);
   --muted: var(--hl-color-text-muted);
   --faint: var(--hl-color-text-faint);
-  --mint: var(--hl-color-action-text);
   --red: var(--hl-color-danger);
   --amber: var(--hl-color-warning);
   --blue: var(--hl-color-info);
@@ -206,6 +227,10 @@
   --hl-color-violet: #6d46c6;
   --hl-color-selection: #e6eeff;
   --hl-color-wash: #f0f5ff;
+  --hl-color-mark-solid: #edac40;
+  --hl-color-mark-solid-text: #181922;
+  --hl-color-mark-event: #ffe5a3;
+  --hl-color-mark-event-text: #704000;
   --hl-color-log-debug: #66758c;
   --hl-color-log-info: #2766f2;
   --hl-color-log-warn: #a55e00;
@@ -240,7 +265,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root, .app {
     --hl-motion-fast: 1ms;
     --hl-motion-normal: 1ms;
   }

@@ -1,11 +1,11 @@
 .live-controls{grid-column:1/-1;min-width:0}
 .live-controls small{padding:0;display:block;overflow-wrap:anywhere}
-.live-controls b{font-size:12px;font-weight:500;color:var(--mint)}
+.live-controls b{font-size:12px;font-weight:500;color:var(--hl-color-action-text)}
 .live-controls strong{display:block;overflow-wrap:anywhere;font-weight:400}
 .live-controls>div:last-child{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .live-controls button,.live-bar button{font-size:12px;color:var(--secondary);gap:3px;padding:4px 6px;border:1px solid var(--border);border-radius:5px}
 .live-controls svg.tabler-icon{width:12px;height:12px}
-.live-bar{padding:4px var(--pad);display:flex;align-items:center;gap:8px;background:var(--wash);font-size:12px;color:var(--mint);flex:none}
+.live-bar{padding:4px var(--pad);display:flex;align-items:center;gap:8px;background:var(--wash);font-size:12px;color:var(--hl-color-action-text);flex:none}
 .live-bar small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .live-bar{flex-wrap:wrap}
 .live-bar button:first-of-type{margin-left:auto}

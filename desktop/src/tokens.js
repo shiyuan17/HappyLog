@@ -14,6 +14,16 @@ export const CHART_SERIES = Object.freeze([
   'var(--hl-chart-8)',
 ])
 export const TRACE_COLORS = CHART_SERIES
+// These stable hex values are persisted in user highlight rules and mirrored by
+// the product tokens in tokens.css. Do not rename them when themes change.
+export const HIGHLIGHT_COLORS = Object.freeze([
+  '#ff6b6b',
+  '#ffa94d',
+  '#ffd43b',
+  '#69db7c',
+  '#4dabf7',
+  '#da77f2',
+])
 export const LATENCY_COLORS = Object.freeze({
   fast: 'var(--hl-color-duration-fast)',
   normal: 'var(--hl-color-duration-normal)',

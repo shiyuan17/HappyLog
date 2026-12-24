@@ -265,7 +265,8 @@ impl Library {
         let histogram_enabled = ["duration", "latency", "elapsed", "took", "cost", "ms"]
             .iter()
             .any(|marker| field.to_ascii_lowercase().contains(marker));
-        let mut bins = vec![BoundedSample::default(); output.summary["bins"].as_array().map_or(0, Vec::len)];
+        let mut bins =
+            vec![BoundedSample::default(); output.summary["bins"].as_array().map_or(0, Vec::len)];
         let mut outcomes = vec![OutcomeBin::default(); bins.len()];
         let mut groups = BTreeMap::<String, BoundedSample>::new();
         let mut http_operations = BTreeMap::<String, BoundedSample>::new();
@@ -287,12 +288,15 @@ impl Library {
                 let outcome = OutcomeBin::from_event(&event);
                 outcome_total.add(&outcome);
                 if let Some(stamp) = event.order
-                    && let Some(bin) = outcomes.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
+                    && let Some(bin) =
+                        outcomes.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
                 {
                     bin.add(&outcome);
                     timed_matched += 1;
                 }
-                let Some(value) = filter::value(&event, field).and_then(|value| filter::number(&value)) else {
+                let Some(value) =
+                    filter::value(&event, field).and_then(|value| filter::number(&value))
+                else {
                     missing += 1;
                     return Ok(());
                 };
@@ -313,7 +317,8 @@ impl Library {
                     omitted_groups += 1;
                 }
                 if let Some(stamp) = event.order
-                    && let Some(bin) = bins.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
+                    && let Some(bin) =
+                        bins.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
                 {
                     bin.push(value);
                     if histogram_enabled {
@@ -333,7 +338,11 @@ impl Library {
                     histogram.push(value);
                 }
                 if let Some((kind, label)) = operation_of(&event) {
-                    let operations = if kind == "http" { &mut http_operations } else { &mut sql_operations };
+                    let operations = if kind == "http" {
+                        &mut http_operations
+                    } else {
+                        &mut sql_operations
+                    };
                     if operations.contains_key(&label) {
                         operations.entry(label).or_default().push(value);
                     } else if operations.len() < MAX_METRIC_GROUPS {
@@ -400,8 +409,7 @@ impl Library {
                 })
         });
         ranked.truncate(top_n);
-        let approximate = bins.iter().any(BoundedSample::is_approximate)
-            || group_approximate;
+        let approximate = bins.iter().any(BoundedSample::is_approximate) || group_approximate;
         let operations_approximate = http_operations
             .values()
             .chain(sql_operations.values())
@@ -431,7 +439,10 @@ impl Library {
                 row.value()
             })
             .collect::<Vec<_>>();
-        let mut slowest = slowest.into_iter().map(|item| item.data).collect::<Vec<_>>();
+        let mut slowest = slowest
+            .into_iter()
+            .map(|item| item.data)
+            .collect::<Vec<_>>();
         slowest.sort_by(|left, right| {
             right["value"]
                 .as_f64()
@@ -445,49 +456,47 @@ impl Library {
             || omitted_operations > 0
             || approximate
             || output.summary["missing"].as_u64().unwrap_or_default() > 0;
-        Ok(privacy::public(
-            json!({
-                "field":field,
-                "group_by":group,
-                "origin":origin,
-                "width":width,
-                "bins":bins,
-                "groups":ranked,
-                "groups_total":groups_total,
-                "groups_truncated":omitted_groups > 0,
-                "sample": {
-                    "matched": matched,
-                    "valid": valid,
-                    "invalid": invalid,
-                    "missing": missing,
-                    "approximate": approximate || operations_approximate,
-                    "incomplete": incomplete,
-                    "sample_limit": SAMPLE_LIMIT,
-                    "group_limit": MAX_METRIC_GROUPS,
-                },
-                "histogram": histogram.enabled(histogram_enabled),
-                "heatmap": if histogram_enabled {
-                    json!({
-                        "bands":["<25 ms","25–100 ms","100 ms–1 s","≥1 s"],
-                        "cells":heatmap,
-                        "max":heatmap_max,
-                    })
-                } else {
-                    Value::Null
-                },
-                "operations": {
-                    "http":http,
-                    "sql":sql,
-                    "truncated":omitted_operations > 0,
-                },
-                "outcomes": {
-                    "bins": outcomes,
-                    "total": outcome_total.value_without_stamp(),
-                    "untimed": matched.saturating_sub(timed_matched),
-                },
-                "slowest": slowest,
-            }),
-        ))
+        Ok(privacy::public(json!({
+            "field":field,
+            "group_by":group,
+            "origin":origin,
+            "width":width,
+            "bins":bins,
+            "groups":ranked,
+            "groups_total":groups_total,
+            "groups_truncated":omitted_groups > 0,
+            "sample": {
+                "matched": matched,
+                "valid": valid,
+                "invalid": invalid,
+                "missing": missing,
+                "approximate": approximate || operations_approximate,
+                "incomplete": incomplete,
+                "sample_limit": SAMPLE_LIMIT,
+                "group_limit": MAX_METRIC_GROUPS,
+            },
+            "histogram": histogram.enabled(histogram_enabled),
+            "heatmap": if histogram_enabled {
+                json!({
+                    "bands":["<25 ms","25–100 ms","100 ms–1 s","≥1 s"],
+                    "cells":heatmap,
+                    "max":heatmap_max,
+                })
+            } else {
+                Value::Null
+            },
+            "operations": {
+                "http":http,
+                "sql":sql,
+                "truncated":omitted_operations > 0,
+            },
+            "outcomes": {
+                "bins": outcomes,
+                "total": outcome_total.value_without_stamp(),
+                "untimed": matched.saturating_sub(timed_matched),
+            },
+            "slowest": slowest,
+        })))
     }
 }
 
@@ -620,7 +629,8 @@ impl Histogram {
             .iter()
             .enumerate()
             .map(|(index, (upper, label))| {
-                let bucket = json!({"lower":lower,"upper":upper,"label":label,"count":self.counts[index]});
+                let bucket =
+                    json!({"lower":lower,"upper":upper,"label":label,"count":self.counts[index]});
                 lower = *upper;
                 bucket
             })
@@ -647,7 +657,12 @@ impl OutcomeBin {
         let outcome = event
             .fields
             .iter()
-            .find(|(key, _)| matches!(key.to_lowercase().as_str(), "result" | "outcome" | "success"))
+            .find(|(key, _)| {
+                matches!(
+                    key.to_lowercase().as_str(),
+                    "result" | "outcome" | "success"
+                )
+            })
             .map(|(_, value)| value.to_lowercase())
             .unwrap_or_default();
         let failed = status.is_some_and(|code| code >= 500)
@@ -716,7 +731,10 @@ fn operation_of(event: &Event) -> Option<(&'static str, String)> {
             .get("method")
             .map(|value| format!("{} ", value.to_uppercase()))
             .unwrap_or_default();
-        let label = format!("{method}{route}").chars().take(240).collect::<String>();
+        let label = format!("{method}{route}")
+            .chars()
+            .take(240)
+            .collect::<String>();
         Some(("http", privacy::display("route", &label)))
     } else if kind == "sql" || kind.contains("database") {
         let statement = event

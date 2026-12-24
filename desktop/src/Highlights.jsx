@@ -1,7 +1,8 @@
 import React,{createContext,useContext,useState} from 'react'
 import {Panel} from './Tools'
+import {HIGHLIGHT_COLORS} from './tokens.js'
 
-const colors=['#ff6b6b','#ffa94d','#ffd43b','#69db7c','#4dabf7','#da77f2']
+const colors=HIGHLIGHT_COLORS
 const blank={text:'',regex:false,sensitive:false,color:colors[0],enabled:true}
 export const HighlightContext=createContext([])
 function matcher(rule){

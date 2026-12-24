@@ -126,12 +126,12 @@ function TraceTable({tree,indices,selected,select,serviceColor,from}){
   </div>
 }
 function tokenColor(element,value){
-  let current=value||'',steps=0
+  let current=value||'var(--hl-color-text-muted)',steps=0
   while(current.startsWith('var(')&&steps++<8){
     const end=current.lastIndexOf(')'),fallback=current.slice(4,end).split(',')[0].trim()
     current=getComputedStyle(element).getPropertyValue(fallback).trim()
   }
-  return current.startsWith('var(')||!current?'#8c98a9':current
+  return current.startsWith('var(')||!current?'transparent':current
 }
 function translucent(color,alpha){
   const value=color.trim()
@@ -175,6 +175,8 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
     const focus=tokenColor(element,styles.getPropertyValue('--hl-color-focus'))
     const info=tokenColor(element,styles.getPropertyValue('--hl-color-info'))
     const annotation=tokenColor(element,styles.getPropertyValue('--hl-color-violet'))
+    const tracePalette=new Map(TRACE_COLORS.map(color=>[color,tokenColor(element,color)]))
+    const latencyPalette=Object.fromEntries(Object.entries(LATENCY_COLORS).map(([key,color])=>[key,tokenColor(element,color)]))
     context.clearRect(0,0,rect.width,rect.height)
     context.fillStyle=panel
     context.fillRect(0,0,rect.width,rect.height)
@@ -199,8 +201,8 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
     }
     const nextHits=[]
     for(const item of spans){
-      const trace=tokenColor(element,colorOf(nameOf(item.node)))
-      const latency=tokenColor(element,LATENCY_COLORS[latencyBand(item.ms??0)])
+      const trace=tracePalette.get(colorOf(nameOf(item.node)))
+      const latency=latencyPalette[latencyBand(item.ms??0)]
       const left=Math.max(0,Math.min(rect.width-2,(item.start-from)*rect.width/span))
       const right=Math.min(rect.width,Math.max(left+2,left+(item.ms??0)*rect.width/span))
       const top=AXIS_HEIGHT+item.depth*TRACE_LANE_HEIGHT+1,barHeight=TRACE_LANE_HEIGHT-3
@@ -287,7 +289,7 @@ function FlameChart({tree,visible,from,span,zoom,selected,select}){
   return <div className="flame-stage">
     <canvas ref={canvas} className="flame-canvas" style={{height:height+'px'}} tabIndex="0" role="img"
       aria-label={`真实时间轴 Flame Chart，${spans.length} 个 Span，${points.length} 个事件或注释。方向键选择节点。`}
-      data-span-count={spans.length} data-point-count={points.length} data-hover-index={hover?.index??''}
+      data-span-count={spans.length} data-point-count={points.length} data-hover-index={hover?.position??''}
       onPointerMove={move} onPointerLeave={()=>setHover(null)} onClick={event=>{const hit=locate(event);if(hit)select(hit.position)}} onKeyDown={key}/>
     {hover&&<div className="flame-tooltip" role="tooltip" style={{left:hover.left+'px',top:hover.top+'px'}}>
       <b>{nameOf(hits.current.find(hit=>hit.position===hover.position)?.item.node||{})}</b>
@@ -348,6 +350,7 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
   const span=Math.max(until-from,1)
   const water=useRef(null)
   const [view,setView]=useState('waterfall')
+  const [expanded,toggleViews]=useState(!compact)
   const [zoom,scale]=useState(1)
   const [selected,select]=useState(null)
   const [service,filterService]=useState('')
@@ -377,7 +380,8 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
   function pick(index){select(index===selected?null:index)}
   const scaled={width:compact?'100%':zoom*100+'%',minWidth:compact?0:(view==='flame'?560:540)}
   const first=Math.min(start,Math.max(0,visible.length-1)),last=Math.min(visible.length,Math.max(end,first+1))
-  return <section className={compact?'waterfall compact-trace':'waterfall'} data-view={view}>
+  return <section className={(compact?'waterfall compact-trace':'waterfall')+(compact&&expanded?' expanded':'')} data-view={view}>
+    {compact&&<button className="trace-expand" aria-expanded={expanded} onClick={()=>toggleViews(!expanded)}>{expanded?'收起 Trace 视图':'展开 Trace 视图'}</button>}
     <div className="trace-summary" aria-label="Trace 语义摘要">
       <span><small>Trace 时间轴</small><b>{duration(elapsed)}</b></span>
       <span><small>Span</small><b>{quality.timed??tree.filter(node=>recordType(node)==='span').length}</b></span>
@@ -386,7 +390,7 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
       <span className="trace-explanation">区间并集计时 · 非 CPU 占用 · 自身耗时 = 区间耗时 − 直接子 Span 并集</span>
     </div>
     {warningLabels.length>0&&<div className="quality-line" role="status">{warningLabels.map(([,label])=><span key={label}>{label}</span>)}</div>}
-    <div className="trace-toolbar lineup">
+    <div className="trace-toolbar">
       <div className="trace-views" role="tablist" aria-label="Trace 视图">
         {VIEWS.map(([key,label])=><button role="tab" key={key} aria-selected={view===key} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</button>)}
       </div>
@@ -428,7 +432,7 @@ export default function Waterfall({summary,files,rows,Proof,compact=false}){
         {visible.length===0&&<p className="chart-empty water-empty">当前搜索或筛选下没有可显示的 Span。</p>}
       </div>
     </div>}
-    {view==='flame'&&<div className="flame-scroll" aria-label="真实时间轴 Flame Chart">
+    {view==='flame'&&<div className="flame-scroll" aria-label="Flame Chart 滚动区域">
       <div className="flame-width" style={scaled}><FlameChart {...{tree,visible,from,span,zoom,selected,select:pick}}/></div>
     </div>}
     {view==='spans'&&<TraceTable tree={tree} indices={visible} selected={selected} select={pick} serviceColor={colorOf} from={from}/>}

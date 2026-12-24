@@ -69,6 +69,11 @@ function Histogram({histogram,apply,data}){
   const max=Math.max(1,histogram.max||0)
   const gap=8,width=560/buckets.length
   const color=bucket=>bucket.upper==null||bucket.upper>1000?'var(--hl-color-duration-critical)':bucket.upper>100?'var(--hl-color-duration-slow)':bucket.upper>25?'var(--hl-color-duration-normal)':'var(--hl-color-duration-fast)'
+  const condition=(bucket,index)=>{
+    const lower=Number(bucket.lower??0),parts=[index===0?`duration >= ${lower}ms`:`duration > ${lower}ms`]
+    if(bucket.upper!=null)parts.push(`duration <= ${Number(bucket.upper)}ms`)
+    return parts.join(' AND ')
+  }
   const active=hover==null?null:buckets[hover]
   return <div className="histogram-view">
     <svg aria-label="耗时直方图" viewBox="0 0 600 176" role="img">
@@ -76,14 +81,15 @@ function Histogram({histogram,apply,data}){
       {buckets.map((bucket,index)=>{
         const bar=Math.max(bucket.count?2:0,bucket.count*125/max)
         const x=36+index*width
-        return <rect key={bucket.label} tabIndex="0" aria-label={`${bucket.label}：${bucket.count} 条`} x={x+gap/2} y={150-bar} width={Math.max(2,width-gap)} height={bar} rx="2" fill={color(bucket)} opacity={hover==null||hover===index?1:.45} onPointerEnter={()=>setHover(index)} onPointerLeave={()=>setHover(null)} onFocus={()=>setHover(index)} onBlur={()=>setHover(null)} onClick={()=>{
-          const first=data.bins.find(bin=>(bin[data.sample?.field]??0)>0)
-          if(first)apply({range:[data.origin,data.origin+data.width]})
+        return <rect key={bucket.label} tabIndex="0" role="button" aria-label={`${bucket.label}：${bucket.count} 条，点击按此耗时范围筛选`} x={x+gap/2} y={150-bar} width={Math.max(2,width-gap)} height={bar} rx="2" fill={color(bucket)} opacity={hover==null||hover===index?1:.45} onPointerEnter={()=>setHover(index)} onPointerLeave={()=>setHover(null)} onFocus={()=>setHover(index)} onBlur={()=>setHover(null)} onClick={()=>{
+          if(bucket.count)apply({intersectExpression:condition(bucket,index)})
+        }} onKeyDown={event=>{
+          if(bucket.count&&(event.key==='Enter'||event.key===' ')){event.preventDefault();apply({intersectExpression:condition(bucket,index)})}
         }}/>
       })}
       {[0,3,6,9,12].map(index=><text key={index} x={36+index*width+width/2} y="166" textAnchor="middle" fill="var(--hl-chart-axis)" fontSize="10">{buckets[index]?.label??''}</text>)}
     </svg>
-    <small role="status">{active?<><b>{active.label}</b> · {active.count} 条 · 占有效样本 {number(active.count*100/total)}%</>:'横轴为耗时分桶，纵轴为样本数；空桶是真实零值。'}</small>
+    <small role="status">{active?<><b>{active.label}</b> · {active.count} 条 · 占有效样本 {number(active.count*100/total)}% · 点击柱应用耗时范围</>:'横轴为耗时分桶，纵轴为样本数；空桶是真实零值。'}</small>
   </div>
 }
 

@@ -450,9 +450,24 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   })
   const update=patch=>setEdits({...edits,...patch})
   useEffect(()=>{if(applied===initial){setPanel('');setEdits(null);setFind(null)}},[applied])
-  async function apply(patch){
+  async function apply(incoming){
+    const {intersectExpression,...patch}=incoming
     const next={...draft,...patch}
-    if(await submit('expression' in patch?combined(next,patch.expression):next))setPanel('')
+    let manual=patch.expression
+    if(intersectExpression){
+      const current=next.manualExpression??next.expression??''
+      let quote='',split=current.length
+      for(let index=0;index<current.length;index++){
+        const character=current[index]
+        if(character==='\\'){index++;continue}
+        if(quote){if(character===quote)quote='';continue}
+        if(character==='"'||character==="'"){quote=character;continue}
+        if(character==='|'){split=index;break}
+      }
+      const base=current.slice(0,split).trim(),tail=current.slice(split)
+      manual=(base?`(${base}) AND (${intersectExpression})`:intersectExpression)+tail
+    }
+    if(await submit(manual!=null?combined(next,manual):next))setPanel('')
   }
   async function locate(direction){
     if(!term.text||progress)return

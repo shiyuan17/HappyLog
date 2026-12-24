@@ -2,7 +2,7 @@
 .phase-tools{min-width:max-content}
 .session-strip{flex:none;gap:4px;min-width:0;padding:3px var(--pad);background:var(--side);overflow-x:auto;scrollbar-width:thin}
 .session-tab{flex:none;border-radius:6px;background:var(--bg)}
-.session-tab:has([aria-pressed=true]),.phase-actions button[aria-pressed=true],.phase-list button[aria-pressed=true]{background:var(--active);color:var(--mint)}
+.session-tab:has([aria-pressed=true]),.phase-actions button[aria-pressed=true],.phase-list button[aria-pressed=true]{background:var(--active);color:var(--hl-color-action-text)}
 .session-tab button:first-child{height:30px;padding-left:10px}
 .session-tab span,.recent span{overflow:hidden;text-overflow:ellipsis;max-width:160px}
 .session-strip>.icon{position:sticky;right:0;background:var(--side)}
@@ -17,7 +17,7 @@ dialog.tools.phase-panel{width:min(590px,96vw);overflow-wrap:anywhere}
 .phase-panel .preferences{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px}
 .phase-panel .preferences label{font-size:13px;gap:4px}
 .phase-panel input:not([type=checkbox]),.phase-panel select{width:100%;min-width:0;padding:6px 9px;background:var(--bg);border:1px solid var(--border);border-radius:6px;height:36px}
-.phase-panel input:focus{outline:1px solid var(--mint)}
+.phase-panel input:focus{outline:1px solid var(--hl-color-action-text)}
 .phase-panel .privacy,.phase-panel p,.phase-panel pre,.phase-panel textarea{margin:12px 0}
 .phase-panel pre{padding:10px;background:var(--bg);max-height:35vh;overflow:auto}
 .phase-panel [role=alert]{color:var(--red)}

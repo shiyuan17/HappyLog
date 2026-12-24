@@ -71,9 +71,8 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
         let declared_start = node["start"].as_i64();
         let inferred = node["start_inferred"].as_bool().unwrap_or(false)
             || node["timing_source"].as_str() == Some("inferred");
-        let computed_start = finish.and_then(|end| {
-            reported.map(|ms| end.saturating_sub((ms * 1_000.).round() as i64))
-        });
+        let computed_start = finish
+            .and_then(|end| reported.map(|ms| end.saturating_sub((ms * 1_000.).round() as i64)));
         let start = declared_start.or(computed_start);
         let kind = text(node, "kind").unwrap_or_default().to_ascii_lowercase();
         let annotation = matches!(
@@ -166,7 +165,11 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
         } else {
             "reported"
         });
-        node["finish_source"] = json!(if finish.is_some() { "reported_timestamp" } else { "missing" });
+        node["finish_source"] = json!(if finish.is_some() {
+            "reported_timestamp"
+        } else {
+            "missing"
+        });
         node["missing_duration"] = json!(record_type == "span" && interval.is_none());
         node["has_interval"] = json!(interval.is_some());
         if let (Some(end), Some(interval)) = (finish, interval) {
@@ -288,8 +291,14 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
             continue;
         };
         let list = &children[index];
-        timed_children += list.iter().filter(|child| intervals[**child].is_some()).count();
-        untimed_children += list.iter().filter(|child| intervals[**child].is_none()).count();
+        timed_children += list
+            .iter()
+            .filter(|child| intervals[**child].is_some())
+            .count();
+        untimed_children += list
+            .iter()
+            .filter(|child| intervals[**child].is_none())
+            .count();
         let mut ranges = Vec::with_capacity(list.len());
         for child in list {
             if let Some(child) = intervals[*child] {
@@ -302,9 +311,8 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
         let covered = union_us(ranges) as f64 / 1_000.;
         nodes[index]["child_union_ms"] = json!(covered);
         nodes[index]["self_ms"] = json!((owner.ms() - covered).max(0.));
-        nodes[index]["self_coverage_complete"] = json!(
-            list.iter().all(|child| intervals[*child].is_some())
-        );
+        nodes[index]["self_coverage_complete"] =
+            json!(list.iter().all(|child| intervals[*child].is_some()));
         nodes[index]["children_count"] = json!(list.len());
         nodes[index]["has_children"] = json!(!list.is_empty());
     }
@@ -323,9 +331,8 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
         }
         let mut node = nodes[index].clone();
         node["parent_index"] = json!(parent_index);
-        node["parent_ms"] = json!(
-            parent_index.and_then(|parent: usize| nodes[parent]["ms"].as_f64())
-        );
+        node["parent_ms"] =
+            json!(parent_index.and_then(|parent: usize| nodes[parent]["ms"].as_f64()));
         node["depth"] = json!(depth);
         flat.push(node);
         stack.extend(
@@ -340,8 +347,16 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
 
     let all_intervals = intervals.iter().flatten().copied().collect::<Vec<_>>();
     let trace_union = union_us(all_intervals);
-    let from = intervals.iter().flatten().map(|interval| interval.start).min();
-    let until = intervals.iter().flatten().map(|interval| interval.finish).max();
+    let from = intervals
+        .iter()
+        .flatten()
+        .map(|interval| interval.start)
+        .min();
+    let until = intervals
+        .iter()
+        .flatten()
+        .map(|interval| interval.finish)
+        .max();
 
     let mut services = BTreeMap::<String, ServiceStat>::new();
     for (index, node) in nodes.iter().enumerate() {

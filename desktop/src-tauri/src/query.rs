@@ -1330,15 +1330,41 @@ impl Output {
                 };
                 let end = row["stamp"].as_i64();
                 let ms = row["ms"].as_f64();
-                let begin = end
+                let computed_start = end
                     .zip(ms)
                     .map(|(stamp, ms)| stamp.saturating_sub((ms * 1000.).round() as i64));
+                let parser = self
+                    .sources
+                    .iter()
+                    .find(|source| source.id == row["id"].as_u64().unwrap_or_default() as u32)
+                    .map(|source| &source.parser);
+                let finish_time = row["time"].as_str();
+                let declared_start = parser.zip(finish_time).and_then(|(parser, finish)| {
+                    [
+                        "start",
+                        "start_time",
+                        "startTime",
+                        "started_at",
+                        "startedAt",
+                        "begin",
+                        "begin_time",
+                        "beginTime",
+                        "timestamp.start",
+                        "event.start",
+                    ]
+                    .iter()
+                    .find_map(|key| {
+                        field(&[*key]).and_then(|value| parser.trace_start(value, finish))
+                    })
+                });
+                let begin = declared_start.or(computed_start);
+                let inferred = declared_start.is_none() && computed_start.is_some() && ms.is_some();
                 let clean = crate::privacy::public(row.clone());
                 let safe = |keys: &[&str]| {
                     keys.iter()
                         .find_map(|key| clean["fields"][*key].as_str().filter(|s| !s.is_empty()))
                 };
-                nodes.push(json!({"id":row["id"],"line":row["line"],"span":safe(&["span","spanId","span_id"]),"parent":safe(&["parent","parentSpanId","parent_span_id"]),"service":clean["service"],"level":clean["level"],"message":clean["message"],"kind":clean["fields"]["kind"],"ms":ms,"start":begin,"start_inferred":begin.is_some()&&ms.is_some(),"stamp":end,"finish":end}));
+                nodes.push(json!({"id":row["id"],"line":row["line"],"span":safe(&["span","spanId","span_id"]),"parent":safe(&["parent","parentSpanId","parent_span_id"]),"service":clean["service"],"level":clean["level"],"message":clean["message"],"kind":clean["fields"]["kind"],"ms":ms,"start":begin,"start_inferred":inferred,"stamp":end,"finish":end}));
                 insert.execute(params![
                     field(&["span", "spanId", "span_id"]),
                     ms,

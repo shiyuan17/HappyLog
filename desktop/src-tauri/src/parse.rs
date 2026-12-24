@@ -316,6 +316,35 @@ impl Parser {
             .single()
     }
 
+    // Resolve an explicit trace start against the record's own finish time.
+    // Time-only fields borrow the finish date and UTC offset (including across
+    // midnight); full timestamps and epoch values keep their declared instant.
+    pub(crate) fn trace_start(&self, value: &str, finish: &str) -> Option<i64> {
+        let declared = self.timestamp(value.trim())?;
+        let time_only = value.contains(':')
+            && !value.contains('-')
+            && !value.contains('/')
+            && !value.contains(' ')
+            && !value.contains('T');
+        let resolved = if time_only {
+            let end = self.timestamp(finish)?;
+            let offset = *end.offset();
+            let time = declared.naive_local().time();
+            let mut local = end.with_timezone(&offset).date_naive().and_time(time);
+            if local > end.with_timezone(&offset).naive_local() {
+                local -= chrono::Duration::days(1);
+            }
+            offset.from_local_datetime(&local).single()?
+        } else {
+            declared
+        };
+        Some(
+            resolved
+                .timestamp_micros()
+                .saturating_add(self.rule.time_shift_ms.saturating_mul(1000)),
+        )
+    }
+
     pub fn event(&self, id: u32, line: u64, end: u64, offset: u64, raw: String) -> Event {
         let original = raw.contains('\x1b').then(|| crate::strip_ansi(&raw));
         let raw_text = raw;
