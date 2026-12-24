@@ -3,6 +3,8 @@ use regex::RegexBuilder;
 use rusqlite::{Connection, params, types::Value as Key};
 use serde::Deserialize;
 use serde_json::{Value, json};
+mod duration;
+mod groups;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -124,6 +126,41 @@ impl Query {
     }
 }
 impl Library {
+    pub(crate) fn query_storage(&self) -> (u64, usize) {
+        let mut files = std::collections::HashSet::new();
+        let mut indexes = 0;
+        let mut bytes = 0;
+        let mut include = |file: &tempfile::NamedTempFile| {
+            if files.insert(file.path().to_owned()) {
+                bytes += file.as_file().metadata().map_or(0, |info| info.len());
+                true
+            } else {
+                false
+            }
+        };
+        if let Some(base) = &self.base {
+            include(&base.cache.file);
+            indexes += base.cache.numeric.index_bytes();
+            indexes += base
+                .cache
+                .groups
+                .as_ref()
+                .map_or(0, groups::Groups::index_bytes);
+        }
+        for (_, output) in self.queries.iter().filter_map(|slot| slot.current.as_ref()) {
+            let output = output.lock().unwrap();
+            if let Some(cache) = &output.cache
+                && include(&cache.file)
+            {
+                indexes += cache.numeric.index_bytes();
+                indexes += cache.groups.as_ref().map_or(0, groups::Groups::index_bytes);
+            }
+            if let Some(scratch) = &output._scratch {
+                include(scratch);
+            }
+        }
+        (bytes, indexes)
+    }
     pub fn refresh_live_query(&mut self, token: u64) -> Result<Value> {
         self.live_status();
         let Ok(mut output) = self.result(token) else {
@@ -297,9 +334,16 @@ fn key(event: &Event, field: &str) -> Key {
     }
 }
 
+struct Cache {
+    file: Arc<tempfile::NamedTempFile>,
+    groups: Option<groups::Groups>,
+    sparse: Option<Arc<duration::Sparse>>,
+    numeric: duration::NumericOrder,
+    summary: Value,
+}
 #[derive(Default)]
 struct Job {
-    cache: Option<Arc<tempfile::NamedTempFile>>,
+    cache: Option<Arc<Cache>>,
     ids: Vec<u32>,
     cancelled: Arc<AtomicBool>,
     progress: Mutex<Value>,
@@ -308,7 +352,7 @@ struct Job {
 pub(crate) struct Output {
     pub(crate) db: Connection,
     _scratch: Option<Arc<tempfile::NamedTempFile>>,
-    cache: Option<Arc<tempfile::NamedTempFile>>,
+    cache: Option<Arc<Cache>>,
     pub(crate) sources: Vec<Arc<Source>>,
     pub(crate) summary: Value,
     pattern: Option<regex::Regex>,
@@ -354,7 +398,7 @@ impl Drop for Queries {
 
 pub(crate) struct Base {
     sources: Vec<std::sync::Weak<Source>>,
-    file: Arc<tempfile::NamedTempFile>,
+    cache: Arc<Cache>,
 }
 
 impl Base {
@@ -399,7 +443,7 @@ impl Library {
             .base
             .as_ref()
             .filter(|base| base.matches(&sources))
-            .map(|base| base.file.clone());
+            .map(|base| base.cache.clone());
         let job = Arc::new(Job {
             cache,
             ids: query.ids.clone(),
@@ -546,10 +590,10 @@ impl Library {
                 message
             }
         })?;
-        if let Some(file) = &output.cache {
+        if let Some(cache) = &output.cache {
             self.base = Some(Base {
                 sources: output.sources.iter().map(Arc::downgrade).collect(),
-                file: file.clone(),
+                cache: cache.clone(),
             });
         }
         let summary = output.summary.clone();
@@ -609,6 +653,120 @@ impl Library {
 }
 
 pub(crate) type Fallible<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+struct BatchInsert<'db> {
+    statement: rusqlite::Statement<'db>,
+    bound: usize,
+}
+impl<'db> BatchInsert<'db> {
+    fn new(db: &'db Connection) -> Fallible<Self> {
+        let rows = ["(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"; 32].join(",");
+        let statement = db.prepare(&format!(
+            "INSERT INTO matches SELECT * FROM (VALUES {rows}) WHERE column2 IS NOT NULL"
+        ))?;
+        Ok(Self {
+            statement,
+            bound: 0,
+        })
+    }
+
+    fn push(&mut self, row: &[&dyn rusqlite::ToSql]) -> Fallible<()> {
+        for value in row {
+            self.bound += 1;
+            self.statement.raw_bind_parameter(self.bound, *value)?;
+        }
+        if self.bound == self.statement.parameter_count() {
+            self.statement.raw_execute()?;
+            self.statement.clear_bindings();
+            self.bound = 0;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Fallible<()> {
+        if self.bound != 0 {
+            self.statement.raw_execute()?;
+        }
+        Ok(())
+    }
+}
+fn check_capacity(rows: u64, quota: u64) -> Fallible<()> {
+    let minimum = rows.saturating_mul(20);
+    if minimum > quota {
+        return Err(format!(
+            "已定位 {rows} 条记录，字段库至少需要 {} MiB，当前单库配额为 {} MiB。请缩小来源范围或在设置中调整缓存配额，仍可浏览和搜索原文。",
+            minimum.div_ceil(1 << 20), quota >> 20
+        ).into());
+    }
+    Ok(())
+}
+
+#[test]
+fn capacity_preflight_respects_single_database_quota() {
+    assert!(check_capacity(20_000_000, 2048 << 20).is_ok());
+    assert!(check_capacity(200_000_000, 2048 << 20).is_err());
+    assert!(check_capacity(200_000_000, 16384 << 20).is_ok());
+}
+
+fn rank_cached(
+    db: &Connection,
+    query: &Query,
+    filtered: bool,
+    count: u64,
+    duration_order: bool,
+) -> Fallible<()> {
+    let projection = "item.source,item.line,item.offset,item.hit,item.stamp,item.level IN ('ERROR','FATAL') AS fault,item.end_line";
+    if !filtered && query.sort.is_empty() {
+        db.execute_batch(&format!(
+            "CREATE TEMP VIEW ranked AS SELECT item.rowid AS rowid,{projection} FROM base.matches item"
+        ))?;
+        return Ok(());
+    }
+    let (positions, key) = if duration_order {
+        ("base.matches", "duration_row(pos.rowid)")
+    } else if query.sort.is_empty() {
+        ("base.matches", "selected_row(pos.rowid)")
+    } else {
+        let sort_key = |field: &str| match field {
+            "duration" => "item.ms",
+            "time" => "item.stamp",
+            "service" => "nullif(item.service,'')",
+            "trace" => "nullif(item.trace,'')",
+            "level" => {
+                "CASE item.level WHEN 'TRACE' THEN 0 WHEN 'DEBUG' THEN 1 WHEN 'INFO' THEN 2 WHEN 'WARN' THEN 3 WHEN 'ERROR' THEN 4 WHEN 'FATAL' THEN 5 END"
+            }
+            _ => "NULL",
+        };
+        let secondary = if query.second.is_empty() && query.sort != "time" {
+            "time"
+        } else {
+            &query.second
+        };
+        let direction = |desc| if desc { "DESC" } else { "ASC" };
+        let from = if filtered {
+            format!(
+                "base.matches pos CROSS JOIN base.matches item ON item.rowid=selected_row(pos.rowid) WHERE pos.rowid<={count}"
+            )
+        } else {
+            "base.matches item".into()
+        };
+        db.execute_batch(&format!(
+            "CREATE TABLE ordering AS SELECT item.rowid AS id FROM {from}
+             ORDER BY {} {} NULLS LAST, {} {} NULLS LAST, item.rowid",
+            sort_key(&query.sort),
+            direction(query.desc),
+            sort_key(secondary),
+            direction(query.second_desc)
+        ))?;
+        ("ordering", "pos.id")
+    };
+    db.execute_batch(&format!(
+        "CREATE TEMP VIEW ranked AS SELECT pos.rowid AS rowid,{projection}
+         FROM {positions} pos CROSS JOIN base.matches item ON item.rowid={key}
+         WHERE pos.rowid<={count}"
+    ))?;
+    Ok(())
+}
 impl Job {
     fn run(&self, query: Query, sources: Vec<Arc<Source>>) -> Result<Output> {
         self.execute(query, sources)
@@ -648,12 +806,22 @@ impl Job {
                     "" | "time" | "duration" | "level" | "service" | "trace"
                 )
             });
+        let filtered =
+            !query.include.is_empty() || !query.exclude.is_empty() || query.range.is_some();
         let direct = eligible
             && query.facet_fields.is_empty()
-            && self.cache.is_some()
-            && query.include.is_empty()
-            && query.exclude.is_empty()
-            && query.range.is_none();
+            && self.cache.as_ref().is_some_and(|cache| {
+                !filtered
+                    || (cache
+                        .groups
+                        .as_ref()
+                        .is_some_and(|groups| groups.covers(query.range))
+                        && query
+                            .include
+                            .keys()
+                            .chain(query.exclude.keys())
+                            .all(|field| matches!(field.as_str(), "level" | "service")))
+            });
         let reuse = self.cache.is_some() && query.analysis.is_none() && query.cluster.is_none();
         let build = eligible
             && self.cache.is_none()
@@ -661,13 +829,31 @@ impl Job {
             && query.exclude.is_empty()
             && query.range.is_none()
             && sources.iter().all(|source| source.snapshot.is_none());
-        let mut cache = self.cache.clone();
+        let mut groups = build.then(groups::Groups::default);
+        let mut sparse = build.then(duration::Sparse::default);
+        let cached_order = self.cache.as_ref().and_then(|cache| {
+            cache.sparse.as_ref().filter(|index| {
+                direct
+                    && !filtered
+                    && index.supports(&query, cache.summary["count"].as_u64().unwrap())
+            })
+        });
         let (scratch, quota) = crate::settings::cache_file()?;
-        let scratch = Arc::new(scratch);
-        let db = Connection::open(scratch.path())?;
+        let indexed_rows = || {
+            sources
+                .iter()
+                .map(|source| source.progress.lock().unwrap().count as u64)
+                .sum::<u64>()
+        };
         if build {
-            cache = Some(scratch.clone())
+            check_capacity(indexed_rows(), quota)?;
         }
+        let scratch = Arc::new(scratch);
+        let db = if direct && (query.sort.is_empty() || cached_order.is_some()) {
+            Connection::open_in_memory()?
+        } else {
+            Connection::open(scratch.path())?
+        };
         let page_size: u64 = db.pragma_query_value(None, "page_size", |row| row.get(0))?;
         db.pragma_update(None, "max_page_count", quota / page_size)?;
         if reuse {
@@ -676,7 +862,7 @@ impl Job {
             }
             db.execute(
                 "ATTACH DATABASE ? AS base",
-                [cache.as_ref().unwrap().path().to_string_lossy()],
+                [self.cache.as_ref().unwrap().file.path().to_string_lossy()],
             )?;
         }
         let cancel = self.cancelled.clone();
@@ -690,6 +876,45 @@ impl Job {
             65536
         };
         db.pragma_update(None, "cache_size", -budget)?;
+        if direct {
+            let cache = self.cache.as_ref().unwrap();
+            db.execute_batch("PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;")?;
+            let summary = if filtered {
+                cache
+                    .groups
+                    .as_ref()
+                    .unwrap()
+                    .select(&query, &db, &self.cancelled)?
+            } else {
+                metrics::register_facet_search(&db)?;
+                let mut summary = cache.summary.clone();
+                summary["reused"] = json!(true);
+                summary["facets"] = metrics::facets(&db, &[])?;
+                summary
+            };
+            *self.progress.lock().unwrap() = json!({"sorting":true,"count":summary["count"]});
+            let count = summary["count"].as_u64().unwrap();
+            let duration_order = if let Some(index) = cached_order {
+                index.install(&db, query.desc, count)?;
+                true
+            } else {
+                !filtered && cache.numeric.install(&db, &query, count, &self.cancelled)?
+            };
+            rank_cached(&db, &query, filtered, count, duration_order)?;
+            db.execute_batch("COMMIT")?;
+            for source in &sources {
+                source.check()?;
+            }
+            return Ok(Output {
+                db,
+                _scratch: Some(scratch),
+                cache: self.cache.clone(),
+                sources,
+                summary,
+                pattern: None,
+                live: None,
+            });
+        }
         db.execute_batch("PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;
             CREATE TABLE facet_items(field TEXT,val TEXT);
             CREATE TABLE known(name TEXT PRIMARY KEY);
@@ -706,8 +931,7 @@ impl Job {
         if query.cluster.is_some() {
             crate::clusters::init(&db)?
         }
-        let mut insert =
-            db.prepare("INSERT INTO matches VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+        let mut insert = BatchInsert::new(&db)?;
         let included = query.include.remove("level");
         let excluded = query.exclude.remove("level");
         let mut levels = BTreeMap::<String, u64>::new();
@@ -744,62 +968,11 @@ impl Job {
                 values.extend(entries.iter().cloned().map(Key::Text));
             }
         }
-        if direct {
-            let condition = predicates.join(" AND ");
-            let sql = format!(
-                "SELECT level,count(*) FROM base.matches WHERE {condition} GROUP BY level ORDER BY min(rowid)"
-            );
-            let mut statement = db.prepare(&sql)?;
-            let mut rows = statement.query(rusqlite::params_from_iter(&values))?;
-            while let Some(row) = rows.next()? {
-                let level: String = row.get(0)?;
-                let quantity: u64 = row.get(1)?;
-                level_total += quantity;
-                if !level.is_empty() && levels.len() < 25 {
-                    levels.insert(level, quantity);
-                }
-            }
-            for (selection, negate) in [(included.as_ref(), false), (excluded.as_ref(), true)] {
-                if let Some(entries) = selection {
-                    predicates.push(format!(
-                        "{}(level<>'' AND level IN ({}))",
-                        if negate { "NOT " } else { "" },
-                        vec!["?"; entries.len()].join(",")
-                    ));
-                    values.extend(entries.iter().cloned().map(Key::Text));
-                }
-            }
-            let sort_key = |field: &str| match field {
-                "duration" => "ms",
-                "time" => "stamp",
-                "service" => "nullif(service,'')",
-                "trace" => "nullif(trace,'')",
-                "level" => {
-                    "CASE level WHEN 'TRACE' THEN 0 WHEN 'DEBUG' THEN 1 WHEN 'INFO' THEN 2 WHEN 'WARN' THEN 3 WHEN 'ERROR' THEN 4 WHEN 'FATAL' THEN 5 END"
-                }
-                _ => "NULL",
-            };
-            let secondary =
-                if query.second.is_empty() && !query.sort.is_empty() && query.sort != "time" {
-                    "time"
-                } else {
-                    &query.second
-                };
-            let sql = format!(
-                "INSERT INTO matches SELECT source,line,offset,stamp,level,service,status,kind,type,hit,{},{},end_line,trace,ms FROM base.matches WHERE {} ORDER BY rowid",
-                sort_key(&query.sort),
-                sort_key(secondary),
-                predicates.join(" AND ")
-            );
-            count = db.execute(&sql, rusqlite::params_from_iter(&values))? as u64;
-            db.execute_batch("INSERT INTO known SELECT name FROM base.known")?;
-            (service,trace,duration)=db.query_row("SELECT coalesce(max(trim(service)<>''),0),coalesce(max(trim(trace)<>''),0),count(ms)>0 FROM matches",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
-            read = total;
-        }
-        if !direct {
+        {
             use crate::engine::{self, Block, Literal};
             struct Row {
                 event: Event,
+                repeats: Vec<(Mark, u64)>,
                 hit: bool,
                 accepted: bool,
                 first: Key,
@@ -816,6 +989,9 @@ impl Job {
                 offset: u64,
             }
             let literal = Literal::new(&query);
+            let mut parsed = 0u64;
+            let mut write_time = std::time::Duration::ZERO;
+            let started = std::time::Instant::now();
             let secondary =
                 if query.second.is_empty() && !query.sort.is_empty() && query.sort != "time" {
                     "time"
@@ -851,6 +1027,15 @@ impl Job {
                     {
                         return;
                     }
+                    if build
+                        && query.facet_fields.is_empty()
+                        && let Some(previous) = batch.rows.last_mut()
+                        && previous.event.raw == raw
+                    {
+                        previous.repeats.push((mark, end));
+                        batch.bytes += raw.len();
+                        return;
+                    }
                     let event = sources[index].parse(mark, end, raw, bad);
                     let hit = raw_hit
                         || pattern.as_ref().is_some_and(|regex| {
@@ -860,7 +1045,7 @@ impl Job {
                                 })
                         });
                     let eligible = query.accepts(&event, hit, &condition);
-                    if eligible && query.analysis.is_none() {
+                    if eligible && query.analysis.is_none() && !build {
                         batch.levels.push(event.level.clone());
                     }
                     let selected = |values: &Vec<String>| {
@@ -877,6 +1062,7 @@ impl Job {
                     let second = key(&event, secondary);
                     batch.rows.push(Row {
                         event,
+                        repeats: Vec::new(),
                         hit,
                         accepted,
                         first,
@@ -884,7 +1070,10 @@ impl Job {
                     });
                 };
             let mut previous = 0;
+            let mut last_report = None::<std::time::Instant>;
             let mut write = |(index, batch): (usize, Batch)| -> Fallible<()> {
+                let writing = std::time::Instant::now();
+                parsed += batch.rows.len() as u64;
                 let source = &sources[index];
                 if self.cancelled.load(Relaxed) {
                     return Err("已取消".into());
@@ -906,6 +1095,7 @@ impl Job {
                 }
                 for Row {
                     event,
+                    repeats,
                     hit,
                     accepted,
                     first,
@@ -931,6 +1121,15 @@ impl Job {
                     service |= !event.service.trim().is_empty();
                     trace |= !event.trace.trim().is_empty();
                     duration |= event.ms.is_some();
+                    if build {
+                        let number = 1 + repeats.len() as u64;
+                        level_total += number;
+                        if !event.level.is_empty()
+                            && (levels.len() < 25 || levels.contains_key(&event.level))
+                        {
+                            *levels.entry(event.level.clone()).or_default() += number;
+                        }
+                    }
                     discover(&db, &event, &mut known)?;
                     metrics::record_facets(&db, &query.facet_fields, &event)?;
                     if let (Some(pipe), Some(sql)) = (&pipeline, &pipeline_insert) {
@@ -946,31 +1145,57 @@ impl Job {
                             leaders.truncate(3);
                         }
                     }
-                    insert.execute(params![
-                        index,
-                        event.line,
-                        event.offset,
-                        event.order,
-                        event.level,
-                        event.service,
-                        event.fields.get("status"),
-                        event.fields.get("kind"),
-                        event.fields.get("type"),
-                        hit,
-                        first,
-                        second,
+                    let initial = (
+                        Mark {
+                            line: event.line,
+                            offset: event.offset,
+                        },
                         event.end,
-                        event.trace,
-                        event.ms
-                    ])?;
-                    count += 1;
-                    hits += u64::from(hit);
+                    );
+                    for (mark, end) in std::iter::once(initial).chain(repeats) {
+                        if sparse
+                            .as_mut()
+                            .is_some_and(|index| !index.record(count + 1, event.ms, event.order))
+                        {
+                            sparse = None;
+                        }
+                        if groups
+                            .as_mut()
+                            .is_some_and(|index| !index.record(count, &event))
+                        {
+                            groups = None;
+                        }
+                        insert.push(params![
+                            index,
+                            mark.line,
+                            mark.offset,
+                            event.order,
+                            event.level,
+                            event.service,
+                            event.fields.get("status"),
+                            event.fields.get("kind"),
+                            event.fields.get("type"),
+                            hit,
+                            first,
+                            second,
+                            end,
+                            event.trace,
+                            event.ms
+                        ])?;
+                        count += 1;
+                        hits += u64::from(hit);
+                    }
                 }
+                write_time += writing.elapsed();
                 read += sources[previous..index]
                     .iter()
                     .map(|item| item.size())
                     .sum::<u64>();
                 previous = index;
+                if last_report.is_some_and(|last| last.elapsed().as_millis() < 50) {
+                    return Ok(());
+                }
+                last_report = Some(std::time::Instant::now());
                 let bytes = db
                     .query_row(
                         "SELECT page_size*page_count FROM pragma_page_size,pragma_page_count",
@@ -978,7 +1203,19 @@ impl Job {
                         |row| row.get::<_, u64>(0),
                     )
                     .unwrap_or_default();
-                *self.progress.lock().unwrap() = json!({"disk":bytes,"estimate":total/4,"read":read+batch.offset,"total":total,"count":count,"hits":hits,"file":index+1,"leaders":leaders});
+                let consumed = read + batch.offset;
+                let estimate = if build {
+                    check_capacity(indexed_rows(), quota)?;
+                    if consumed > 0 {
+                        (u128::from(bytes) * u128::from(total) / u128::from(consumed))
+                            .min(u128::from(u64::MAX)) as u64
+                    } else {
+                        total / 4
+                    }
+                } else {
+                    total / 4
+                };
+                *self.progress.lock().unwrap() = json!({"disk":bytes,"estimate":estimate,"quota":quota,"read":consumed,"total":total,"count":count,"hits":hits,"file":index+1,"leaders":leaders,"writeMs":write_time.as_millis(),"elapsedMs":started.elapsed().as_millis(),"parsedRows":parsed,"grouped":groups.is_some()});
                 Ok(())
             };
             if reuse {
@@ -1075,7 +1312,7 @@ impl Job {
             }
             read = total;
         }
-        drop(insert);
+        insert.finish()?;
         if query.cluster.is_some() {
             let groups = crate::clusters::finish(&db)?;
             let summary = json!({"count":count,"groups":groups,"errors":errors});
@@ -1116,30 +1353,51 @@ impl Job {
                 direction(query.second_desc)
             )
         };
-        db.execute_batch(&format!(
-            "CREATE TABLE ranked(source,line,offset,hit,stamp,fault,end_line);
-            INSERT INTO ranked SELECT source,line,offset,hit,stamp,level IN ('ERROR','FATAL'),end_line FROM matches {order};
-            CREATE INDEX faults ON ranked(fault) WHERE fault;"
-        ))?;
+        if build && query.sort.is_empty() {
+            db.execute_batch(
+                "CREATE VIEW ranked AS SELECT rowid AS rowid,source,line,offset,hit,stamp,
+                 level IN ('ERROR','FATAL') AS fault,end_line FROM matches;
+                 CREATE INDEX faults ON matches(level) WHERE level IN ('ERROR','FATAL');",
+            )?;
+        } else {
+            db.execute_batch(&format!(
+                "CREATE TABLE ranked(source,line,offset,hit,stamp,fault,end_line);
+                INSERT INTO ranked SELECT source,line,offset,hit,stamp,level IN ('ERROR','FATAL'),end_line FROM matches {order};
+                CREATE INDEX faults ON ranked(fault) WHERE fault;"
+            ))?;
+        }
         if query.find {
             db.execute_batch("CREATE TABLE found(position);INSERT INTO found SELECT rowid FROM ranked WHERE hit=1 ORDER BY rowid;")?;
         }
         db.execute_batch("CREATE INDEX facet_index ON facet_items(field,val)")?;
         let mut summary = json!({"reused":reuse,"count":count,"hits":hits,"errors":errors,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
-        metrics::index_facets(&db)?;
-        distributions(&db, &query.facet_fields, &mut summary)?;
+        if query.facet_fields.is_empty()
+            && let Some(index) = &groups
+        {
+            summary = index.select(&query, &db, &self.cancelled)?;
+            summary["reused"] = json!(false);
+            summary["errors"] = json!(errors);
+        } else {
+            metrics::index_facets(&db)?;
+            distributions(&db, &query.facet_fields, &mut summary)?;
+        }
         if let Some(pipe) = pipeline.as_ref() {
             summary["statsTable"] = pipe.table(&db)?;
             db.execute_batch("DROP TABLE samples")?;
         }
-        if build && errors.is_empty() {
+        let cache = if build && errors.is_empty() {
             db.execute_batch("CREATE INDEX by_trace ON matches(trace) WHERE trace<>'';COMMIT;")?;
+            Some(Arc::new(Cache {
+                file: scratch.clone(),
+                groups,
+                sparse: sparse.map(Arc::new),
+                numeric: Default::default(),
+                summary: summary.clone(),
+            }))
         } else {
             db.execute_batch("COMMIT;")?;
-            if build {
-                cache = None
-            }
-        }
+            self.cache.clone()
+        };
         if reuse {
             db.execute_batch("DETACH DATABASE base;")?;
         }
@@ -1423,23 +1681,6 @@ impl Output {
             pattern: None,
             cache: None,
         }))
-    }
-    pub(crate) fn disk_bytes(&self) -> u64 {
-        let retained = self
-            .cache
-            .as_ref()
-            .filter(|file| self.db.path() != file.path().to_str())
-            .and_then(|file| file.as_file().metadata().ok())
-            .map_or(0, |info| info.len());
-        retained
-            + self
-                .db
-                .query_row(
-                    "SELECT page_size*page_count FROM pragma_page_size,pragma_page_count",
-                    [],
-                    |row| row.get::<_, u64>(0),
-                )
-                .unwrap_or_default()
     }
     pub(crate) fn page(&self, start: usize, hit: Option<usize>) -> Fallible<Value> {
         self.page_limit(start, hit, PAGE)

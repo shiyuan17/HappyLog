@@ -47,12 +47,8 @@ impl Library {
             indexes += source.progress.lock().unwrap().marks.capacity()
                 * std::mem::size_of::<crate::Mark>()
         }
-        let queries: u64 = self
-            .queries
-            .iter()
-            .filter_map(|slot| slot.current.as_ref())
-            .map(|(_, output)| output.lock().unwrap().disk_bytes())
-            .sum();
+        let (queries, group_indexes) = self.query_storage();
+        indexes += group_indexes;
         let estimated = self
             .sources
             .iter()

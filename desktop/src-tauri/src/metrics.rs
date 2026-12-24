@@ -147,12 +147,24 @@ pub(crate) fn record_facets(db: &Connection, fields: &[String], event: &Event) -
     Ok(())
 }
 pub(crate) fn index_facets(db: &Connection) -> Fallible<()> {
-    db.execute_batch("CREATE TABLE facet_counts(field TEXT,val TEXT,total INTEGER,PRIMARY KEY(field,val)) WITHOUT ROWID;
-        INSERT INTO facet_counts SELECT field,val,count(*) FROM facet_items GROUP BY field,val;")?;
+    create_facets(db)?;
+    db.execute_batch(
+        "INSERT INTO facet_counts SELECT field,val,count(*) FROM facet_items GROUP BY field,val;",
+    )?;
     for field in DEFAULTS {
         db.execute_batch(&format!("INSERT INTO facet_counts SELECT '{field}',{field},count(*) FROM matches WHERE {field}<>'' GROUP BY {field}"))?;
     }
+    finish_facets(db)
+}
+pub(crate) fn create_facets(db: &Connection) -> Fallible<()> {
+    db.execute_batch("CREATE TABLE facet_counts(field TEXT,val TEXT,total INTEGER,PRIMARY KEY(field,val)) WITHOUT ROWID;")?;
+    Ok(())
+}
+pub(crate) fn finish_facets(db: &Connection) -> Fallible<()> {
     db.execute_batch("CREATE INDEX facet_top ON facet_counts(field,total DESC,val);")?;
+    register_facet_search(db)
+}
+pub(crate) fn register_facet_search(db: &Connection) -> Fallible<()> {
     db.create_scalar_function("has_text", 2, FunctionFlags::SQLITE_UTF8, |ctx| {
         Ok(ctx
             .get::<String>(0)?
