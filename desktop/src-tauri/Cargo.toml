@@ -6,6 +6,7 @@ publish = false
 
 [features]
 default = ["desktop"]
+storage-lab = []
 verify = ["desktop", "custom-protocol"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:tauri-plugin-single-instance"]
 custom-protocol = ["tauri/custom-protocol"]

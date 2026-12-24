@@ -36,6 +36,56 @@ fn run(library: &mut Library, token: u64, mut options: Value) -> Value {
 }
 
 #[test]
+fn sorted_page_preserves_source_order_offsets_and_wide_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::default();
+    let mut expected = Vec::new();
+    let mut paths = Vec::new();
+    for source in 1..=2 {
+        let path = dir.path().join(format!("{source}.jsonl"));
+        let mut data = if source == 1 {
+            vec![0xff, 0xfe]
+        } else {
+            vec![]
+        };
+        for line in 1..=111 {
+            let duration = (line * 73 + source * 13) % 107;
+            let raw = json!({"duration_ms":duration,"message":format!("记录 {source}:{line} {}", "长".repeat(if line==24 { 9000 } else { line }))}).to_string();
+            expected.push((duration, source, line, data.len(), raw.clone()));
+            let record = if line == 111 {
+                raw
+            } else {
+                format!("{raw}\r\n")
+            };
+            if source == 1 {
+                data.extend(record.encode_utf16().flat_map(u16::to_le_bytes));
+            } else {
+                data.extend(record.as_bytes());
+            }
+        }
+        fs::write(&path, data).unwrap();
+        paths.push(path);
+    }
+    assert_eq!(library.add(paths.clone()), vec![1, 2]);
+    run(&mut library, 1, json!({}));
+    run(&mut library, 2, json!({"sort":"duration"}));
+    expected.sort_unstable();
+    for start in [0, 61, 120, 214] {
+        let page = library.query_window(2, start, 100, None).unwrap();
+        let rows = page["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), (expected.len() - start).min(100));
+        for (row, (_, source, line, offset, raw)) in rows.iter().zip(&expected[start..]) {
+            assert_eq!(row["id"], *source);
+            assert_eq!(row["line"], *line);
+            assert_eq!(row["offset"], *offset);
+            assert_eq!(row["raw"], raw.as_str());
+        }
+    }
+    fs::write(&paths[1], "{}\n").unwrap();
+    assert!(library.query_page(2, 0, None).is_err());
+}
+
+#[test]
 fn parallel_blocks_and_sources_follow_serial_order() {
     let mut data = String::new();
     for index in 0..1100 {
@@ -153,6 +203,11 @@ fn indexed_groups_match_scans_and_keep_dense_positions() {
     let initial = run(&mut library, 1, json!({"sort":"time","desc":true}));
     assert_eq!(initial["count"], 318);
     for (index, options) in [
+        json!({"include":{"service":["api"]}}),
+        json!({"include":{"level":["ERROR"]}}),
+        json!({"include":{"service":["api"]}}),
+        json!({"include":{"level":["ERROR"]}}),
+        json!({"include":{"level":["ERROR"],"service":["api"]}}),
         json!({"include":{"level":["DEBUG"]}}),
         json!({"include":{"level":["INFO","WARN","INFO"]},"exclude":{"service":["db"]}}),
         json!({"exclude":{"level":["ERROR","CUSTOM",""]}}),
@@ -229,6 +284,15 @@ fn duration_permutation_matches_sql_for_sparse_dense_and_unordered_data() {
                 reference.query_window(token, 0, 512, None).unwrap(),
                 "{mode} {index}"
             );
+            if mode == "sparse" && index == 0 {
+                for start in [8, 9, 59, 60, 320, 346, 347] {
+                    assert_eq!(
+                        library.query_window(token, start, 13, None).unwrap(),
+                        reference.query_window(token, start, 13, None).unwrap(),
+                        "sparse offset {start}"
+                    );
+                }
+            }
         }
     }
 }

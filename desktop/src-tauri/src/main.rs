@@ -392,8 +392,13 @@ async fn stream(
 }
 
 #[tauri::command]
-fn search(state: State<Store>, token: u64, query: Query) -> Result<(), String> {
-    state.lock().unwrap().search(token, query)
+fn search(app: AppHandle, state: State<Store>, token: u64, query: Query) -> Result<(), String> {
+    state
+        .lock()
+        .unwrap()
+        .search_with_notify(token, query, move || {
+            let _ = app.emit("happylog://query-ready", token);
+        })
 }
 #[tauri::command]
 fn poll_query(state: State<Store>, token: u64) -> Result<Value, String> {
@@ -419,8 +424,35 @@ async fn query_window(
     start: usize,
     limit: usize,
     hit: Option<usize>,
+    columns: Option<Vec<String>>,
+    reuse_epoch: Option<(u64, u64)>,
 ) -> Result<Value, String> {
-    state.lock().unwrap().query_window(token, start, limit, hit)
+    let state = state.lock().unwrap();
+    if let Some(columns) = columns {
+        if hit.is_none()
+            && let Some(epoch) = reuse_epoch
+            && state.validate_prefetched(token, epoch)?
+        {
+            return Ok(serde_json::json!({"reuse":true}));
+        }
+        let mut page = state.query_columns(token, start, limit, hit, &columns)?;
+        drop(state);
+        for row in page["rows"].as_array_mut().unwrap() {
+            if row["message"].as_str().is_some_and(|text| text.len() >= 32) {
+                if row["fields"]["message"] == row["message"] {
+                    row["fields"].as_object_mut().unwrap().remove("message");
+                    row["sameField"] = Value::Bool(true);
+                }
+                if row["message"] == row["raw"] {
+                    row.as_object_mut().unwrap().remove("message");
+                    row["sameRaw"] = Value::Bool(true);
+                }
+            }
+        }
+        Ok(page)
+    } else {
+        state.query_window(token, start, limit, hit)
+    }
 }
 
 use happylog::{

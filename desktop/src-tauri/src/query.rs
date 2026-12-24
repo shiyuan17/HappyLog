@@ -3,8 +3,13 @@ use regex::RegexBuilder;
 use rusqlite::{Connection, params, types::Value as Key};
 use serde::Deserialize;
 use serde_json::{Value, json};
+mod bitmap;
 mod duration;
 mod groups;
+#[cfg(feature = "storage-lab")]
+pub mod lab;
+mod page;
+mod projection;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -140,7 +145,7 @@ impl Library {
         };
         if let Some(base) = &self.base {
             include(&base.cache.file);
-            indexes += base.cache.numeric.index_bytes();
+            indexes += base.cache.numeric.index_bytes() + base.cache.pages.bytes();
             indexes += base
                 .cache
                 .groups
@@ -152,7 +157,7 @@ impl Library {
             if let Some(cache) = &output.cache
                 && include(&cache.file)
             {
-                indexes += cache.numeric.index_bytes();
+                indexes += cache.numeric.index_bytes() + cache.pages.bytes();
                 indexes += cache.groups.as_ref().map_or(0, groups::Groups::index_bytes);
             }
             if let Some(scratch) = &output._scratch {
@@ -244,7 +249,7 @@ impl Output {
                 {
                     continue;
                 }
-                discover(&db, &event, &mut known)?;
+                discover(&db, event.fields.keys(), &mut known)?;
                 metrics::append_facets(&db, &query.facet_fields, &event)?;
                 if let Some(stamp) = event.order {
                     timed.push((stamp, level.clone()))
@@ -335,6 +340,7 @@ fn key(event: &Event, field: &str) -> Key {
 }
 
 struct Cache {
+    pages: page::MaskedRows,
     file: Arc<tempfile::NamedTempFile>,
     groups: Option<groups::Groups>,
     sparse: Option<Arc<duration::Sparse>>,
@@ -349,7 +355,10 @@ struct Job {
     progress: Mutex<Value>,
     result: Mutex<Option<Result<Output>>>,
 }
+type Window = Box<dyn Fn(usize, usize) -> Vec<u64> + Send + Sync>;
+
 pub(crate) struct Output {
+    window: Option<Window>,
     pub(crate) db: Connection,
     _scratch: Option<Arc<tempfile::NamedTempFile>>,
     cache: Option<Arc<Cache>>,
@@ -360,6 +369,7 @@ pub(crate) struct Output {
 }
 #[derive(Default)]
 pub(crate) struct Queries {
+    snapshot: u64,
     pending: Option<(u64, Arc<Job>)>,
     pub(crate) current: Option<(u64, Arc<Mutex<Output>>)>,
 }
@@ -413,7 +423,16 @@ impl Base {
 }
 
 impl Library {
-    pub fn search(&mut self, token: u64, mut query: Query) -> Result<()> {
+    pub fn search(&mut self, token: u64, query: Query) -> Result<()> {
+        self.search_with_notify(token, query, || {})
+    }
+
+    pub fn search_with_notify(
+        &mut self,
+        token: u64,
+        mut query: Query,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Result<()> {
         let slot = if let Some(trace) = query.related.take() {
             if trace.is_empty() {
                 return Err("缺少请求标识".into());
@@ -488,6 +507,9 @@ impl Library {
                 Ok(output)
             })();
             *job.result.lock().unwrap() = Some(result);
+            if !job.cancelled.load(Relaxed) {
+                notify();
+            }
         });
         Ok(())
     }
@@ -597,11 +619,55 @@ impl Library {
             });
         }
         let summary = output.summary.clone();
+        static NEXT_SNAPSHOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        queries.snapshot = NEXT_SNAPSHOT.fetch_add(1, Relaxed);
         queries.current = Some((token, Arc::new(Mutex::new(output))));
         Ok(json!({"summary":summary}))
     }
     pub fn query_page(&self, token: u64, start: usize, hit: Option<usize>) -> Result<Value> {
         self.query_window(token, start, PAGE, hit)
+    }
+    pub fn validate_prefetched(&self, token: u64, (snapshot, epoch): (u64, u64)) -> Result<bool> {
+        let Some((active, output)) = &self.queries[0].current else {
+            return Ok(false);
+        };
+        if *active != token
+            || snapshot != self.queries[0].snapshot
+            || epoch != crate::privacy::generation()
+        {
+            return Ok(false);
+        }
+        let output = output.lock().unwrap();
+        if output.live.is_some() || output.sources.len() > 8 {
+            return Ok(false);
+        }
+        for source in &output.sources {
+            source.check()?;
+        }
+        Ok(epoch == crate::privacy::generation())
+    }
+    pub fn query_columns(
+        &self,
+        token: u64,
+        start: usize,
+        limit: usize,
+        hit: Option<usize>,
+        columns: &[String],
+    ) -> Result<Value> {
+        let visible = columns
+            .iter()
+            .map(String::as_str)
+            .chain(["method", "path"])
+            .collect::<std::collections::HashSet<_>>();
+        let epoch = crate::privacy::generation();
+        let mut page = self.window_with_columns(token, start, limit, hit, Some(&visible))?;
+        if epoch != crate::privacy::generation() {
+            return Err("隐私设置已更新，请重新查询".into());
+        }
+        if hit.is_none() && limit == PAGE {
+            page["pageEpoch"] = json!([self.queries[0].snapshot, epoch]);
+        }
+        Ok(page)
     }
     pub fn query_window(
         &self,
@@ -610,6 +676,16 @@ impl Library {
         limit: usize,
         hit: Option<usize>,
     ) -> Result<Value> {
+        self.window_with_columns(token, start, limit, hit, None)
+    }
+    fn window_with_columns(
+        &self,
+        token: u64,
+        start: usize,
+        limit: usize,
+        hit: Option<usize>,
+        visible: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<Value> {
         let (_, output) = self
             .queries
             .iter()
@@ -617,10 +693,20 @@ impl Library {
             .find(|(active, _)| *active == token)
             .ok_or("结果已更新")?;
         let output = output.lock().unwrap();
-        let page = output
-            .page_limit(start, hit, limit.clamp(1, 512))
+        let mut page = output
+            .page_limit(start, hit, limit.clamp(1, 512), true)
             .map_err(|error| error.to_string())?;
-        let mut page = crate::masked(page);
+        if let Some(visible) = visible {
+            for row in page["rows"].as_array_mut().unwrap() {
+                if let Some(fields) = row["fields"].as_object_mut() {
+                    let count = fields.len();
+                    fields.retain(|key, _| visible.contains(key.as_str()));
+                    if count != fields.len() {
+                        row["partial"] = json!(true);
+                    }
+                }
+            }
+        }
         if let Some(regex) = &output.pattern {
             let marks = |text: &str| {
                 regex
@@ -879,7 +965,7 @@ impl Job {
         if direct {
             let cache = self.cache.as_ref().unwrap();
             db.execute_batch("PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;")?;
-            let summary = if filtered {
+            let (summary, selection) = if filtered {
                 cache
                     .groups
                     .as_ref()
@@ -890,22 +976,29 @@ impl Job {
                 let mut summary = cache.summary.clone();
                 summary["reused"] = json!(true);
                 summary["facets"] = metrics::facets(&db, &[])?;
-                summary
+                (summary, None)
             };
             *self.progress.lock().unwrap() = json!({"sorting":true,"count":summary["count"]});
             let count = summary["count"].as_u64().unwrap();
             let duration_order = if let Some(index) = cached_order {
-                index.install(&db, query.desc, count)?;
-                true
+                Some(index.install(&db, query.desc, count)?)
+            } else if !filtered {
+                cache.numeric.install(&db, &query, count, &self.cancelled)?
             } else {
-                !filtered && cache.numeric.install(&db, &query, count, &self.cancelled)?
+                None
             };
-            rank_cached(&db, &query, filtered, count, duration_order)?;
+            rank_cached(&db, &query, filtered, count, duration_order.is_some())?;
+            let window = if query.sort.is_empty() {
+                selection
+            } else {
+                duration_order
+            };
             db.execute_batch("COMMIT")?;
             for source in &sources {
                 source.check()?;
             }
             return Ok(Output {
+                window,
                 db,
                 _scratch: Some(scratch),
                 cache: self.cache.clone(),
@@ -971,7 +1064,7 @@ impl Job {
         {
             use crate::engine::{self, Block, Literal};
             struct Row {
-                event: Event,
+                record: projection::Record,
                 repeats: Vec<(Mark, u64)>,
                 hit: bool,
                 accepted: bool,
@@ -980,6 +1073,7 @@ impl Job {
             }
             #[derive(Default)]
             struct Batch {
+                data: projection::Batch,
                 rows: Vec<Row>,
                 levels: Vec<String>,
                 truncated: bool,
@@ -989,6 +1083,7 @@ impl Job {
                 offset: u64,
             }
             let literal = Literal::new(&query);
+            let compact = build && query.facet_fields.is_empty();
             let mut parsed = 0u64;
             let mut write_time = std::time::Duration::ZERO;
             let started = std::time::Instant::now();
@@ -1027,10 +1122,9 @@ impl Job {
                     {
                         return;
                     }
-                    if build
-                        && query.facet_fields.is_empty()
+                    if compact
                         && let Some(previous) = batch.rows.last_mut()
-                        && previous.event.raw == raw
+                        && batch.data.previous_raw == raw
                     {
                         previous.repeats.push((mark, end));
                         batch.bytes += raw.len();
@@ -1061,7 +1155,7 @@ impl Job {
                     let first = key(&event, &query.sort);
                     let second = key(&event, secondary);
                     batch.rows.push(Row {
-                        event,
+                        record: batch.data.store(event, compact),
                         repeats: Vec::new(),
                         hit,
                         accepted,
@@ -1094,7 +1188,7 @@ impl Job {
                     }
                 }
                 for Row {
-                    event,
+                    record,
                     repeats,
                     hit,
                     accepted,
@@ -1102,66 +1196,65 @@ impl Job {
                     second,
                 } in batch.rows
                 {
-                    if let Some(settings) = &query.cluster {
-                        if accepted
-                            && (settings.all()
-                                || matches!(event.level.as_str(), "ERROR" | "FATAL")
-                                || crate::analysis::STACK.is_match(&event.raw))
-                        {
-                            drain.record(&db, index, &event, settings)?;
-                            count += 1
+                    let fields = batch.data.fields(record);
+                    if let Some(event) = fields.full {
+                        if let Some(settings) = &query.cluster {
+                            if accepted
+                                && (settings.all()
+                                    || matches!(event.level.as_str(), "ERROR" | "FATAL")
+                                    || crate::analysis::STACK.is_match(&event.raw))
+                            {
+                                drain.record(&db, index, event, settings)?;
+                                count += 1
+                            }
+                            continue;
                         }
-                        continue;
+                        if let Some(collector) = &analysis {
+                            collector.record(&db, index, source, event, accepted)?;
+                            count += u64::from(accepted);
+                            continue;
+                        }
+                        metrics::record_facets(&db, &query.facet_fields, event)?;
+                        if let (Some(pipe), Some(sql)) = (&pipeline, &pipeline_insert) {
+                            pipe.record(&db, sql, event)?;
+                        }
                     }
-                    if let Some(collector) = &analysis {
-                        collector.record(&db, index, source, &event, accepted)?;
-                        count += u64::from(accepted);
-                        continue;
-                    }
-                    service |= !event.service.trim().is_empty();
-                    trace |= !event.trace.trim().is_empty();
-                    duration |= event.ms.is_some();
+                    service |= !fields.service.trim().is_empty();
+                    trace |= !fields.trace.trim().is_empty();
+                    duration |= fields.ms.is_some();
                     if build {
                         let number = 1 + repeats.len() as u64;
                         level_total += number;
-                        if !event.level.is_empty()
-                            && (levels.len() < 25 || levels.contains_key(&event.level))
-                        {
-                            *levels.entry(event.level.clone()).or_default() += number;
+                        if !fields.level.is_empty() {
+                            if let Some(total) = levels.get_mut(fields.level) {
+                                *total += number;
+                            } else if levels.len() < 25 {
+                                levels.insert(fields.level.to_owned(), number);
+                            }
                         }
                     }
-                    discover(&db, &event, &mut known)?;
-                    metrics::record_facets(&db, &query.facet_fields, &event)?;
-                    if let (Some(pipe), Some(sql)) = (&pipeline, &pipeline_insert) {
-                        pipe.record(&db, sql, &event)?;
-                    }
+                    discover(&db, fields.names(), &mut known)?;
                     if query.sort == "duration"
                         && query.desc
-                        && let Some(ms) = event.ms
+                        && let Some(ms) = fields.ms
                     {
                         let rank = leaders.partition_point(|leader| leader.0 >= ms);
                         if rank < 3 {
-                            leaders.insert(rank, (ms, event.id, event.line));
+                            leaders.insert(rank, (ms, source.id, fields.mark.line));
                             leaders.truncate(3);
                         }
                     }
-                    let initial = (
-                        Mark {
-                            line: event.line,
-                            offset: event.offset,
-                        },
-                        event.end,
-                    );
+                    let initial = (fields.mark, fields.end);
                     for (mark, end) in std::iter::once(initial).chain(repeats) {
                         if sparse
                             .as_mut()
-                            .is_some_and(|index| !index.record(count + 1, event.ms, event.order))
+                            .is_some_and(|index| !index.record(count + 1, fields.ms, fields.order))
                         {
                             sparse = None;
                         }
                         if groups
                             .as_mut()
-                            .is_some_and(|index| !index.record(count, &event))
+                            .is_some_and(|index| !index.record(count, &fields))
                         {
                             groups = None;
                         }
@@ -1169,18 +1262,18 @@ impl Job {
                             index,
                             mark.line,
                             mark.offset,
-                            event.order,
-                            event.level,
-                            event.service,
-                            event.fields.get("status"),
-                            event.fields.get("kind"),
-                            event.fields.get("type"),
+                            fields.order,
+                            fields.level,
+                            fields.service,
+                            fields.facets[0],
+                            fields.facets[1],
+                            fields.facets[2],
                             hit,
                             first,
                             second,
                             end,
-                            event.trace,
-                            event.ms
+                            fields.trace,
+                            fields.ms
                         ])?;
                         count += 1;
                         hits += u64::from(hit);
@@ -1317,6 +1410,7 @@ impl Job {
             let groups = crate::clusters::finish(&db)?;
             let summary = json!({"count":count,"groups":groups,"errors":errors});
             return Ok(Output {
+                window: None,
                 _scratch: Some(scratch),
                 db,
                 sources,
@@ -1333,6 +1427,7 @@ impl Job {
             summary["events"] = json!(count);
             summary["errors"] = json!(errors);
             return Ok(Output {
+                window: None,
                 _scratch: Some(scratch),
                 db,
                 sources,
@@ -1374,7 +1469,7 @@ impl Job {
         if query.facet_fields.is_empty()
             && let Some(index) = &groups
         {
-            summary = index.select(&query, &db, &self.cancelled)?;
+            summary = index.select(&query, &db, &self.cancelled)?.0;
             summary["reused"] = json!(false);
             summary["errors"] = json!(errors);
         } else {
@@ -1388,6 +1483,7 @@ impl Job {
         let cache = if build && errors.is_empty() {
             db.execute_batch("CREATE INDEX by_trace ON matches(trace) WHERE trace<>'';COMMIT;")?;
             Some(Arc::new(Cache {
+                pages: Default::default(),
                 file: scratch.clone(),
                 groups,
                 sparse: sparse.map(Arc::new),
@@ -1417,6 +1513,7 @@ impl Job {
             None
         };
         Ok(Output {
+            window: None,
             _scratch: Some(scratch),
             live,
             db,
@@ -1427,12 +1524,12 @@ impl Job {
         })
     }
 }
-fn discover(
+fn discover<'a>(
     db: &Connection,
-    event: &Event,
+    names: impl Iterator<Item = &'a String>,
     known: &mut std::collections::BTreeSet<String>,
 ) -> Fallible<()> {
-    for field in event.fields.keys() {
+    for field in names {
         if known.len() == 64 {
             break;
         }
@@ -1673,6 +1770,7 @@ impl Output {
             count += 1
         }
         Ok(Some(Self {
+            window: None,
             _scratch: None,
             db,
             sources: self.sources.clone(),
@@ -1683,13 +1781,14 @@ impl Output {
         }))
     }
     pub(crate) fn page(&self, start: usize, hit: Option<usize>) -> Fallible<Value> {
-        self.page_limit(start, hit, PAGE)
+        self.page_limit(start, hit, PAGE, false)
     }
     pub(crate) fn page_limit(
         &self,
         mut start: usize,
         hit: Option<usize>,
         limit: usize,
+        masked: bool,
     ) -> Fallible<Value> {
         let mut focus = None;
         if let Some(number) = hit {
@@ -1701,44 +1800,45 @@ impl Output {
             start = (position - 1) / limit * limit;
             focus = Some(position - 1 - start);
         }
-        let mut stmt = self.db.prepare(
-            "SELECT source,line,offset,hit FROM ranked WHERE rowid>? ORDER BY rowid LIMIT ?",
-        )?;
-        let positions = stmt
-            .query_map(params![start.min(i64::MAX as usize), limit], |row| {
-                Ok((
-                    row.get::<_, usize>(0)?,
-                    Mark {
-                        line: row.get(1)?,
-                        offset: row.get(2)?,
-                    },
-                    row.get::<_, bool>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut rows = Vec::with_capacity(positions.len());
-        while let Some(&(index, mark, _)) = positions.get(rows.len()) {
-            let source = &self.sources[index];
-            let before = rows.len();
-            source.walk(mark, false, |pos, end, raw, bad| {
-                let Some(&(next, expected, matched)) = positions.get(rows.len()) else {
-                    return false;
-                };
-                if index != next || expected.offset != pos.offset || expected.line != pos.line {
-                    return false;
-                }
-                let event = source.parse(pos, end, raw, bad);
-                let mut data = json!(event);
-                data["matched"] = json!(matched);
-                rows.push(data);
-                positions
-                    .get(rows.len())
-                    .is_some_and(|(next, expected, _)| *next == index && expected.line == end + 1)
-            })?;
-            if rows.len() == before {
-                return Err("记录位置失效，请重新查询".into());
+        let position = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, usize>(0)?,
+                Mark {
+                    line: row.get(1)?,
+                    offset: row.get(2)?,
+                },
+                row.get::<_, bool>(3)?,
+            ))
+        };
+        let positions = if let Some(window) = &self.window {
+            let ids = window(start, limit);
+            let mut statement = self.db.prepare_cached(
+                "SELECT item.source,item.line,item.offset,item.hit FROM json_each(?) AS ids
+                 CROSS JOIN base.matches AS item ON item.rowid=ids.value ORDER BY ids.key",
+            )?;
+            let positions = statement
+                .query_map([serde_json::to_string(&ids)?], position)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if positions.len() != ids.len() {
+                return Err("缓存位置失效，请重新查询".into());
             }
+            positions
+        } else {
+            self.db.prepare_cached(
+                "SELECT source,line,offset,hit FROM ranked WHERE rowid>? ORDER BY rowid LIMIT ?")?
+                .query_map(params![start.min(i64::MAX as usize), limit],position)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if masked
+            && self.live.is_none()
+            && self.summary["profile"] != true
+            && self.summary.get("stats").is_none()
+            && let Some(cache) = &self.cache
+        {
+            let rows = cache.pages.read(&self.sources, positions, start)?;
+            return Ok(page::response(rows, start, focus));
         }
+        let mut rows = page::read(&self.sources, positions)?;
         if self.summary["profile"] == true {
             let mut find = self
                 .db
@@ -1761,6 +1861,7 @@ impl Output {
         if self.summary.get("stats").is_some() {
             crate::analysis::decorate(&self.db, &self.sources, start, &mut rows)?;
         }
-        Ok(json!({"rows":rows,"start":start,"focus":focus}))
+        let page = page::response(rows, start, focus);
+        Ok(if masked { crate::masked(page) } else { page })
     }
 }

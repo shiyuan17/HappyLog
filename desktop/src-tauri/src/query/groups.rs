@@ -1,5 +1,5 @@
 use super::{Fallible, Query, axis};
-use crate::{Event, metrics, privacy};
+use crate::{metrics, privacy};
 use rusqlite::{Connection, functions::FunctionFlags, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -14,8 +14,56 @@ pub(super) struct Groups {
 
 const SEGMENT_ROWS: usize = 1 << 20;
 
+#[test]
+fn selected_rank_skips_empty_segments_and_maps_full_and_partial_segments() {
+    let db = Connection::open_in_memory().unwrap();
+    let mut index = Groups::default();
+    for _ in 0..3 {
+        index.segments.push(Segment {
+            len: SEGMENT_ROWS,
+            groups: 1,
+            uniform: true,
+            ..Default::default()
+        });
+    }
+    index.segments.push(Segment {
+        len: 69,
+        groups: 2,
+        membership: (0..69).map(|id| u8::from(id == 4 || id == 68)).collect(),
+        ..Default::default()
+    });
+    let mut chosen = vec![[0; 256]; 4];
+    chosen[1][0] = 1;
+    chosen[3][1] = 1;
+    let total = SEGMENT_ROWS as u64 + 2;
+    let window = index
+        .register_positions(&db, chosen, total, &Default::default())
+        .unwrap();
+    assert_eq!(
+        window(total as usize - 3, 64),
+        [
+            (SEGMENT_ROWS * 2) as u64,
+            (SEGMENT_ROWS * 3 + 5) as u64,
+            (SEGMENT_ROWS * 3 + 69) as u64
+        ]
+    );
+    let locate = |rank: u64| {
+        db.query_row("SELECT selected_row(?)", [rank], |row| {
+            row.get::<_, Option<usize>>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(locate(0), None);
+    assert_eq!(locate(1), Some(SEGMENT_ROWS + 1));
+    assert_eq!(locate(total - 2), Some(SEGMENT_ROWS * 2));
+    assert_eq!(locate(total - 1), Some(SEGMENT_ROWS * 3 + 5));
+    assert_eq!(locate(total), Some(SEGMENT_ROWS * 3 + 69));
+    assert_eq!(locate(total + 1), None);
+}
+
 #[derive(Default)]
 struct Segment {
+    hot: super::bitmap::Hot,
     services: BTreeMap<String, BTreeMap<String, Group>>,
     groups: usize,
     membership: Vec<u8>,
@@ -86,7 +134,7 @@ impl Groups {
     pub(super) fn index_bytes(&self) -> usize {
         self.segments
             .iter()
-            .map(|segment| segment.membership.capacity())
+            .map(|segment| segment.membership.capacity() + segment.hot.bytes())
             .sum()
     }
 
@@ -100,7 +148,7 @@ impl Groups {
         })
     }
 
-    pub(super) fn record(&mut self, position: u64, event: &Event) -> bool {
+    pub(super) fn record(&mut self, position: u64, event: &super::projection::Fields<'_>) -> bool {
         if position >= 256 * 1024 * 1024
             || event
                 .order
@@ -117,14 +165,14 @@ impl Groups {
             self.segments.push(Segment::default());
         }
         let segment = self.segments.last_mut().unwrap();
-        if !segment.services.contains_key(&event.service) {
+        if !segment.services.contains_key(event.service) {
             self.bytes += event.service.len();
             segment
                 .services
-                .insert(event.service.clone(), BTreeMap::new());
+                .insert(event.service.to_owned(), BTreeMap::new());
         }
-        let levels = segment.services.get_mut(&event.service).unwrap();
-        if !levels.contains_key(&event.level) {
+        let levels = segment.services.get_mut(event.service).unwrap();
+        if !levels.contains_key(event.level) {
             if segment.groups == 256 || self.total_groups == 8192 {
                 return false;
             }
@@ -132,7 +180,7 @@ impl Groups {
             self.total_groups += 1;
             self.bytes += event.level.len();
             levels.insert(
-                event.level.clone(),
+                event.level.to_owned(),
                 Group {
                     id: (segment.groups - 1) as u8,
                     first: position,
@@ -140,7 +188,7 @@ impl Groups {
                 },
             );
         }
-        let group = levels.get_mut(&event.level).unwrap();
+        let group = levels.get_mut(event.level).unwrap();
         group.count += 1;
         group.trace |= !event.trace.trim().is_empty();
         group.duration |= event.ms.is_some();
@@ -155,7 +203,7 @@ impl Groups {
             segment.uniform = true;
         }
         segment.len += 1;
-        for name in event.fields.keys() {
+        for name in event.names() {
             if group.known.len() == 64 {
                 break;
             }
@@ -164,14 +212,14 @@ impl Groups {
                 group.known.insert(name.clone(), position);
             }
         }
-        for (field, counts) in metrics::DEFAULTS[2..].iter().zip(&mut group.facets) {
-            if let Some(value) = event.fields.get(*field).filter(|value| !value.is_empty()) {
+        for (value, counts) in event.facets.iter().copied().zip(&mut group.facets) {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
                 if let Some(total) = counts.get_mut(value) {
                     *total += 1;
                 } else {
                     self.labels += 1;
                     self.bytes += value.len();
-                    counts.insert(value.clone(), 1);
+                    counts.insert(value.to_owned(), 1);
                 }
             }
         }
@@ -183,7 +231,7 @@ impl Groups {
         query: &Query,
         db: &Connection,
         cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Fallible<Value> {
+    ) -> Fallible<(Value, Option<super::Window>)> {
         let accepts = |key: &str, value: &str| {
             let selected = |entries: &Vec<String>| {
                 !value.is_empty() && entries.iter().any(|entry| entry == value)
@@ -268,15 +316,21 @@ impl Groups {
             "trace":groups.iter().any(|entry| entry.2.trace),
             "duration":groups.iter().any(|entry| entry.2.duration)
         });
-        if query.range.is_some() || !query.include.is_empty() || !query.exclude.is_empty() {
-            self.register_positions(db, selected, count, cancelled)?;
-        }
-        Ok(json!({
-            "reused":true,"count":count,"hits":0,"errors":[],"levels":levels,"levelTotal":level_total,
-            "columns":columns,"knownFields":privacy::public(json!(names.into_iter().map(|entry|entry.0).collect::<Vec<_>>())),
-            "facets":metrics::facets(db,&[])?, "firstStamp":first,"lastStamp":last,
-            "missing":missing,"origin":origin,"width":width,"bins":bins
-        }))
+        let window =
+            if query.range.is_some() || !query.include.is_empty() || !query.exclude.is_empty() {
+                Some(self.register_positions(db, selected, count, cancelled)?)
+            } else {
+                None
+            };
+        Ok((
+            json!({
+                "reused":true,"count":count,"hits":0,"errors":[],"levels":levels,"levelTotal":level_total,
+                "columns":columns,"knownFields":privacy::public(json!(names.into_iter().map(|entry|entry.0).collect::<Vec<_>>())),
+                "facets":metrics::facets(db,&[])?, "firstStamp":first,"lastStamp":last,
+                "missing":missing,"origin":origin,"width":width,"bins":bins
+            }),
+            window,
+        ))
     }
 
     fn register_positions(
@@ -285,51 +339,32 @@ impl Groups {
         selected: Vec<[u64; 256]>,
         count: u64,
         cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Fallible<()> {
-        let mut words = Vec::new();
-        let mut prefix = Vec::new();
+    ) -> Fallible<super::Window> {
+        let mut segments = Vec::new();
         let mut end = 0u32;
         if count != 0 {
-            let size = self
-                .segments
-                .iter()
-                .map(|segment| segment.len.div_ceil(64))
-                .sum();
-            words.reserve_exact(size);
-            prefix.reserve_exact(size);
-            for (segment, selected) in self.segments.iter().zip(selected) {
+            for (index, (segment, selected)) in self.segments.iter().zip(selected).enumerate() {
                 if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err("已取消".into());
                 }
-                if selected[..segment.groups]
-                    .iter()
-                    .all(|value| *value == selected[0])
-                {
-                    for start in (0..segment.len).step_by(64) {
-                        let width = (segment.len - start).min(64);
-                        let bits = if selected[0] == 1 {
-                            u64::MAX >> (64 - width)
-                        } else {
-                            0
-                        };
-                        words.push(bits);
-                        end += bits.count_ones();
-                        prefix.push(end);
-                    }
+                let active = &selected[..segment.groups];
+                if active.iter().all(|&flag| flag == 0) {
                     continue;
                 }
-                for block in segment.membership.chunks(64) {
-                    let mut bits = 0;
-                    for (bit, &id) in block.iter().enumerate() {
-                        bits |= selected[id as usize] << bit;
-                    }
-                    words.push(bits);
-                    end += bits.count_ones();
-                    prefix.push(end);
-                }
+                let bitmap = if active.iter().all(|&flag| flag == 1) {
+                    end += segment.len as u32;
+                    None
+                } else {
+                    let mask = segment.hot.select(&segment.membership, &selected);
+                    end += mask.count();
+                    Some(mask)
+                };
+                segments.push((end, index * SEGMENT_ROWS, bitmap));
             }
         }
         debug_assert_eq!(u64::from(end), count);
+        let selection = std::sync::Arc::new(segments);
+        let segments = selection.clone();
         db.create_scalar_function(
             "selected_row",
             1,
@@ -340,14 +375,38 @@ impl Groups {
                     return Ok(None);
                 }
                 let rank = rank as u32;
-                let index = prefix.partition_point(|&end| end < rank);
-                let mut bits = words[index];
-                for _ in 0..(rank - 1 - (prefix[index] - bits.count_ones())) {
-                    bits &= bits - 1;
-                }
-                Ok(Some(index as u64 * 64 + bits.trailing_zeros() as u64 + 1))
+                let index = segments.partition_point(|entry| entry.0 < rank);
+                let (_, base, mask) = &segments[index];
+                let local = rank - if index == 0 { 0 } else { segments[index - 1].0 };
+                let offset = mask
+                    .as_ref()
+                    .map_or_else(|| local as usize - 1, |mask| mask.offset(local));
+                Ok(Some((base + offset + 1) as u64))
             },
         )?;
-        Ok(())
+        Ok(Box::new(move |start, limit| {
+            let mut rows = Vec::with_capacity(limit);
+            let first = selection.partition_point(|entry| entry.0 as usize <= start);
+            let mut previous = if first == 0 {
+                0
+            } else {
+                selection[first - 1].0 as usize
+            };
+            for (end, base, mask) in &selection[first..] {
+                let skip = start.saturating_sub(previous);
+                if let Some(mask) = mask {
+                    mask.append(*base, skip as u32 + 1, limit, &mut rows);
+                } else {
+                    let available = *end as usize - previous;
+                    let until = available.min(skip + limit - rows.len());
+                    rows.extend((skip..until).map(|offset| (base + offset + 1) as u64));
+                }
+                if rows.len() == limit {
+                    break;
+                }
+                previous = *end as usize;
+            }
+            rows
+        }))
     }
 }

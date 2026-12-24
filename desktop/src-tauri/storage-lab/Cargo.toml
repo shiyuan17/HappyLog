@@ -1,0 +1,17 @@
+[package]
+name = "storage-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+duckdb-engine = ["dep:duckdb"]
+
+[dependencies]
+happylog = { path = "..", default-features = false, features = ["storage-lab"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+duckdb = { version = "=1.4.4", optional = true }
+serde_json = "1"
+tempfile = "3"
+cpu-time = "1"
+memory-stats = "1"

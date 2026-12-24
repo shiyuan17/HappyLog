@@ -27,6 +27,8 @@ use happylog_probe::Control;
 use parse::Parser;
 pub use parse::{Event, Rule};
 pub use query::Query;
+#[cfg(feature = "storage-lab")]
+pub use query::lab;
 use serde_json::{Value, json};
 use std::{
     fs::{File, Metadata},
@@ -239,12 +241,23 @@ impl Source {
         start: Mark,
         background: bool,
         until: u64,
-        mut accept: impl FnMut(Mark, u64, &str, bool, u64) -> bool,
+        accept: impl FnMut(Mark, u64, &str, bool, u64) -> bool,
     ) -> Result<()> {
         let mut f = File::open(&self.path).map_err(|e| e.to_string())?;
         f.seek(SeekFrom::Start(start.offset))
             .map_err(|e| e.to_string())?;
-        let mut reader = BufReader::with_capacity(128 * 1024, f.take(until - start.offset));
+        let reader = BufReader::with_capacity(128 * 1024, f.take(until - start.offset));
+        self.read_text(reader, start, background, until, accept)
+    }
+
+    fn read_text(
+        &self,
+        mut reader: impl BufRead,
+        start: Mark,
+        background: bool,
+        until: u64,
+        mut accept: impl FnMut(Mark, u64, &str, bool, u64) -> bool,
+    ) -> Result<()> {
         let (mut pos, mut mark) = (start, start);
         let mut data = Vec::new();
         let mut raw = String::new();

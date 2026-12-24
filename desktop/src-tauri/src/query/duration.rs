@@ -40,15 +40,15 @@ impl NumericOrder {
         query: &Query,
         count: u64,
         cancelled: &AtomicBool,
-    ) -> Fallible<bool> {
+    ) -> Fallible<Option<super::Window>> {
         if query.sort != "duration"
             || !matches!(query.second.as_str(), "" | "time")
             || count > (640 << 20) / (size_of::<SortKey>() + size_of::<u32>()) as u64
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Ok(mut slot) = self.0.try_lock() else {
-            return Ok(false);
+            return Ok(None);
         };
         let directions = (query.desc, query.second_desc);
         let order =
@@ -60,7 +60,7 @@ impl NumericOrder {
                 if keys.try_reserve_exact(count as usize).is_err()
                     || ids.try_reserve_exact(count as usize).is_err()
                 {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let mut select =
                     db.prepare("SELECT rowid,ms,stamp FROM base.matches ORDER BY rowid")?;
@@ -107,6 +107,7 @@ impl NumericOrder {
                 });
                 rows
             };
+        let rows = order.clone();
         db.create_scalar_function(
             "duration_row",
             1,
@@ -119,7 +120,13 @@ impl NumericOrder {
                     .and_then(|index| order.get(index).copied()))
             },
         )?;
-        Ok(true)
+        Ok(Some(Box::new(move |start, limit| {
+            rows.iter()
+                .skip(start)
+                .take(limit)
+                .map(|&id| u64::from(id))
+                .collect()
+        })))
     }
 }
 
@@ -131,6 +138,20 @@ pub(super) struct Sparse {
 }
 
 impl Sparse {
+    fn missing_position(&self, rank: u64) -> (u64, usize) {
+        let mut low = 0;
+        let mut high = self.values.len();
+        while low < high {
+            let mid = (low + high) / 2;
+            if self.values[mid].0 <= rank + mid as u64 {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        (rank + low as u64, low)
+    }
+
     pub(super) fn record(&mut self, rowid: u64, duration: Option<f64>, stamp: Option<i64>) -> bool {
         if let Some(duration) = duration {
             if self.values.len() >= 262_144 {
@@ -159,7 +180,7 @@ impl Sparse {
         db: &Connection,
         desc: bool,
         count: u64,
-    ) -> Fallible<()> {
+    ) -> Fallible<super::Window> {
         let ordered = self.orders[usize::from(desc)]
             .get_or_init(|| {
                 let mut keys = self.values.clone();
@@ -177,6 +198,8 @@ impl Sparse {
             })
             .clone();
         let sparse = self.clone();
+        let values = self.clone();
+        let rows = ordered.clone();
         db.create_scalar_function(
             "duration_row",
             1,
@@ -191,19 +214,28 @@ impl Sparse {
                     return Ok(Some(ordered[rank as usize - 1]));
                 }
                 let missing_rank = rank - ordered.len() as u64;
-                let mut low = 0;
-                let mut high = sparse.values.len();
-                while low < high {
-                    let mid = (low + high) / 2;
-                    if sparse.values[mid].0 <= missing_rank + mid as u64 {
-                        low = mid + 1;
-                    } else {
-                        high = mid;
-                    }
-                }
-                Ok(Some(missing_rank + low as u64))
+                Ok(Some(sparse.missing_position(missing_rank).0))
             },
         )?;
-        Ok(())
+        Ok(Box::new(move |start, limit| {
+            if start as u64 >= count {
+                return Vec::new();
+            }
+            let mut result: Vec<_> = rows.iter().skip(start).take(limit).copied().collect();
+            if result.len() < limit {
+                let missing = start.saturating_sub(rows.len()) as u64 + 1;
+                let (mut id, index) = values.missing_position(missing);
+                let mut excluded = values.values[index..].iter().peekable();
+                while id <= count && result.len() < limit {
+                    if excluded.peek().is_some_and(|item| item.0 == id) {
+                        excluded.next();
+                    } else {
+                        result.push(id);
+                    }
+                    id += 1;
+                }
+            }
+            result
+        }))
     }
 }
