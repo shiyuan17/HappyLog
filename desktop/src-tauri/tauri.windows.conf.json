@@ -1,3 +1,17 @@
 {
-  "app":{"windows":[{"title":"HappyLog","width":1240,"height":800,"minWidth":440,"minHeight":480,"center":true,"decorations":false}]}
+  "app":{"windows":[{"title":"HappyLog","width":1240,"height":800,"minWidth":440,"minHeight":480,"center":true,"decorations":false}]},
+  "bundle": {
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
+      "wix": { "language": "zh-CN" },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "languages": ["SimpChinese"],
+        "compression": "none",
+        "installerHooks": "installer/setup.nsh"
+      }
+    }
+  }
 }

@@ -20,6 +20,12 @@
 
 ## 安装包与签名
 
+Windows 用户优先使用 `nsis/*-setup.exe`。双击后仅显示一个中文窗口，点击「立即安装」后自动安装到当前用户目录（升级沿用原目录），成功后启动 HappyLog。若应用正在运行，先保存并退出，再点「重试」。企业部署可使用中文 MSI 或直接调用 EXE 的 `/S` 静默模式。
+
+Windows 构建机需要 .NET Framework 4.x 的 `csc.exe` 和 WPF，以及下载微软 WebView2 离线安装程序的网络访问。`src-tauri/installer/setup.nsh` 在打包时编译并嵌入界面，交互入口调用同一 EXE 的 `/S /HLUI /R`，由 Tauri 执行安装；`/S` 不运行自定义页面，`/P` 保持原有被动模式。安装界面使用系统自带的 .NET Framework（Windows 10/11），不依赖 WebView2。两个安装包都内置 WebView2，安装时若已有运行时则跳过。
+
+发布前在干净的 Windows 虚拟机断网验证缺少 WebView2 时的首次安装、已有运行时时的覆盖升级、运行中重试、自动启动、快捷方式与卸载；确认安装前关闭窗口不写入程序目录。不要在日常工作机上运行静默安装测试。
+
 从仓库根进入 desktop，保留同级 phase1。安装 Node 22、Rust stable、Tauri 2 系统依赖和 Chromium。Windows PowerShell 先执行 `$env:PATH += ";$env:USERPROFILE\.cargo\bin"`。不要给验证构建签名或发布 verify 版本。
 
 ```sh

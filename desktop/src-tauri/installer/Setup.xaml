@@ -1,0 +1,105 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="安装 HappyLog" Width="480" Height="340" FontFamily="Segoe UI, Microsoft YaHei UI"
+        WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        Background="Transparent" AllowsTransparency="True" UseLayoutRounding="True">
+  <Window.Resources>
+    <LinearGradientBrush x:Key="Action" StartPoint="0,0" EndPoint="1,0.25">
+      <GradientStop Color="#2650FF" Offset="0"/>
+      <GradientStop Color="#0071ED" Offset="1"/>
+    </LinearGradientBrush>
+    <Style TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="8">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Face" Property="Background" Value="#1279FF"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Face" Property="Background" Value="#164DDD"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border CornerRadius="12" BorderBrush="#488CC6FF" BorderThickness="1">
+    <Border.Background>
+      <LinearGradientBrush StartPoint="0.34,0" EndPoint="0.46,1">
+        <GradientStop Color="{DynamicResource Sky}" Offset="0"/>
+        <GradientStop Color="{DynamicResource Surface}" Offset=".63"/>
+      </LinearGradientBrush>
+    </Border.Background>
+    <Grid>
+      <Grid IsHitTestVisible="False" Height="150" VerticalAlignment="Top">
+        <Path Stroke="{DynamicResource Lines}" StrokeThickness="5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              Data="M3,47 H44 M85,47 H140 M340,47 H395 M405,47 H475
+                    M3,63 H13 M24,63 H94 M105,63 H156 M319,63 H389 M400,63 H422 M433,63 H475
+                    M3,79 H70 M113,79 H167 M311,79 H367 M378,79 H428 M438,79 H475
+                    M3,95 H22 M33,95 H103 M114,95 H161 M317,95 H344 M354,95 H394 M436,95 H475
+                    M3,111 H53 M64,111 H137 M341,111 H387 M438,111 H475
+                    M3,127 H14 M25,127 H90 M102,127 H129 M349,127 H363 M375,127 H441 M452,127 H475">
+          <Path.OpacityMask>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+              <GradientStop Color="#92FFFFFF" Offset="0"/>
+              <GradientStop Color="Transparent" Offset=".36"/>
+              <GradientStop Color="Transparent" Offset=".64"/>
+              <GradientStop Color="#92FFFFFF" Offset="1"/>
+            </LinearGradientBrush>
+          </Path.OpacityMask>
+        </Path>
+        <Path Stroke="#FFBE26" StrokeThickness="5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M81,79 H103 M405,95 H425"/>
+        <Path Stroke="#21C6FF" StrokeThickness="5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M55,47 H74 M398,111 H427"/>
+      </Grid>
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,48,0,0">
+        <Viewbox Width="80" Height="80">
+          <Canvas Width="96" Height="96">
+            <Rectangle Canvas.Left="17" Canvas.Top="19" Width="74" Height="70" RadiusX="17" RadiusY="17">
+              <Rectangle.Fill>
+                <LinearGradientBrush EndPoint=".35,1">
+                  <GradientStop Color="#FF9F16" Offset="0"/>
+                  <GradientStop Color="#FFCF38" Offset="1"/>
+                </LinearGradientBrush>
+              </Rectangle.Fill>
+            </Rectangle>
+            <Path Data="M23 6H62C72 6 79 13 79 23V39C79 46 76 51 70 57L56 71C50 77 45 80 37 80H23C12 80 5 73 5 62V24C5 13 12 6 23 6Z">
+              <Path.Fill>
+                <LinearGradientBrush StartPoint=".15,0" EndPoint=".83,.92">
+                  <GradientStop Color="#114DFF" Offset="0"/>
+                  <GradientStop Color="#0095FF" Offset="1"/>
+                </LinearGradientBrush>
+              </Path.Fill>
+            </Path>
+            <Path Data="M24 26H59 M24 43H51 M24 60H37" Stroke="White" StrokeThickness="8.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+          </Canvas>
+        </Viewbox>
+        <TextBlock Text="HappyLog" Foreground="{DynamicResource Ink}" FontSize="32" FontWeight="Bold" TextAlignment="Center" Margin="0,10,0,4"/>
+        <TextBlock Name="Subtitle" Text="读懂日志，快速定位问题" FontSize="15" Foreground="{DynamicResource Detail}" TextAlignment="Center"/>
+      </StackPanel>
+      <Grid Width="256" Height="46" VerticalAlignment="Top" Margin="0,234,0,0">
+        <Button Name="Install" Content="立即安装" Background="{StaticResource Action}" FontWeight="SemiBold" FontSize="16" IsDefault="True">
+          <Button.Effect>
+            <DropShadowEffect Color="#0576FF" Opacity=".34" BlurRadius="15" ShadowDepth="4" Direction="270"/>
+          </Button.Effect>
+        </Button>
+        <StackPanel Name="Progress" Visibility="Collapsed" VerticalAlignment="Center">
+          <TextBlock Name="Status" Foreground="{DynamicResource Ink}" TextAlignment="Center" FontSize="14"/>
+          <ProgressBar Name="Bar" Height="5" Margin="0,10,0,0" Background="#387BA5DD" BorderThickness="0"
+                       Foreground="{StaticResource Action}" IsIndeterminate="True"/>
+        </StackPanel>
+      </Grid>
+      <TextBlock Name="Version" VerticalAlignment="Bottom" Margin="0,0,0,26" Foreground="{DynamicResource Detail}" FontSize="12" TextAlignment="Center"/>
+      <Button Name="Exit" AutomationProperties.Name="关闭" HorizontalAlignment="Right" VerticalAlignment="Top"
+              Width="42" Height="36" Background="Transparent" Foreground="{DynamicResource Detail}" IsCancel="True">
+        <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" Data="M0,0 L11,11 M11,0 L0,11"/>
+      </Button>
+    </Grid>
+  </Border>
+</Window>
