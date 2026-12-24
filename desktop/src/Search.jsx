@@ -67,6 +67,19 @@ export function useSearch(files,revision,reset,warn,frozen){
   const [error,setError]=useState('')
   const [hit,setHit]=useState(0)
   const serial=useRef(0)
+  const wake=useRef(null),ready=useRef(null)
+  useEffect(()=>{
+    const subscription=window.__TAURI__.event?.listen?.('happylog://query-ready',({payload})=>{
+      if(payload!==serial.current)return
+      ready.current=payload
+      wake.current?.()
+    })?.catch(()=>null)
+    return ()=>{
+      serial.current++
+      wake.current?.()
+      subscription?.then(unlisten=>unlisten?.()).catch(()=>{})
+    }
+  },[])
   const scope=files.map(file=>file.id).join(',')+'/'+revision
   const small=files.length&&files.every(file=>!file.live&&file.size<=2000000)&&files.length<=8
   const generation=files.filter(file=>file.live).map(file=>file.live.revision).join(',')
@@ -76,11 +89,13 @@ export function useSearch(files,revision,reset,warn,frozen){
   const visible=files.reduce((total,file)=>total+(file.live?file.live.received-file.live.unseen:0),0)
   function cancel(clear=false){
     const token=serial.current++
+    wake.current?.()
     invoke('cancel_query',{token:clear?0:token}).catch(reason=>warn(String(reason)))
     setProgress(null)
   }
   async function submit(options,remember=true){
     const token=++serial.current
+    wake.current?.()
     const query=options.locate?{...narrow(options),find:true}:options
     setProgress({find:query.find});setError('')
     try{
@@ -105,7 +120,16 @@ export function useSearch(files,revision,reset,warn,frozen){
           return token
         }
         setProgress(previous=>normalizeProgress(response?.progress,previous,query.find))
-        await new Promise(resolve=>setTimeout(resolve,delay))
+        if(ready.current!==token)await new Promise(resolve=>{
+          const finish=()=>{
+            clearTimeout(timer)
+            if(wake.current===finish)wake.current=null
+            resolve()
+          }
+          const timer=setTimeout(finish,delay)
+          wake.current=finish
+        })
+        ready.current=null
         delay=Math.min(delay*2,80)
       }
     }catch(reason){

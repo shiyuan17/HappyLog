@@ -47,9 +47,18 @@ function deltaText(row){
   if(value==null)return '—'
   return (value>0?'+':'')+(Math.abs(value)>=1000?Number((value/1000).toFixed(1))+' s':Number(value.toFixed(3))+' ms')
 }
+const bookmarkIcon=<IconBookmark/>
+const markedIcon=<IconBookmarkFilled/>
+
+const TextCell=React.memo(function TextCell({field,left,value,marks}){
+  const style=left==null?undefined:{left,position:'sticky'}
+  if(field==='level')return <span data-field={field} style={style}><b className={'level '+value}><Paint text={value||'—'}/></b></span>
+  if(field==='status')return <span data-field={field} style={style}><b className={'code '+(value>=500?'ERROR':value>=400?'WARN':'')}>{marked(value||'—',marks)}</b></span>
+  const className=field==='service'||field==='trace'?field:'custom-field'
+  return <span data-field={field} style={style} className={className}>{marked(String(value??'—'),marks)}</span>
+})
+
 export function Row({r,json,mode,fields:visible,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
-  const fields=Object.entries(r.fields)
-  const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
     data-baseline={r.baseline} data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} style={wrap?{whiteSpace:'normal'}:undefined} onContextMenu={onContextMenu} onClick={event=>{
       const selection=window.getSelection()
@@ -61,33 +70,39 @@ export function Row({r,json,mode,fields:visible,toggleBookmark,bookmarked,bookma
     {bookmarkNote&&<small className="bookmark-note" title={bookmarkNote}>{bookmarkNote}</small>}
     {mode===0&&<button className={bookmarked?'line-number has-mark':'line-number'} title={bookmarkNote?`书签：${bookmarkNote}`:'切换书签'} aria-label={bookmarked?'有书签':'切换书签'} aria-pressed={bookmarked}
       onClick={event=>{event.stopPropagation();toggleBookmark()}} onKeyDown={event=>event.stopPropagation()}>
-      <span>{r.line}</span>{bookmarked?<IconBookmarkFilled/>:<IconBookmark/>}
+      <span>{r.line}</span>{bookmarked?markedIcon:bookmarkIcon}
     </button>}
-    {mode===0 ? visible.map(([field,label,left])=>{
+    <RowCells row={r} json={json} mode={mode} visible={visible} showDate={showDate}/>
+  </div>
+}
+
+const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate}){
+  const fields=mode!==0&&mode!==1?Object.entries(r.fields):null
+  const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
+  return mode===0 ? visible.map(([field,label,left])=>{
       const cell={'data-field':field,style:left!=null?{left,position:'sticky'}:undefined}
       if(json){
         const value=jsonCell(r,field)
         return <span key={field} {...cell} className={value==null||value==='null'?'json-empty':'custom-field'}>{snippet(String(value??'—'),r.fieldMarks?.[field])}</span>
       }
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
-      if(field==='level')return <span key={field} {...cell}><b className={'level '+r.level}><Paint text={r.level||'—'}/></b></span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
       if(field==='request')return <span key={field} data-column="request" data-field={r.fields.path?'path':'message'} className="request-cell" style={cell.style}>
         {r.fields.path?<><b data-field="method">{marked(r.fields.method||'—',r.fieldMarks?.method)}</b>{snippet(r.fields.path,r.fieldMarks?.path)}</>:snippet(r.message,r.messageMarks)}
       </span>
-      if(field==='status')return <span key={field} {...cell}><b className={'code '+(r.fields.status>=500?'ERROR':r.fields.status>=400?'WARN':'')}>{marked(r.fields.status||'—',r.fieldMarks?.status)}</b></span>
       if(field==='duration')return <span key={field} {...cell} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms!=null&&<i style={{width:Math.min(100,r.ms/15)+'%'}}/>}{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
       if(field==='delta')return <span key={field} {...cell} className="delta">{deltaText(r)}</span>
-      return <span key={field} {...cell} className={['service','trace'].includes(field)?field:'custom-field'}>{marked(String(cellValue(r,field)??'—'),r.fieldMarks?.[field])}</span>
+      return <TextCell key={field} field={field} left={left} value={cellValue(r,field)} marks={r.fieldMarks?.[field]}/>
     }) : <>
       <span className="line">{lines(r)}</span>
       <span className="msg">{r.issue && <IconAlertTriangle/>}
         {mode===1||!fields.length?snippet(r.raw,r.marks):fields.slice(0,40).map(([k,v])=>
           <span key={k} className="kv"><i>{k}=</i><b className={k==='level'?r.level:''}>{snippet(v,r.fieldMarks?.[k],500)}</b></span>)}
       </span>
-    </>}
-  </div>
-}
+    </>
+},(before,after)=>before.row===after.row&&before.json===after.json&&before.mode===after.mode
+  &&before.showDate===after.showDate&&before.visible.length===after.visible.length
+  &&before.visible.every(([field,,left],index)=>field===after.visible[index][0]&&left===after.visible[index][2]))
 export function useDetailSize(sidebar,reading,patchReading,active,compact){
   const [viewport,setViewport]=useState({width:innerWidth,height:innerHeight})
   const [available,setAvailable]=useState(innerHeight)

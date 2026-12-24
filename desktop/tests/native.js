@@ -31,7 +31,51 @@
   try {
     await until(()=>$('.event'))
     const state = async () => (await invoke('status')).files[0]
-    if((await state()).live){
+    if((await state()).name==='happylog-pages-bench.jsonl'){
+      const file=await state()
+      await choose('view','表格 · 通用')
+      await until(()=>all('.event').length===64&&$('.event .msg')?.textContent.includes('request 1 '))
+      await sleep(1000)
+      const timings=[],dispatch=[],ipc=[],commit=[],dom=[]
+      let request,response,reused=0,changed
+      window.__happylogPaging=(stage,hit)=>{
+        if(stage==='request')request=performance.now()
+        else{response=performance.now();if(hit)reused++}
+      }
+      const observer=new MutationObserver(()=>{
+        if(response&&!changed)changed=performance.now()
+      })
+      observer.observe($('.virtual-list'),{subtree:true,childList:true,attributes:true,attributeFilter:['data-key']})
+      let hidden=document.hidden
+      document.addEventListener('visibilitychange',()=>{hidden ||= document.hidden})
+      const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve))
+      for(let page=1;page<=100;page++){
+        const line=page*64+1
+        await frame()
+        request=response=changed=0
+        const start=performance.now()
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'PageDown',bubbles:true}))
+        while($('.event')?.dataset.key!==file.id+'-'+line){
+          check(performance.now()-start<5000,'page '+page)
+          await frame()
+        }
+        check($('.event .msg').textContent.includes('request '+line+' '),'message '+line)
+        await frame()
+        timings.push(performance.now()-start)
+        if(request&&response&&changed){
+          dispatch.push(request-start)
+          ipc.push(response-request)
+          commit.push(changed-response)
+          dom.push(changed-start)
+        }
+      }
+      observer.disconnect()
+      delete window.__happylogPaging
+      timings.sort((left,right)=>left-right)
+      const p95=samples=>samples.sort((left,right)=>left-right)[Math.ceil(samples.length*.95)-1]
+      results.push({hidden,pages:timings.length,p50:timings[49],p95:timings[94],max:timings.at(-1),
+        reused,samples:dom.length,dispatch:p95(dispatch),ipc:p95(ipc),commit:p95(commit),dom:p95(dom)})
+    }else if((await state()).live){
       if($('.event').textContent.includes('HL-SOAK')){
         const delays=[]
         let last=0

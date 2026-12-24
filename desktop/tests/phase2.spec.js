@@ -23,9 +23,17 @@ test.beforeEach(async({page})=>{
       window.calls.push({command,args})
       if(command==='status')return {files:[file],warnings:[]}
       if(command==='search')window.query=args.query
+      if(command==='poll_query'&&window.partialTest&&!window.sentReady){
+        window.sentReady=true
+        window.onQueryReady({payload:args.token})
+        return {progress:{count:1}}
+      }
       if(command==='poll_query')return {summary:{count:rows.length,hits:window.query.find?2:0,levels:{INFO:399,ERROR:1},facets:{},bins:[{INFO:20},{ERROR:1}],origin:1700000000000000,width:1000000}}
       if(command==='view_window')return rows.slice(args.start,args.start+args.limit)
       if(command==='query_window'){
+        if(window.partialTest&&args.columns){
+          return {start:args.start,rows:rows.slice(args.start,args.start+args.limit).map(row=>({...row,message:undefined,sameRaw:true,sameField:true,fields:{},partial:true}))}
+        }
         const position=[0,210][args.hit]
         const start=position==null?args.start:Math.floor(position/64)*64
         return {start,focus:position==null?null:position-start,rows:rows.slice(start,start+args.limit).map(row=>({...row,matched:window.query.find&&[1,211].includes(row.line)}))}
@@ -38,6 +46,13 @@ test.beforeEach(async({page})=>{
       if(command==='workspace')return args.view?(window.saved=args.view,{name:'demo'}):{name:'demo',view:window.saved,status:{files:[file],warnings:[]}}
     }
     window.__TAURI__={core:{invoke}}
+    if(sessionStorage.checkPartial){
+      window.partialTest=true
+      window.__TAURI__.event={listen:async(name,listener)=>{
+        if(name==='happylog://query-ready')window.onQueryReady=listener
+        return ()=>{}
+      }}
+    }
   })
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event')).toHaveCount(64)
@@ -47,6 +62,152 @@ const menu=async(page,field,label,index=0)=>{
   await cell(page,field,index).click({button:'right'})
   await page.getByRole('menuitem',{name:label,exact:true}).click()
 }
+
+test('查询通知后只为选中的行补齐详情',async({page})=>{
+  await page.evaluate(()=>{sessionStorage.checkPartial='1'})
+  await page.reload()
+  await menu(page,'service','仅看此值')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
+  await expect.poll(()=>page.evaluate(()=>window.sentReady)).toBe(true)
+  const detailCalls=()=>page.evaluate(()=>window.calls.filter(call=>call.command==='query_window'&&call.args.limit===1).map(call=>call.args.start))
+  expect(await detailCalls()).toEqual([])
+  await expect(cell(page,'message')).toContainText('alpha beta')
+  await cell(page,'message').click()
+  await expect(page.locator('.details')).toBeVisible()
+  await expect.poll(detailCalls).toEqual([0])
+  await cell(page,'message',1).click()
+  await expect.poll(detailCalls).toEqual([0,1])
+})
+
+test('键盘翻页预取一页，复用须经校验，失效时显示新内容',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const original=core.invoke
+    window.requests=[]
+    core.invoke=async(command,args)=>{
+      if(command!=='query_window')return original(command,args)
+      window.requests.push([args.start,!!args.reuseEpoch])
+      if(args.reuseEpoch&&args.start===128)return {reuse:true}
+      const data=await original(command,args)
+      if(args.reuseEpoch)data.rows[0].message='重新读取'
+      return {...data,pageEpoch:[1,0]}
+    }
+  })
+  const requests=()=>page.evaluate(()=>window.requests)
+  await page.keyboard.press('PageDown')
+  await expect(page.locator('.event').first()).toHaveAttribute('data-key','1-65')
+  await expect.poll(requests).toEqual([[64,false],[128,false]])
+  await page.keyboard.press('PageDown')
+  await expect(page.locator('.event').first()).toHaveAttribute('data-key','1-129')
+  await expect.poll(requests).toEqual([[64,false],[128,false],[128,true],[192,false]])
+  await page.keyboard.press('PageDown')
+  await expect(cell(page,'message')).toHaveText('重新读取')
+  await expect(page.locator('.event').first()).toBeFocused()
+})
+
+test('连续翻页保留首行焦点和可见位置，并刷新变化的单元格',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const original=core.invoke
+    core.invoke=async(command,args)=>{
+      const data=await original(command,args)
+      if(command==='query_window'&&args.start>0){
+        data.rows[0].service='service-'+args.start
+        data.rows[0].level=args.start===128?'ERROR':'INFO'
+      }
+      return data
+    }
+  })
+  const first=page.locator('.event').first()
+  for(const [key,start] of [['PageDown',64],['PageDown',128],['PageUp',64]]){
+    await page.keyboard.press(key)
+    await expect(first).toHaveAttribute('data-key','1-'+(start+1))
+    await expect(first).toBeFocused()
+    await expect(first).toBeInViewport()
+    await expect(cell(page,'service')).toHaveText('service-'+start)
+    await expect(cell(page,'level')).toHaveText(start===128?'ERROR':'INFO')
+  }
+})
+
+test('键盘翻页先填满视口，滚动和放大窗口补齐行且不移动锚点',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
+  const list=page.locator('.virtual-list')
+  const events=list.locator('.event')
+  await page.keyboard.press('PageDown')
+  await expect(events.first()).toHaveAttribute('data-key','1-65')
+  const initial=await list.evaluate(node=>({
+    height:node.scrollHeight,top:node.scrollTop,rendered:node.childElementCount,
+    filled:node.lastElementChild.offsetTop+node.lastElementChild.offsetHeight>=node.scrollTop+node.clientHeight
+  }))
+  expect(initial.filled).toBe(true)
+  expect(initial.rendered).toBeLessThan(64)
+  await list.evaluate(node=>{node.scrollTop+=120})
+  await expect(events).toHaveCount(64)
+  expect(await list.evaluate(node=>[node.scrollHeight,node.scrollTop])).toEqual([initial.height,initial.top+120])
+  await page.keyboard.press('PageDown')
+  await expect(events.first()).toHaveAttribute('data-key','1-129')
+  await page.setViewportSize({width:1540,height:1450})
+  await expect(events).toHaveCount(64)
+  await expect(events.first()).toBeInViewport()
+})
+
+test('同帧连续翻页不读取中间页',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
+  await page.evaluate(()=>{
+    for(let press=0;press<3;press++){
+      document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'PageDown',bubbles:true}))
+    }
+  })
+  await expect(page.locator('.event').first()).toHaveAttribute('data-key','1-193')
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='query_window'&&call.args.start>0)
+    .map(call=>call.args.start))).toEqual([64,192])
+})
+
+test('翻页等待期间保留旧窗口，连续按键只提交最新页，反向可取消',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
+  const first=page.locator('.event').first()
+  const list=page.locator('.virtual-list')
+  const before=await list.evaluate(node=>getComputedStyle(node,'::before').height)
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const original=core.invoke
+    window.reads=[]
+    window.release={}
+    core.invoke=async(command,args)=>{
+      if(command==='query_window'&&args.start>0){
+        window.reads.push(args.start)
+        await new Promise(resolve=>{window.release[args.start]=resolve})
+      }
+      return original(command,args)
+    }
+  })
+  const reads=()=>page.evaluate(()=>window.reads)
+  await page.keyboard.press('PageDown')
+  await expect.poll(reads).toEqual([64])
+  await expect(first).toHaveAttribute('data-key','1-1')
+  expect(await list.evaluate(node=>getComputedStyle(node,'::before').height)).toBe(before)
+  await page.keyboard.press('PageDown')
+  await expect.poll(reads).toEqual([64,128])
+  await page.evaluate(()=>window.release[128]())
+  await expect(first).toHaveAttribute('data-key','1-129')
+  await expect(first).toBeFocused()
+  await page.evaluate(()=>window.release[64]())
+  await page.keyboard.press('PageDown')
+  await expect.poll(reads).toEqual([64,128,192])
+  await page.keyboard.press('PageUp')
+  await page.evaluate(()=>window.release[192]())
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  await expect(first).toHaveAttribute('data-key','1-129')
+  await expect(first).toBeFocused()
+  expect(await reads()).toEqual([64,128,192])
+})
 
 test('多规则高亮、校验、编辑、开关与详情',async({page})=>{
   await workspaceMenu(page,'view','高亮规则')

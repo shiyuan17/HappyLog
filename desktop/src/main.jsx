@@ -24,6 +24,7 @@ import './style.css'
 import './search.css'
 import './workspace.css'
 import VirtualList,{invokeWindow} from './VirtualList'
+import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 import FindSplit from './FindSplit'
 import Highlights,{compileRules,HighlightContext} from './Highlights'
 import ContextMenu from './ContextMenu'
@@ -212,6 +213,13 @@ function App({settings,saveSettings}){
   const list=useRef()
   const tableHeader=useRef()
   const pageFocus=useRef(null)
+  const pendingPage=useRef(null)
+  const committedPage=useRef(null)
+  const adjacent=useRef(null)
+  const prefetchBusy=useRef(false)
+  const [keyboardRows,setKeyboardRows]=useState(false)
+  const [pageLimit,setPageLimit]=useState(PAGE)
+  const expandPage=React.useCallback(()=>setPageLimit(PAGE),[])
   const streams=subset.filter(file=>file.live)
   const receiving=streams.filter(item=>!item.live.ended&&!item.live.stopped)
   const stopped=streams.filter(item=>item.live.stopped&&!item.live.ended)
@@ -280,24 +288,46 @@ function App({settings,saveSettings}){
   const follow=streams.length>0&&atTail&&!selected&&!paused&&!applied.sort&&!applied.locate
   const chronological=result?applied.sort==='time':subset.length>1&&subset.every(f=>f.cached)
   const current=rows.find(r=>keyOf(r)===selected)??(selectedSnapshot.current&&keyOf(selectedSnapshot.current)===selected?selectedSnapshot.current:null)
+  const listColumns=mode===0&&!json&&!streams.length?JSON.stringify(fields.map(([key])=>key)):null
+  const [loadedDetail,setLoadedDetail]=useState(null)
+  const detail=current?.partial?(loadedDetail?.origin===current?loadedDetail.row:null):current
+  useEffect(()=>{
+    setLoadedDetail(null)
+    if(!detailsOpen||!current?.partial||current.detailToken!==result?.token)return
+    let stale=false
+    invokeWindow('query_window',{token:current.detailToken,start:current.detailRank,limit:1,hit:null})
+      .then(data=>{
+        if(stale)return
+        const row=data.rows[0]
+        if(!row||keyOf(row)!==keyOf(current)||row.partial)throw Error('记录位置失效，请重新查询')
+        setLoadedDetail({origin:current,row})
+      })
+      .catch(reason=>{if(!stale){setDetailsOpen(false);warn(String(reason))}})
+    return ()=>{stale=true}
+  },[current,detailsOpen,result?.token])
   const acrossDays=result?.bins?.length?day(result.origin)!==day(result.origin+(result.bins.length-1)*result.width):
     new Set(rows.filter(row=>row.stamp!=null).map(row=>day(row.stamp))).size>1
   const file=files.find(f=>f.id===current?.id)
-  const displayedRows=json?rows:rows.map((row,index)=>{
+  const displayedRows=React.useMemo(()=>json?rows:rows.map((row,index)=>{
     const base=baselineRow?.stamp??rows[index-1]?.stamp
     return {...row,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
-  })
+  }),[json,rows,baselineRow])
+  const visibleRows=keyboardRows&&mode===0&&!wrap&&!detailsOpen&&!loading&&count>2*PAGE&&pageLimit<rows.length
+    &&!rows.some(row=>marks[keyOf(row)])&&rows.indexOf(current)<pageLimit
+    ?displayedRows.slice(0,pageLimit):displayedRows
   function updateSidebarWidth(value){
     const width=clampSidebar(value)
     setSidebarWidth(width)
     localStorage.sidebarWidth=String(width)
   }
   function pick(row,openDetails=true){
+    pendingPage.current=null
     selectedSnapshot.current=row
     select(keyOf(row))
     setDetailsOpen(openDetails)
   }
   function clearPick(){
+    pendingPage.current=null
     selectedSnapshot.current=null
     setExpanded(false)
     select('')
@@ -540,6 +570,8 @@ function App({settings,saveSettings}){
     return ()=>{stop=true;clearTimeout(timer)}
   },[])
   const signature=result?.token!=null?result.token+':'+result.count:JSON.stringify(subset.map(f=>[f.id,Math.min(f.count,start+PAGE),f.cached,f.rule,f.issue,f.live?.revision]))
+  const pageScope=result&&listColumns&&subset.length<=8&&!unavailable
+    ?JSON.stringify([signature,revision,listColumns]):null
   useEffect(()=>{
     if(follow)setStart(Math.max(0,Math.floor((count-1)/PAGE)*PAGE))
     else if(start>=count&&start>0)setStart(0)
@@ -565,20 +597,45 @@ function App({settings,saveSettings}){
     if(applied.sort||applied.locate)search.submit({...applied,manual:false,sort:'',second:'',locate:null})
     clearPick();setAtTail(true)
   }
+  function queryRows(data){
+    return data.rows.map((row,index)=>row.partial
+      ?{...row,detailRank:data.start+index,detailToken:result.token}:row)
+  }
+  function prefetchPage(ahead,data){
+    adjacent.current=null
+    if(!data.pageEpoch||ahead<0||ahead>=count||prefetchBusy.current
+      ||!data.rows.every(row=>row.raw?.length<=4096))return
+    const slot={scope:pageScope,data:null}
+    adjacent.current=slot
+    prefetchBusy.current=true
+    invokeWindow('query_window',{token:result.token,start:ahead,limit:PAGE,hit:null,columns:JSON.parse(listColumns)})
+      .then(page=>{
+        if(adjacent.current===slot&&page.start===ahead&&page.pageEpoch&&page.rows.every(row=>row.raw?.length<=4096)){
+          slot.data=page
+        }
+      }).catch(()=>{}).finally(()=>{prefetchBusy.current=false})
+  }
+  useLayoutEffect(()=>()=>{pendingPage.current=null},[pageScope,start,search.hit,jumping,loading,wrap])
   useEffect(()=>{
     let stale=false
+    const committed=committedPage.current
+    committedPage.current=null
+    if(pageScope&&committed?.scope===pageScope&&committed.start===start&&committed.rows===rows)return
+    adjacent.current=null
     const restore=restored.current
     if(restore&&!result)return
     if(!count){restored.current=null;setRows([]);setLoading(false);return}
     if(restore&&restore.start<count&&restore.start!==start){setStart(restore.start);return}
     const hit=jumping&&applied.locate&&result?.hits?search.hit:null
+    const args=result&&{token:result.token,start,limit:PAGE,hit,columns:JSON.parse(listColumns)}
     const request=result
-      ?invokeWindow('query_window',{token:result.token,start,limit:PAGE,hit})
+      ?invokeWindow('query_window',args)
       :invokeWindow('view_window',{ids:subset.map(f=>f.id),start,limit:PAGE,chronological})
     request.then(data=>{
       if(stale)return
       setLoading(false)
-      const next=result?data.rows:data
+      const next=result?queryRows(data):data
+      setKeyboardRows(false)
       setRows(next)
       const matching=next.find(row=>keyOf(row)===selected)
       if(matching)selectedSnapshot.current=matching
@@ -599,17 +656,23 @@ function App({settings,saveSettings}){
         else pageFocus.current=null
       }
       if(result&&data.focus!=null){
-        setStart(data.start);pick(data.rows[data.focus])
+        setStart(data.start);pick(next[data.focus])
       }
     }).catch(err=>{if(!stale){setLoading(false);setRows([]);warn(String(err))}})
     return ()=>{stale=true}
-  },[signature,start,revision,search.hit,jumping,unavailable])
+  },[signature,start,revision,search.hit,jumping,unavailable,listColumns])
   useLayoutEffect(()=>{
     if(scrolling.current){if(!loading)scrolling.current=false;return}
-    const row=selected&&list.current?.querySelector('[data-key="'+selected+'"]')
+    const grid=list.current
+    const first=grid?.firstElementChild
+    const row=selected&&(first?.dataset.key===selected?first:grid?.querySelector('[data-key="'+selected+'"]'))
     if(row){
-      if(pageFocus.current?.key===selected){row.focus();pageFocus.current=null}
-      row.scrollIntoView({block:'nearest'})
+      if(pageFocus.current?.key===selected){
+        pageFocus.current=null
+        if(document.activeElement!==row)row.focus({preventScroll:true})
+        if(keyboardRows&&row===first&&!wrap)return
+      }
+      row.scrollIntoView({block:'nearest',inline:'nearest'})
     }
   },[selected,mode,compact,collapsed,result,jumping,rows])
   function close(){
@@ -643,8 +706,49 @@ function App({settings,saveSettings}){
     await refresh()
   }
   function page(pos,index=null,openDetails=detailsOpen){
-    if(pos<0||pos>=count||pos===start||unavailable)return
+    if(pos<0||pos>=count||unavailable)return
+    const origin=pendingPage.current?.start??start
+    const repeated=!!pendingPage.current
+    pendingPage.current=null
+    if(pos===start)return
     if(streams.length)hold()
+    const direction=Math.abs(pos-origin)===PAGE?Math.sign(pos-origin):0
+    if(direction&&index!=null&&pageScope&&!restored.current&&!loading){
+      const ticket={start:pos}
+      pendingPage.current=ticket
+      async function readPage(){
+        if(repeated)await new Promise(resolve=>requestAnimationFrame(resolve))
+        if(pendingPage.current!==ticket)return
+        const pending=adjacent.current
+        const cached=pending?.scope===pageScope&&pending.data?.start===pos?pending.data:null
+        window.__happylogPaging?.('request')
+        const data=await invokeWindow('query_window',{token:result.token,start:pos,limit:PAGE,hit:null,columns:JSON.parse(listColumns)},cached)
+        if(pendingPage.current!==ticket)return
+        window.__happylogPaging?.('response',data===cached)
+        const next=queryRows(data)
+        const target=next.at(Math.min(index,next.length-1))
+        if(data.start!==pos||!target)throw Error('记录位置失效，请重新查询')
+        prefetchPage(pos+direction*PAGE,data)
+        committedPage.current={scope:pageScope,start:pos,rows:next}
+        pageFocus.current={start:pos,key:keyOf(target)}
+        scrolling.current=false
+        const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
+        const viewport=list.current?.clientHeight
+        setPageLimit(viewport&&!wrap&&!openDetails&&count*height<=16000000
+          ?Math.min(PAGE,Math.max(index+2,Math.ceil(viewport/height)+6)):PAGE)
+        setKeyboardRows(!wrap)
+        setRows(next)
+        setJumping(0)
+        setStart(pos)
+        pick(target,openDetails)
+      }
+      readPage().catch(reason=>{
+        if(pendingPage.current!==ticket)return
+        pendingPage.current=null
+        warn(String(reason))
+      })
+      return
+    }
     pageFocus.current=index==null?null:{start:pos,index,openDetails}
     if(index==null&&!detailsOpen)clearPick()
     setJumping(0);setStart(pos)
@@ -698,7 +802,8 @@ function App({settings,saveSettings}){
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='o'){e.preventDefault();open('choose')}
       if(files.length&&!editing&&!e.target.closest?.('.details,.sources,.filter-menu,.advanced,.quick-options')&&(e.key==='PageUp'||e.key==='PageDown')){
         e.preventDefault()
-        page(Math.max(0,start+(e.key==='PageUp'?-PAGE:PAGE)),Math.max(0,rows.indexOf(current)))
+        const origin=pendingPage.current?.start??start
+        page(Math.max(0,origin+(e.key==='PageUp'?-PAGE:PAGE)),Math.max(0,rows.indexOf(current)))
       }
       if(e.key==='?'&&!editing){e.preventDefault();setTool('shortcuts')}
     }
@@ -715,7 +820,12 @@ function App({settings,saveSettings}){
       return
     }
     if(follow)hold()
-    list.current.children[index+step].focus()
+    const target=list.current.children[index+step]
+    if(target)target.focus()
+    else{
+      setPageLimit(PAGE)
+      pageFocus.current={key:keyOf(rows[index+step])}
+    }
     pick(rows[index+step],detailsOpen)
   }
   function favorite(name,query){
@@ -897,10 +1007,11 @@ function App({settings,saveSettings}){
             </button>)}
         </div></div>}
         <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading}} header={mode===0?tableHeader:null}
+          deferred={rows.length-visibleRows.length} expandPage={expandPage}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
           onWindow={next=>{if(!detailsOpen)clearPick();pageFocus.current=null;scrolling.current=true;setLoading(true);setJumping(0);setStart(next)}}
           className="list virtual-list" role="grid" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
-          {!unavailable&&displayedRows.map((r,i)=><Row r={r} json={json} fields={fields} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
+          {!unavailable&&visibleRows.map((r,i)=><Row r={r} json={json} fields={fields} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
             onContextMenu={event=>{event.preventDefault();setContext({json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
             onClick={()=>{if(follow)hold();detailsOpen&&selected===keyOf(r)?close():pick(r)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r)}else move(e,i)}}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
@@ -911,8 +1022,8 @@ function App({settings,saveSettings}){
           locate(local<0?{kind:'line',id:row.id,line:row.line}:{kind:'position',position:start+local}).catch(reason=>warn(String(reason)))
         }}/>}
         </div>
-        {detailsOpen&&current&&file&&<Detail size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
-          query={search.filtered?applied:null} key={selected} r={current} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
+        {detailsOpen&&detail&&file&&<Detail size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
+          query={search.filtered?applied:null} key={selected} r={detail} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
           actions={<>{tabs&&settings.ai?.enabled&&<button title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>}
           <button title={t('切换书签 (B)')} aria-label={t(Object.hasOwn(marks,selected)?'移除书签':'添加书签')} onClick={()=>toggleMark()}>{Object.hasOwn(marks,selected)?<IconBookmarkFilled/>:<IconBookmark/>}</button></>}>
           {Object.hasOwn(marks,selected)&&<div className="mark-line"><input aria-label={t('书签备注')} placeholder={t('添加备注…')} value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/></div>}

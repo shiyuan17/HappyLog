@@ -2,12 +2,25 @@ import React,{useLayoutEffect,useRef} from 'react'
 import {useT} from './i18n'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 
-export async function invokeWindow(command,args){
+const typedSpacers=globalThis.CSS?.supports('height','attr(data-before px, 0px)')
+
+export async function invokeWindow(command,args,prefetched=null){
   const query=command==='query_window'
   const names=query?[command,'query_page']:[command,'page','view']
   for(const name of names){
     try{
-      const data=await window.__TAURI__.core.invoke(name,args)
+      const data=await window.__TAURI__.core.invoke(name,prefetched&&name===command
+        ?{...args,reuseEpoch:prefetched.pageEpoch}:args)
+      if(prefetched&&data?.reuse===true)return prefetched
+      if(name==='query_page'&&data?.start==null&&args.hit==null&&Array.isArray(data?.rows)){
+        data.start=args.start
+      }
+      if(query&&args.columns&&Array.isArray(data?.rows)){
+        for(const row of data.rows){
+          if(row.sameRaw){row.message=row.raw;delete row.sameRaw}
+          if(row.sameField){row.fields.message=row.message;delete row.sameField}
+        }
+      }
       if(Array.isArray(query?data?.rows:data))return data
     }catch(reason){
       if(name===names.at(-1)||window.__TAURI__.window&&!/unknown|not found|not registered|unsupported|未注册|不存在|window/i.test(String(reason)))throw reason
@@ -51,16 +64,25 @@ function viewportAnchor(list,start,stride,count){
   return {index:start+index,inset:offset-list.children[index].offsetTop}
 }
 
-export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,...props}){
+export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,deferred=0,expandPage,...props}){
   const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
   const pending=useRef(null)
   const displayedStart=loading&&pending.current?.next===start?pending.current.from:start
   const stride=Math.min(height,16000000/Math.max(count,1))
   const top=virtual?Math.round(displayedStart*stride):0
-  const bottom=virtual?Math.max(0,Math.round((count-displayedStart-64)*stride)):0
+  const bottom=virtual?Math.max(0,Math.round((count-displayedStart-64)*stride))+deferred*height:0
   const lastScroll=useRef(0)
   const lastInput=useRef('')
+  useLayoutEffect(()=>{
+    if(!deferred)return
+    const list=ref.current
+    const observer=new ResizeObserver(()=>{
+      if(list.clientHeight>(rows.length-deferred-2)*height)expandPage()
+    })
+    observer.observe(list)
+    return ()=>observer.disconnect()
+  },[ref,deferred,rows.length,height,expandPage])
   useLayoutEffect(()=>{
     const list=ref.current
     const head=header?.current
@@ -109,16 +131,19 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
   },[start,virtual,height,loading])
   function scroll(event){
     const list=event.currentTarget
-    if(header?.current)header.current.scrollLeft=list.scrollLeft
-    const direction=list.scrollTop-lastScroll.current
-    lastScroll.current=list.scrollTop
+    const head=header?.current
+    if(head&&head.scrollLeft!==list.scrollLeft)head.scrollLeft=list.scrollLeft
+    const offset=list.scrollTop
+    const direction=offset-lastScroll.current
+    lastScroll.current=offset
+    if(direction&&deferred)expandPage()
     if(!virtual||!direction||lastInput.current==='key'||!rows.length||!list.firstElementChild?.dataset.key)return
     if(loading){
       if(pending.current)pending.current.anchor=viewportAnchor(list,displayedStart,stride,count)
       return
     }
     const firstTop=list.firstElementChild.offsetTop
-    const lastBottom=list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight
+    const lastBottom=list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight+deferred*height
     const viewportEnd=list.scrollTop+list.clientHeight
     const before=start>0&&list.scrollTop<firstTop+(direction<0?4*height:0)
     const after=start+rows.length<count&&viewportEnd>lastBottom-(direction>0?4*height:0)
@@ -128,7 +153,8 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     <div {...props} ref={ref} data-virtual-list="true" aria-rowcount={count} aria-busy={loading}
       onKeyDownCapture={()=>{lastInput.current='key'}} onWheelCapture={()=>{lastInput.current='wheel'}}
       onPointerDownCapture={()=>{lastInput.current='pointer'}}
-      style={{'--before':top+'px','--after':bottom+'px'}} onScroll={scroll}>{children}</div>
+      data-before={top} data-after={bottom}
+      style={typedSpacers?undefined:{'--before':top+'px','--after':bottom+'px'}} onScroll={scroll}>{children}</div>
     {loading&&<small className="loading-window">读取中…</small>}
     {overview&&<Overview {...{count,rows,marks,jump}} start={displayedStart}/>}
   </div>
