@@ -188,7 +188,8 @@ impl Policy {
         masked
     }
 
-    fn redact(&self, value: &mut Value, raw: bool, data: bool) {
+    fn redact(&self, value: &mut Value, raw: bool, data: bool) -> bool {
+        let mut mutated = false;
         match value {
             Value::Object(fields) => {
                 if let Some(raw) = fields.get("raw").and_then(Value::as_str)
@@ -238,11 +239,13 @@ impl Policy {
                                 && strip_ansi(text) == plain
                                 && let Some(masked) = &columns
                             {
+                                mutated |= text != masked;
                                 *text = masked.clone();
                             }
                             if let Value::String(text) = item
                                 && aliases.contains(text)
                             {
+                                mutated |= text != MASK;
                                 *text = MASK.into();
                             }
                         }
@@ -250,6 +253,7 @@ impl Policy {
                             if let Value::String(text) = item
                                 && aliases.contains(text)
                             {
+                                mutated |= text != MASK;
                                 *text = MASK.into();
                             }
                         }
@@ -266,15 +270,15 @@ impl Policy {
                                 .iter()
                                 .any(|name| key.eq_ignore_ascii_case(name)))
                     {
+                        mutated |= item.as_str() != Some(MASK);
                         *item = Value::String(MASK.into());
                         continue;
                     }
                     if key == "raw" {
-                        let before = item.clone();
-                        self.redact(item, true, data);
-                        changed = *item != before
+                        changed = self.redact(item, true, data);
+                        mutated |= changed;
                     } else {
-                        self.redact(item, false, data || key == "fields")
+                        mutated |= self.redact(item, false, data || key == "fields");
                     }
                 }
                 if changed {
@@ -283,7 +287,7 @@ impl Policy {
             }
             Value::Array(items) => {
                 for item in items {
-                    self.redact(item, false, data)
+                    mutated |= self.redact(item, false, data);
                 }
             }
             Value::String(text) => {
@@ -291,9 +295,8 @@ impl Policy {
                     && text.trim_start().starts_with(['{', '['])
                     && let Ok(mut document) = serde_json::from_str::<Value>(text)
                 {
-                    let before = document.clone();
-                    self.redact(&mut document, false, true);
-                    if document != before {
+                    if self.redact(&mut document, false, true) {
+                        mutated = true;
                         *text = document.to_string()
                     }
                 } else if !self.patterns.is_empty()
@@ -303,11 +306,14 @@ impl Policy {
                     || (text.contains(' ')
                         && memchr::memchr2(b'B', b'b', text.as_bytes()).is_some())
                 {
-                    *text = self.clean(text)
+                    let clean = self.clean(text);
+                    mutated = clean != *text;
+                    *text = clean;
                 }
             }
             _ => {}
         }
+        mutated
     }
 }
 fn mask_columns(raw: &str, aliases: &std::collections::HashSet<String>) -> Option<String> {
@@ -355,9 +361,9 @@ pub(crate) fn mask_rows(rows: &mut [Value]) {
         }
         return;
     }
-    rows.par_iter_mut()
-        .with_min_len(16)
-        .for_each(|row| policy.redact(row, false, false));
+    rows.par_iter_mut().with_min_len(16).for_each(|row| {
+        policy.redact(row, false, false);
+    });
 }
 
 #[test]

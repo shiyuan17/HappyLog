@@ -565,32 +565,41 @@ impl Library {
         Ok(())
     }
     pub fn trace_content(&self, token: u64, copy: bool) -> Result<Value> {
+        self.prepare_trace_content(token)?(copy)
+    }
+    pub fn prepare_trace_content(
+        &self,
+        token: u64,
+    ) -> Result<impl FnOnce(bool) -> Result<Value> + Send + use<>> {
         let (_, output) = self.queries[2]
             .current
             .as_ref()
             .filter(|(active, _)| *active == token)
             .ok_or("请求已更新")?;
-        let output = output.lock().unwrap();
-        let count = output.summary["count"].as_u64().unwrap_or_default() as usize;
-        let mut pins = vec![];
-        let mut text = String::new();
-        for start in (0..count).step_by(PAGE) {
-            let page = output
-                .page_limit(start, None, PAGE, true)
-                .map_err(|error| error.to_string())?;
-            for row in page["rows"].as_array().ok_or("读取失败")? {
-                if copy {
-                    text.push_str(row["raw"].as_str().unwrap_or_default());
-                    text.push('\n');
-                    if text.len() > 8 * 1024 * 1024 {
-                        return Err("链路超过 8 MiB，请使用证据包".into());
+        let output = output.clone();
+        Ok(move |copy| {
+            let output = output.lock().unwrap();
+            let count = output.summary["count"].as_u64().unwrap_or_default() as usize;
+            let mut pins = vec![];
+            let mut text = String::new();
+            for start in (0..count).step_by(PAGE) {
+                let page = output
+                    .page_limit(start, None, PAGE, true)
+                    .map_err(|error| error.to_string())?;
+                for row in page["rows"].as_array().ok_or("读取失败")? {
+                    if copy {
+                        text.push_str(row["raw"].as_str().unwrap_or_default());
+                        text.push('\n');
+                        if text.len() > 8 * 1024 * 1024 {
+                            return Err("链路超过 8 MiB，请使用证据包".into());
+                        }
+                    } else {
+                        pins.push(json!([row["id"], row["line"]]))
                     }
-                } else {
-                    pins.push(json!([row["id"], row["line"]]))
                 }
             }
-        }
-        Ok(json!({"pins":pins,"text":text}))
+            Ok(json!({"pins":pins,"text":text}))
+        })
     }
     pub fn locate(&self, token: u64, target: Value) -> Result<usize> {
         let slot = match target.get("lane").and_then(Value::as_u64) {

@@ -235,30 +235,44 @@ impl Library {
         prefix: &str,
         limit: usize,
     ) -> Result<Value> {
-        let output = self.result(token)?;
-        let limit = if limit == 0 { 50 } else { limit.min(200) };
-        if output.summary["facets"].get(field).is_some() {
-            return facet(&output.db, field, prefix, limit).map_err(|err| err.to_string());
-        }
-        let mut counts = BTreeMap::new();
-        let keyword = prefix.to_lowercase();
-        output
-            .visit(|event| {
-                let mut seen = std::collections::BTreeSet::new();
-                filter::any_value(&event, field, |value| {
-                    let text = privacy::display(field, value);
-                    if text.to_lowercase().contains(&keyword) && seen.insert(text.clone()) {
-                        *counts.entry(text).or_insert(0usize) += 1;
-                    }
-                    false
-                });
-                Ok(())
-            })
-            .map_err(|err| err.to_string())?;
-        let mut values = counts.into_iter().collect::<Vec<_>>();
-        values.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        values.truncate(limit);
-        Ok(json!(values))
+        self.prepare_facets(token)?(field, prefix, limit)
+    }
+    pub fn prepare_facets(
+        &self,
+        token: u64,
+    ) -> Result<impl FnOnce(&str, &str, usize) -> Result<Value> + Send + use<>> {
+        let (_, output) = self.queries[0]
+            .current
+            .as_ref()
+            .filter(|(active, _)| *active == token)
+            .ok_or("结果已更新")?;
+        let output = output.clone();
+        Ok(move |field: &str, prefix: &str, limit: usize| {
+            let output = output.lock().unwrap();
+            let limit = if limit == 0 { 50 } else { limit.min(200) };
+            if output.summary["facets"].get(field).is_some() {
+                return facet(&output.db, field, prefix, limit).map_err(|err| err.to_string());
+            }
+            let mut counts = BTreeMap::new();
+            let keyword = prefix.to_lowercase();
+            output
+                .visit(|event| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    filter::any_value(&event, field, |value| {
+                        let text = privacy::display(field, value);
+                        if text.to_lowercase().contains(&keyword) && seen.insert(text.clone()) {
+                            *counts.entry(text).or_insert(0usize) += 1;
+                        }
+                        false
+                    });
+                    Ok(())
+                })
+                .map_err(|err| err.to_string())?;
+            let mut values = counts.into_iter().collect::<Vec<_>>();
+            values.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            values.truncate(limit);
+            Ok(json!(values))
+        })
     }
     pub fn query_metrics(
         &self,
@@ -449,6 +463,11 @@ impl MetricsPlan {
                     omitted_operations += 1;
                 }
             }
+            if slowest.len() == top_n
+                && slowest.peek().is_some_and(|current| value <= current.value)
+            {
+                return Ok(());
+            }
             let kind = filter::value(&event, "kind")
                 .or_else(|| filter::value(&event, "type"))
                 .unwrap_or_default();
@@ -467,12 +486,10 @@ impl MetricsPlan {
                     "status": status,
                 }),
             };
-            if slowest.len() < top_n {
-                slowest.push(item);
-            } else if slowest.peek().is_some_and(|current| value > current.value) {
+            if slowest.len() == top_n {
                 slowest.pop();
-                slowest.push(item);
             }
+            slowest.push(item);
             Ok(())
         })
         .map_err(|err| err.to_string())?;

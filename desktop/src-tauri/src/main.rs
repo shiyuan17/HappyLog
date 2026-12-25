@@ -172,10 +172,10 @@ async fn facet_values(
     prefix: String,
     limit: Option<usize>,
 ) -> Result<Value, String> {
-    state
-        .lock()
-        .unwrap()
-        .facet_values(token, &field, &prefix, limit.unwrap_or(50))
+    let read = state.lock().unwrap().prepare_facets(token)?;
+    tauri::async_runtime::spawn_blocking(move || read(&field, &prefix, limit.unwrap_or(50)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[derive(Default)]
 struct MetricTasks(Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>);
@@ -221,8 +221,11 @@ fn fork_session(state: State<Store>, title: String, ids: Vec<u32>) -> Result<Val
     state.lock().unwrap().fork_session(title, ids)
 }
 #[tauri::command]
-fn trace_content(state: State<Store>, token: u64, copy: bool) -> Result<Value, String> {
-    state.lock().unwrap().trace_content(token, copy)
+async fn trace_content(state: State<'_, Store>, token: u64, copy: bool) -> Result<Value, String> {
+    let read = state.lock().unwrap().prepare_trace_content(token)?;
+    tauri::async_runtime::spawn_blocking(move || read(copy))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[derive(Default)]
 struct Comparisons(Mutex<std::collections::HashMap<u64, Arc<ExportStatus>>>);
