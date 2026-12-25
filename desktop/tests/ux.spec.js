@@ -63,7 +63,7 @@ async function launch(page,options={}){
         if(args.rule.pattern==='abc')await new Promise(resolve=>{window.finishPreview=resolve})
         return rows.slice(0,3)
       }
-      if(command==='choose_folder')await new Promise(resolve=>{window.finishFolder=resolve})
+      if(command==='choose_folder'||command==='choose'&&window.delayPicker)await new Promise(resolve=>{window.finishPicker=resolve})
       if(command==='locate'){
         if(args.target.line===7)return 6
         throw '当前结果中未找到目标'
@@ -500,7 +500,7 @@ test('解析规则保留旧预览、禁用过期应用、重置和遮罩恢复�
   await expect(trigger).toBeFocused()
 })
 
-test('拖入与选择文件夹都有扫描提示，窗口按钮随最大化切换',async({page})=>{
+test('拖入、打开文件夹和 Ctrl+O 都有扫描提示，窗口按钮随最大化切换',async({page})=>{
   await launch(page,{windows:true})
   await page.evaluate(()=>window.drag('enter'))
   await expect(page.locator('.drop-overlay')).toBeVisible()
@@ -513,7 +513,12 @@ test('拖入与选择文件夹都有扫描提示，窗口按钮随最大化切�
   await sources(page)
   await page.locator('aside').getByText('打开文件夹').click()
   await expect(page.locator('.scanning')).toBeVisible()
-  await page.evaluate(()=>window.finishFolder())
+  await page.evaluate(()=>window.finishPicker())
+  await expect(page.locator('.scanning')).toHaveCount(0)
+  await page.evaluate(()=>{window.delayPicker=true})
+  await page.keyboard.press('Control+o')
+  await expect(page.locator('.scanning')).toBeVisible()
+  await page.evaluate(()=>window.finishPicker())
   await expect(page.locator('.scanning')).toHaveCount(0)
   await page.getByTitle('最大化',{exact:true}).click()
   await expect(page.getByTitle('还原',{exact:true}).locator('svg')).toHaveClass(/icon-copy/)

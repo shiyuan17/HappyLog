@@ -811,9 +811,10 @@ function App({settings,saveSettings}){
     clearPick()
   }
   async function open(command){
-    if(command==='choose_folder')setChoosing(true)
+    const picker=command==='choose_folder'||command==='choose'
+    if(picker)setChoosing(true)
     try{await invoke(command);await refresh()}catch(e){warn(String(e))}
-    finally{if(command==='choose_folder')setChoosing(false)}
+    finally{if(picker)setChoosing(false)}
   }
   async function change(f,action,rule){
     await invoke('change',{id:f.id,action,rule})
