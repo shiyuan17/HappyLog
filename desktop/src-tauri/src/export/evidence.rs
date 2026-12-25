@@ -44,7 +44,7 @@ fn safe_value(value: Value) -> Value {
             _ => {}
         }
     }
-    let mut value = privacy::public(value);
+    let mut value = privacy::public_strict(value);
     visit(&mut value);
     value
 }
@@ -191,12 +191,12 @@ impl Evidence {
     };
     if !hit{return Ok(true)}
     let source=&plan.sources.iter().find(|(source,_)|source.id==id).ok_or("来源无效")?.0;
-    let name=names.entry(id).or_insert_with(||request.aliases.get(&id).filter(|name|!name.is_empty()&&!name.contains(['/', '\\',':'])).map(|name|privacy::clean(name)).unwrap_or_else(||format!("来源 #{id}"))).clone();
+    let name=names.entry(id).or_insert_with(||request.aliases.get(&id).filter(|name|!name.is_empty()&&!name.contains(['/', '\\',':'])).map(|name|privacy::clean_strict(name)).unwrap_or_else(||format!("来源 #{id}"))).clone();
     let event:crate::Event=serde_json::from_value(row.clone())?;
     let fault=counts.add(&event);
     let slow=(event.fields.get("kind").is_some_and(|kind|kind=="sql")||event.fields.contains_key("sql"))&&event.ms.is_some_and(|ms|ms>=500.);
     slow_sql+=usize::from(slow);
-    if !event.service.is_empty(){services.insert(privacy::display("service",&event.service));}
+    if !event.service.is_empty(){services.insert(privacy::display_strict("service",&event.service));}
     matches+=1;
     let nearby=if request.radius==0{vec![row]}else{source.nearby(line,request.radius,None)?.as_array_mut().ok_or("读取上下文失败")?.drain(..).collect()};
     for mut record in nearby{
@@ -209,7 +209,7 @@ impl Evidence {
       if primary&&(fault||slow)&&examples.len()<30{examples.push(format!("{}:{} · {}",name,line,safe["raw"].as_str().unwrap_or("").chars().take(1500).collect::<String>()))}
       let changed=db.prepare_cached("INSERT INTO records VALUES(?,?,?,?,?) ON CONFLICT(id,line) DO UPDATE SET matched=1,body=excluded.body WHERE excluded.matched=1 AND records.matched=0")?
         .execute(params![id,number,safe["stamp"].as_i64(),primary,serde_json::to_string(&safe)?])?;
-      if changed>0&&let Some(note)=notes.get(&(id,number))&&booked.insert((id,number)){books.push(json!({"source":name,"id":id,"line":number,"note":privacy::clean(note)}));}
+      if changed>0&&let Some(note)=notes.get(&(id,number))&&booked.insert((id,number)){books.push(json!({"source":name,"id":id,"line":number,"note":privacy::clean_strict(note)}));}
     }
     Ok(true)
   })?;

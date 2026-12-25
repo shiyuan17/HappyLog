@@ -16,15 +16,17 @@ export function Privacy({refresh}){
   async function save(){
     try{
       const lines=list=>list.map(value=>value.trim()).filter(Boolean)
-      await invoke('privacy_config',{config:{...config,custom_keys:lines(config.custom_keys),custom_patterns:lines(config.custom_patterns)}})
+      const saved=await invoke('privacy_config',{config:{...config,custom_keys:lines(config.custom_keys),custom_patterns:lines(config.custom_patterns)}})
+      setConfig(saved)
       refresh()
-      notify('已应用到本次会话的显示与导出')
+      notify(t('脱敏设置已保存并生效'))
     }catch(reason){notify(String(reason))}
   }
   return <details className="privacy">
     <summary>{t('脱敏设置')}</summary>
     {config&&<>
-      <p>{t('内置凭据始终遮盖。以下规则对本次会话的所有来源生效。')}</p>
+      <p>{t('内置凭据始终遮盖。应用后自动保存脱敏设置。脱敏证据包和排障报告始终遮盖参数与凭据。')}</p>
+      <label className="check"><input type="checkbox" checked={config.mask_params??true} onChange={event=>setConfig({...config,mask_params:event.target.checked})}/>{t('本机阅读时遮盖参数字段（params / bindings）')}</label>
       <div className="pair">{Object.entries({phone:'手机号',email:'邮箱',id_card:'身份证号',bank_card:'银行卡号',private_ip:'内网 IP'}).map(([key,title])=>
         <label className="check" key={key}><input type="checkbox" checked={config[key]} onChange={event=>setConfig({...config,[key]:event.target.checked})}/>{t(title)}</label>)}</div>
       <label>{t('自定义字段（逗号分隔）')}<input value={config.custom_keys.join(',')} onChange={event=>setConfig({...config,custom_keys:event.target.value.split(/[,，]/)})}/></label>
@@ -36,6 +38,7 @@ export function Privacy({refresh}){
 }
 
 export default function Export({range,close,clear,refresh,pack}){
+  const translate=useT()
   const dialog=useDialog(cancel)
   const [one,setOne]=useState(!!(range.selected||range.ranges))
   const [partial,setPartial]=useState(false)
@@ -77,7 +80,7 @@ export default function Export({range,close,clear,refresh,pack}){
     setSaving(true);setWritten(0);setMessage('');setFailed(false)
     const timer=setInterval(()=>invoke('export_progress',{cancel:false}).then(setWritten),180)
     try{
-      const count=await invoke('write_export',{version:preview.version,jsonl,original,...(['csv','tsv'].includes(format)?{format,columns:range.columns}:{})})
+      const count=await invoke('write_export',{version:preview.version,jsonl,original,...(['csv','tsv','raw'].includes(format)?{format,columns:range.columns}:{})})
       if(count!=null){setMessage('导出完成 · '+count.toLocaleString()+' 条');setPreview(null)}
     }catch(reason){
       setMessage(String(reason)+'。请另选新文件名重试。')
@@ -105,6 +108,7 @@ export default function Export({range,close,clear,refresh,pack}){
           <option value="jsonl">JSONL · 原文、字段、来源及位置</option>
           <option value="csv">CSV · 当前可见列</option><option value="tsv">TSV · 当前可见列</option>
           <option value="txt">TXT · 原文、来源及位置</option>
+          <option value="raw">{translate('RAW · 纯净原文（不附来源与行号）')}</option>
         </select></label>
         <h3>生成排障报告 · 全部匹配记录与书签（强制脱敏）</h3>
         <div className="lineup"><button className="btn" onClick={()=>report('md')}>Markdown 报告</button><button className="btn" onClick={()=>report('html')}>HTML 报告</button></div>

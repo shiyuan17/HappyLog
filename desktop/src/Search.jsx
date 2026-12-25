@@ -35,7 +35,8 @@ function rangeConditions({httpClasses=[],minMs='',maxMs=''}){
   if(maxMs!=='')conditions.push(['maxMs','duration <= '+Number(maxMs)+'ms','耗时 ≤ '+maxMs+' ms'])
   return conditions
 }
-function combined(options,manual=options.manualExpression??options.expression,quick=options.quick??''){
+function appendConditions(manual,additions){
+  if(!additions.length)return manual
   let quote='',split=manual.length
   for(let index=0;index<manual.length;index++){
     const character=manual[index]
@@ -45,10 +46,20 @@ function combined(options,manual=options.manualExpression??options.expression,qu
     if(character==='|'){split=index;break}
   }
   const filter=manual.slice(0,split).trim()
-  const additions=[quick,...rangeConditions(options).map(([,condition])=>condition)].filter(Boolean)
   const clauses=[filter,...additions].filter(Boolean)
-  const expression=additions.length?((clauses.length===1?clauses[0]:clauses.map(clause=>'('+clause+')').join(' AND '))+' '+manual.slice(split)).trim():manual
+  return ((clauses.length===1?clauses[0]:clauses.map(clause=>'('+clause+')').join(' AND '))+' '+manual.slice(split)).trim()
+}
+function combined(options,manual=options.manualExpression??options.expression,quick=options.quick??''){
+  const expression=appendConditions(manual,[quick,...rangeConditions(options).map(([,condition])=>condition)].filter(Boolean))
   return {...options,expression,manualExpression:manual,quick}
+}
+export function selectionFilter(options,text,exclude=false){
+  if(exclude){
+    const manual=options.manualExpression??options.expression
+    return combined(options,appendConditions(manual,[`NOT (raw ICONTAINS ${JSON.stringify(text)})`]))
+  }
+  const term={...keyword,text}
+  return options.text?{...options,within:[...options.within,term]}:{...options,...term}
 }
 function tagsFor(applied,submit,toggle){
   const chips=[]
@@ -603,8 +614,13 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   const finder=useRef(null)
   const term=find??applied.locate
   const ready=!!applied.locate&&!find&&!progress&&!!result
-  function openFind(){
+  function openFind(text){
     setPanel('')
+    if(typeof text==='string'){
+      setFind(null)
+      submit({...applied,locate:{...keyword,text}})
+      return
+    }
     if(finder.current){finder.current.focus();finder.current.select()}
     else setFind(keyword)
   }
@@ -641,19 +657,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
     const {intersectExpression,...patch}=incoming
     const next={...draft,...patch}
     let manual=patch.expression
-    if(intersectExpression){
-      const current=next.manualExpression??next.expression??''
-      let quote='',split=current.length
-      for(let index=0;index<current.length;index++){
-        const character=current[index]
-        if(character==='\\'){index++;continue}
-        if(quote){if(character===quote)quote='';continue}
-        if(character==='"'||character==="'"){quote=character;continue}
-        if(character==='|'){split=index;break}
-      }
-      const base=current.slice(0,split).trim(),tail=current.slice(split)
-      manual=(base?`(${base}) AND (${intersectExpression})`:intersectExpression)+tail
-    }
+    if(intersectExpression)manual=appendConditions(next.manualExpression??next.expression??'',[intersectExpression])
     if(await submit(manual!=null?combined(next,manual):next))setPanel('')
   }
   async function locate(direction){

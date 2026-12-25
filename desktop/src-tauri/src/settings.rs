@@ -43,6 +43,8 @@ pub struct AppSettings {
     pub live_max_bytes: usize,
     pub language: String,
     pub ai: AiSettings,
+    #[serde(default)]
+    pub privacy: crate::PrivacyConfig,
 }
 impl Default for AppSettings {
     fn default() -> Self {
@@ -57,6 +59,7 @@ impl Default for AppSettings {
             live_max_bytes: 16 << 20,
             language: "zh-CN".into(),
             ai: Default::default(),
+            privacy: Default::default(),
         }
     }
 }
@@ -94,6 +97,7 @@ impl AppSettings {
             return Err("AI 配置无效".into());
         }
         crate::ai::endpoint(&self.ai)?;
+        self.privacy.validate()?;
         Ok(())
     }
     pub fn public(&self) -> Value {

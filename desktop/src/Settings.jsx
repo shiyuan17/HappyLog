@@ -13,7 +13,8 @@ export function normalized(value){
 }
 export default function Settings({settings,save,refresh,close}){
   const t=useT()
-  const [draft,set]=useState(settings),[error,warn]=useState('')
+  const {privacy,...preferences}=settings
+  const [draft,set]=useState(preferences),[error,warn]=useState('')
   const {ai}=draft
   function bind(key,nested=false,scale=1){
     const value=(nested?ai:draft)[key]
@@ -23,7 +24,11 @@ export default function Settings({settings,save,refresh,close}){
     }}
   }
   async function submit(patch){
-    try{await save(patch);close()}catch(reason){warn(String(reason))}
+    try{
+      await save(patch)
+      if(!patch)refresh()
+      close()
+    }catch(reason){warn(String(reason))}
   }
   return <Panel title={t('全局设置')} close={close} className="phase-panel">
     <form id="preferences" onSubmit={event=>{event.preventDefault();submit(draft)}}>
@@ -60,6 +65,7 @@ export default function Settings({settings,save,refresh,close}){
         {ai.has_api_key&&<button type="button" onClick={()=>set({...draft,ai:{...ai,api_key:'',has_api_key:false}})}>{t('清除密钥')}</button>}
       </div>
     </form>
+    <small>{t('脱敏设置单独应用，无需再点「保存设置」。')}</small>
     <Privacy refresh={refresh}/>
     <div role="alert">{error}</div>
     <div className="phase-actions"><small>v1.0.0</small><button className="btn push" onClick={()=>submit(null)}>{t('恢复默认')}</button><button form="preferences" className="btn primary">{t('保存设置')}</button></div>

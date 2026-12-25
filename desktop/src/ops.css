@@ -25,6 +25,12 @@
 .ops-lane{flex:1 0 275px;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 .ops-lane .ops-inline{flex-wrap:nowrap}
 .ops-lane :is(select,input){flex:1;min-width:0}
+.lane-levels{display:flex;gap:6px;margin-bottom:6px}
+.lane-levels button{border:1px solid var(--border);border-radius:16px;padding:3px 9px;font-size:12px}
+.ops-lane :is(form,.lane-levels) button[aria-pressed=true]{color:var(--hl-color-action-text);border-color:var(--accent);background:var(--active)}
+.lane-detail{flex:none;max-height:34vh;overflow:auto;overflow-wrap:anywhere;border-top:1px solid var(--border);padding:8px 4px}
+.lane-detail summary{cursor:pointer;font-weight:600}
+.lane-detail .stack{white-space:pre-wrap;font:13px/1.65 var(--mono)}
 .ops-lane .virtual-shell{flex:1;min-height:0;margin-top:8px}
 .ops-lane .ops-record{display:block;width:100%;white-space:pre;overflow:hidden;text-overflow:ellipsis;text-align:left;border-radius:0;height:var(--row-h,28px);font:inherit}
 .ops-record time{color:var(--muted);font-variant-numeric:tabular-nums}

@@ -309,6 +309,38 @@ fn repeated_id() {
 }
 
 #[test]
+fn export_raw_format_without_prefix() {
+    let mut library = Library::default();
+    library
+        .add_paste(None, "\x1b[31mERROR\x1b[0m token=private\nINFO ok\n".into())
+        .unwrap();
+    indexed(&mut library);
+    let plan = library
+        .export_plan(happylog::ExportRequest {
+            ids: vec![1],
+            filtered: false,
+            token: None,
+            selected: None,
+            partial: false,
+        })
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for (original, expected) in [(false, "••••"), (true, "private")] {
+        let path = directory.path().join(format!("{original}.log"));
+        let status = happylog::ExportStatus::default();
+        assert_eq!(
+            plan.save_format(&path, "raw", None, original, &status)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            format!("ERROR token={expected}\nINFO ok\n")
+        );
+    }
+}
+
+#[test]
 fn masked_evidence() {
     let mut library = sample();
     run(

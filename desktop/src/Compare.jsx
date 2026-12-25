@@ -9,6 +9,17 @@ const delta=value=>value==null?'不可比较':(value>0?'+':'')+fmt(value)
 const percent=value=>value==null?'—':fmt(value*100)+'%'
 let nextCompare=0
 const distribution=[['平均','avg_ms'],['P50','p50_ms'],['P95','p95_ms'],['P99','p99_ms'],['最大','max_ms']]
+function nearestEvent(events,time){
+  let low=0,high=events.length
+  while(low<high){
+    const mid=(low+high)>>1
+    if((events[mid].rel_ms??Infinity)<time)low=mid+1
+    else high=mid
+  }
+  const next=events[low]?.rel_ms
+  if(next==null)return low-1
+  return low>0&&time-events[low-1].rel_ms<=next-time?low-1:low
+}
 function DifferenceChart({data}){
   const rows=distribution.flatMap(([label,key])=>{
     const left=data.left?.[key],right=data.right?.[key]
@@ -96,6 +107,7 @@ export default function Compare({files,ids,result,close,locate}){
   const [only,changes]=useState(false)
   const [sync,toggle]=useState(true)
   const lanes=useRef([])
+  const syncing=useRef(null)
   function change(key,value){set(null);const next={...params,[key]:value};if(key.endsWith('_trace'))delete next[key.replace('_trace','_instance')];update(next)}
   async function compare(override={}){
     const token=++nextCompare
@@ -112,8 +124,21 @@ export default function Compare({files,ids,result,close,locate}){
   function scroll(index){
     if(!sync)return
     const current=lanes.current[index],other=lanes.current[1-index]
-    const next=current.scrollTop/Math.max(1,current.scrollHeight-current.clientHeight)*(other.scrollHeight-other.clientHeight)
-    if(Math.abs(other.scrollTop-next)>1)other.scrollTop=next
+    if(!current||!other)return
+    if(syncing.current?.lane===current&&syncing.current.top===current.scrollTop){
+      syncing.current=null
+      return
+    }
+    const buttons=current.children
+    let pos=0
+    while(pos+1<buttons.length&&buttons[pos+1].offsetTop<=current.scrollTop)pos++
+    const time=data.timeline[sides[index]].events[pos]?.rel_ms
+    if(time==null)return
+    const targetPos=nearestEvent(data.timeline[sides[1-index]].events,time)
+    const target=other.children[targetPos]
+    if(!target)return
+    other.scrollTop=target.offsetTop
+    syncing.current={lane:other,top:other.scrollTop}
   }
   const sides=['left','right']
   const same=params.left_ids.length===params.right_ids.length&&params.left_ids.every(id=>params.right_ids.includes(id))

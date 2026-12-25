@@ -25,6 +25,7 @@ async function launch(page,live=false,large=false,alerts={}){
     files[0].effectiveZone='+08:00'
     files[0].appended=alerts.appended
     if(alerts.decode)rows[1].issue='解码异常，请检查编码'
+    if(alerts.raw)rows[0].raw=alerts.raw
     window.appendBytes=bytes=>{files[0].appended=bytes}
     window.calls=[]
     const invoke=async(command,args={})=>{
@@ -49,9 +50,16 @@ async function launch(page,live=false,large=false,alerts={}){
           if(args.limit===1)return rows.filter(row=>row.id===args.ids[0]).slice(args.start,args.start+1)
           return rows
         case 'search':queries.set(args.token,args.query);return
-        case 'poll_query':return {summary:{count:list.length,firstStamp:list[0].stamp,lastStamp:list.at(-1).stamp,facets:{},bins:[],errors:[],
+        case 'poll_query':return {summary:{count:list.length,hits:query.find?1:0,firstStamp:list[0].stamp,lastStamp:list.at(-1).stamp,facets:{},bins:[],errors:[],
           ...(query.related?{instances:[{anchor:[1,1],count:3}],source_ids:[1,2]}:{})}}
-        case 'query_window':case 'query_page':return {start:0,rows:list}
+        case 'query_window':case 'query_page':return {start:0,rows:list,focus:args.hit===0?0:null}
+        case 'compare_logs':{
+          const lane=step=>({bins:[1],events:Array.from({length:60},(_,index)=>({...rows[0],rel_ms:index*step}))})
+          return {left:{},right:{},deltas:{},pattern_diff:[],timeline:{left:lane(100),right:lane(310)}}
+        }
+        case 'prepare_export':return {version:1,total:3,first:rows[0]}
+        case 'write_export':return 3
+        case 'privacy_config':return args.config||{custom_keys:[],custom_patterns:[]}
         case 'list_rule_templates':return []
         case 'locate':return 0
         case 'prepare_pack':return {matched:3,context:0,total:3,samples:[{source:'api',line:1,text:'safe'}]}
@@ -70,6 +78,126 @@ async function launch(page,live=false,large=false,alerts={}){
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event').first()).toBeVisible()
 }
+async function selectText(page,locator,text){
+  const point=await locator.evaluate((element,text)=>{
+    const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT)
+    while(walker.nextNode()){
+      const node=walker.currentNode,start=node.data.indexOf(text)
+      if(start<0)continue
+      const range=document.createRange()
+      range.setStart(node,start)
+      range.setEnd(node,start+text.length)
+      window.getSelection().removeAllRanges()
+      window.getSelection().addRange(range)
+      const rect=range.getBoundingClientRect()
+      return {x:rect.left+4,y:rect.top+rect.height/2}
+    }
+    throw Error('未找到文本：'+text)
+  },text)
+  await page.mouse.click(point.x,point.y,{button:'right'})
+}
+test('原文模式右键标明字段，列表选区包含、排除和高亮不丢失已有条件',async({page})=>{
+  const special='tag="a|b\\c"'
+  await launch(page,false,false,{raw:'504 timeout '+special})
+  const message=page.locator('.event .msg').first()
+  await message.click({button:'right'})
+  const item=name=>page.getByRole('menuitem',{name,exact:true})
+  await expect(page.locator('.context-menu').getByText('仅看服务 · api',{exact:true})).toBeVisible()
+  await expect(page.locator('.context-menu').getByText('排除服务 · api',{exact:true})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await selectText(page,message,'timeout')
+  await expect(page.locator('.context-menu button').first()).toHaveText('包含选中文本')
+  for(const name of ['排除选中文本','在当前结果中查找','添加为高亮规则','在新标签页搜索','复制选中文本'])await expect(item(name)).toBeVisible()
+  await item('添加为高亮规则').click()
+  await expect(message.locator('.hl-rule')).toHaveText('timeout')
+  const query=()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1).query)
+  await selectText(page,message,'timeout')
+  await item('包含选中文本').click()
+  await expect.poll(query).toMatchObject({text:'timeout',regex:false})
+  await selectText(page,message,'504')
+  await item('包含选中文本').click()
+  await expect.poll(query).toMatchObject({text:'timeout',within:[{text:'504',regex:false}]})
+  await selectText(page,message,special)
+  await item('排除选中文本').click()
+  await expect.poll(query).toMatchObject({text:'timeout',expression:`NOT (raw ICONTAINS ${JSON.stringify(special)})`})
+})
+test('选区排除保留手写条件中的竖线与末尾统计管道',async({page})=>{
+  await launch(page)
+  await page.locator('.filter-toggle').click()
+  await page.getByText('自定义条件表达式').click()
+  await page.getByLabel('条件表达式',{exact:true}).fill('service = "a|b" | stats count() by service')
+  await page.getByTitle('关闭筛选').click()
+  await expect(page.locator('.tag')).toHaveCount(1)
+  await selectText(page,page.locator('.event .msg').first(),'timeout')
+  await page.getByRole('menuitem',{name:'排除选中文本'}).click()
+  await expect.poll(()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1)?.query.expression))
+    .toBe('(service = "a|b") AND (NOT (raw ICONTAINS "timeout")) | stats count() by service')
+})
+test('详情仅拦截实际选区，查找立即跳转并可在新标签页搜索',async({page})=>{
+  await launch(page)
+  await page.locator('.event').first().click()
+  const raw=page.locator('.details .formatted-preview').first()
+  await expect(raw).toContainText('timeout')
+  expect(await raw.evaluate(element=>element.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})))).toBe(true)
+  await selectText(page,raw,'timeout')
+  await page.getByRole('menuitem',{name:'在当前结果中查找'}).click()
+  await expect(page.locator('.finder input').first()).toHaveValue('timeout')
+  await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.hit===0))).toBe(true)
+  expect(await page.evaluate(()=>window.calls.find(call=>call.query?.find)?.query)).toMatchObject({text:'timeout',regex:false})
+  await selectText(page,raw,'timeout')
+  await page.getByRole('menuitem',{name:'在新标签页搜索'}).click()
+  await expect.poll(()=>page.evaluate(()=>window.calls.find(call=>call.command==='fork_session')?.query.text)).toBe('timeout')
+})
+test('并排各栏独立多选级别和正则，选中记录可展开完整详情',async({page})=>{
+  const raw='504 timeout '+'detail '.repeat(100)+'last line'
+  await launch(page,false,false,{raw})
+  await command(page,'并排阅读')
+  const lane=page.locator('.ops-lane').first()
+  await lane.getByLabel('筛选日志').fill('time.*')
+  await button(lane,'ERROR').click()
+  await button(lane,'WARN').click()
+  await button(lane,'.*').click()
+  const latest=()=>page.evaluate(()=>window.calls.filter(call=>call.query?.lane===0).at(-1)?.query)
+  await expect.poll(latest).toMatchObject({include:{level:['ERROR','WARN']},regex:true,text:'time.*'})
+  await button(lane,'WARN').click()
+  await expect.poll(latest).toMatchObject({include:{level:['ERROR']},regex:true})
+  await lane.locator('.ops-record').first().click()
+  const detail=page.locator('.lane-detail')
+  await expect(detail).toContainText('api.log #1')
+  await expect(detail).toContainText('A002')
+  await expect(detail.locator('.formatted-preview')).toHaveText(raw)
+  await detail.locator('summary').click()
+  await expect(detail.locator('.formatted-preview')).toBeHidden()
+})
+test('双栏按最近相对时间双向同步，不按高度比例或回弹',async({page})=>{
+  await launch(page)
+  await command(page,'日志对比')
+  await button(page,'开始对比').click()
+  const lanes=page.locator('.compare-lane')
+  const move=(lane,index)=>lane.evaluate((node,index)=>node.scrollTop=node.children[index].offsetTop+3,index)
+  const offset=(lane,index)=>lane.evaluate((node,index)=>node.scrollTop-node.children[index].offsetTop,index)
+  await move(lanes.first(),20)
+  await expect.poll(()=>offset(lanes.last(),6)).toBe(0)
+  expect(await offset(lanes.first(),20)).toBe(3)
+  await move(lanes.last(),9)
+  await expect.poll(()=>offset(lanes.first(),28)).toBe(0)
+  expect(await offset(lanes.last(),9)).toBe(3)
+})
+test('RAW 纯净原文导出传递格式，本机参数遮盖默认开启并可关闭',async({page})=>{
+  await launch(page)
+  await menu(page,'more','导出与存储')
+  const dialog=page.locator('dialog.export')
+  await dialog.getByText('脱敏设置',{exact:true}).click()
+  const params=dialog.getByLabel(/本机阅读时遮盖参数字段/)
+  await expect(params).toBeChecked()
+  await params.uncheck()
+  await button(dialog,'应用脱敏设置').click()
+  await expect(dialog.getByRole('status')).toContainText('脱敏设置已保存')
+  expect(await page.evaluate(()=>window.calls.find(call=>call.config)?.config.mask_params)).toBe(false)
+  await dialog.getByLabel('格式').selectOption('raw')
+  await dialog.getByRole('button',{name:/脱敏导出/}).click()
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='write_export'))).toMatchObject({format:'raw',jsonl:false,original:false})
+})
 test('仅校时保留书签备注，修改编码时按来源提醒并清除',async({page})=>{
   await launch(page)
   await page.locator('.event').first().click()

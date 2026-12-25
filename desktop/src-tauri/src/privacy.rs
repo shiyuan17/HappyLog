@@ -15,9 +15,15 @@ pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-#[derive(Default, Clone, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrivacyConfig {
+    #[serde(default = "default_true")]
+    pub mask_params: bool,
     pub phone: bool,
     pub email: bool,
     pub id_card: bool,
@@ -25,6 +31,21 @@ pub struct PrivacyConfig {
     pub private_ip: bool,
     pub custom_keys: Vec<String>,
     pub custom_patterns: Vec<String>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            mask_params: true,
+            phone: false,
+            email: false,
+            id_card: false,
+            bank_card: false,
+            private_ip: false,
+            custom_keys: vec![],
+            custom_patterns: vec![],
+        }
+    }
 }
 
 struct Policy {
@@ -35,8 +56,28 @@ struct Policy {
     patterns: Vec<Regex>,
 }
 
-static POLICY: LazyLock<RwLock<Arc<Policy>>> =
-    LazyLock::new(|| RwLock::new(Arc::new(Policy::compile(Default::default()).unwrap())));
+struct Policies {
+    local: Arc<Policy>,
+    strict: Arc<Policy>,
+}
+
+impl Policies {
+    fn compile(config: PrivacyConfig) -> Result<Self, regex::Error> {
+        let local = Arc::new(Policy::compile(config)?);
+        let strict = if local.config.mask_params {
+            local.clone()
+        } else {
+            Arc::new(Policy::compile(PrivacyConfig {
+                mask_params: true,
+                ..local.config.clone()
+            })?)
+        };
+        Ok(Self { local, strict })
+    }
+}
+
+static POLICY: LazyLock<RwLock<Policies>> =
+    LazyLock::new(|| RwLock::new(Policies::compile(Default::default()).unwrap()));
 static CSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
 static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
 
@@ -58,23 +99,40 @@ pub(crate) fn sanitize(text: &str) -> String {
         .into_owned()
 }
 
+impl PrivacyConfig {
+    pub(crate) fn validate(&self) -> crate::Result<()> {
+        if *self != POLICY.read().unwrap().local.config {
+            Policies::compile(self.clone()).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 pub fn privacy_config(config: Option<PrivacyConfig>) -> crate::Result<PrivacyConfig> {
     if let Some(config) = config {
-        let policy = Policy::compile(config).map_err(|error| error.to_string())?;
+        if POLICY.read().unwrap().local.config == config {
+            return Ok(config);
+        }
+        let policy = Policies::compile(config).map_err(|error| error.to_string())?;
         let mut active = POLICY.write().unwrap();
-        *active = Arc::new(policy);
+        *active = policy;
         GENERATION.fetch_add(1, Ordering::Release);
+        return Ok(active.local.config.clone());
     }
-    Ok(POLICY.read().unwrap().config.clone())
+    Ok(POLICY.read().unwrap().local.config.clone())
 }
 
 pub fn clean(text: &str) -> String {
-    POLICY.read().unwrap().clean(text)
+    POLICY.read().unwrap().local.clean(text)
+}
+
+pub(crate) fn clean_strict(text: &str) -> String {
+    POLICY.read().unwrap().strict.clean(text)
 }
 
 pub(crate) fn clean_slice(before: &str, text: &str, after: &str) -> String {
     let context = format!("{before}{text}{after}");
-    let policy = POLICY.read().unwrap();
+    let policy = &POLICY.read().unwrap().local;
     let mut left = before.len();
     let mut right = left + text.len();
     static HEADER: LazyLock<Regex> = LazyLock::new(|| {
@@ -105,8 +163,11 @@ pub(crate) fn clean_slice(before: &str, text: &str, after: &str) -> String {
 impl Policy {
     fn compile(config: PrivacyConfig) -> Result<Self, regex::Error> {
         let mut keys = String::from(
-            r"password|passwd|pwd|secret|client[_-]?secret|(?:access|auth|refresh|id)?[_-]?token|api[_-]?key|(?:set-)?cookie|authorization|params?|parameters?|bindings?|binds?",
+            r"password|passwd|pwd|secret|client[_-]?secret|(?:access|auth|refresh|id)?[_-]?token|api[_-]?key|(?:set-)?cookie|authorization",
         );
+        if config.mask_params {
+            keys.push_str("|params?|parameters?|bindings?|binds?");
+        }
         for key in &config.custom_keys {
             if !key.trim().is_empty() {
                 keys.push('|');
@@ -380,7 +441,11 @@ fn mask_columns(raw: &str, aliases: &std::collections::HashSet<String>) -> Optio
 }
 
 pub fn masked(mut value: Value) -> Value {
-    POLICY.read().unwrap().redact(&mut value, false, false);
+    POLICY
+        .read()
+        .unwrap()
+        .local
+        .redact(&mut value, false, false);
     value
 }
 
@@ -388,12 +453,13 @@ pub(crate) fn mask_raw_row(row: &mut Value) {
     POLICY
         .read()
         .unwrap()
+        .local
         .redact_value(row, false, false, true, 0);
     row["fields"] = serde_json::json!({});
 }
 
 pub(crate) fn mask_rows(rows: &mut [Value]) {
-    let policy = POLICY.read().unwrap().clone();
+    let policy = POLICY.read().unwrap().local.clone();
     if rows.len() < 32 {
         for row in rows {
             policy.redact(row, false, false);
@@ -433,7 +499,7 @@ fn fast_strings_match_full_cleaning() {
         }
     }
 }
-pub(crate) fn public(mut value: Value) -> Value {
+fn public_with(mut value: Value, policy: &Policy) -> Value {
     fn plain(value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(plain),
@@ -443,10 +509,25 @@ pub(crate) fn public(mut value: Value) -> Value {
         }
     }
     plain(&mut value);
-    masked(value)
+    policy.redact(&mut value, false, false);
+    value
+}
+pub(crate) fn public(value: Value) -> Value {
+    public_with(value, &POLICY.read().unwrap().local)
+}
+pub(crate) fn public_strict(value: Value) -> Value {
+    public_with(value, &POLICY.read().unwrap().strict)
 }
 pub(crate) fn sensitive(field: &str) -> bool {
-    POLICY.read().unwrap().key.is_match(field)
+    POLICY.read().unwrap().local.key.is_match(field)
+}
+pub(crate) fn display_strict(field: &str, text: &str) -> String {
+    let policy = &POLICY.read().unwrap().strict;
+    if policy.key.is_match(field) {
+        MASK.into()
+    } else {
+        policy.clean(&strip_ansi(text))
+    }
 }
 pub(crate) fn display(field: &str, text: &str) -> String {
     if sensitive(field) {

@@ -98,6 +98,37 @@ fn sessions() {
     assert!(recent_items().unwrap().is_empty());
 }
 #[test]
+fn privacy_persists_in_settings() {
+    let Some(dir) = isolated("privacy_persists_in_settings") else {
+        return;
+    };
+    let before = get_settings().unwrap();
+    assert!(happylog::PrivacyConfig::default().mask_params);
+    assert_eq!(before["privacy"]["mask_params"], true);
+    let path = dir.join("settings.json");
+    fs::write(&path, r#"{"privacy":{"email":true}}"#).unwrap();
+    let mut privacy = load().unwrap().privacy;
+    assert!(privacy.mask_params);
+    privacy.mask_params = false;
+    privacy.custom_keys.push("account".into());
+    save_settings(json!({"privacy": privacy})).unwrap();
+    assert!(save_settings(json!({"privacy":{"custom_patterns":["("]}})).is_err());
+    save_settings(json!({"font_size": 15})).unwrap();
+    assert_eq!(get_settings().unwrap()["privacy"], json!(privacy));
+    let mut manager = SessionManager::default();
+    assert_eq!(
+        json!(happylog::privacy_config(None).unwrap()),
+        json!(privacy)
+    );
+    assert_eq!(reset_settings().unwrap(), before);
+    manager.apply_settings(&load().unwrap()).unwrap();
+    assert_eq!(
+        json!(happylog::privacy_config(None).unwrap()),
+        before["privacy"]
+    );
+}
+
+#[test]
 fn settings() {
     let Some(dir) = isolated("settings") else {
         return;

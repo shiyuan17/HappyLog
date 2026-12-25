@@ -34,6 +34,9 @@ pub struct SessionManager {
 impl Default for SessionManager {
     fn default() -> Self {
         let config = settings::load().unwrap_or_default();
+        if crate::privacy::privacy_config(Some(config.privacy.clone())).is_err() {
+            crate::privacy::privacy_config(Some(Default::default())).unwrap();
+        }
         let mut manager = Self {
             sessions: vec![],
             active_id: 0,
@@ -196,6 +199,7 @@ impl SessionManager {
         Ok(self.list_sessions())
     }
     pub fn apply_settings(&mut self, config: &AppSettings) -> Result<()> {
+        crate::privacy::privacy_config(Some(config.privacy.clone()))?;
         self.limits = (config.live_max_rows, config.live_max_bytes);
         self.default_parse_zone = settings::resolve_parse_zone(&config.default_parse_zone);
         for session in &mut self.sessions {

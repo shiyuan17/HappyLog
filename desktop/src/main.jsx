@@ -13,7 +13,7 @@ import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArr
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
-import {initial,SearchBar,useSearch,day} from './Search'
+import {initial,SearchBar,useSearch,day,selectionFilter} from './Search'
 import {Row,Detail,keyOf,useDetailSize} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
@@ -22,7 +22,7 @@ import './workspace.css'
 import VirtualList,{invokeWindow,createWindowBuffer,createWindowQueue} from './VirtualList'
 import {useSelection,SelectionBar} from './Selection'
 import {summaryDefaults} from './JsonDisplay'
-import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
+import {HIGHLIGHT_COLORS,VIRTUAL_ROW_HEIGHT} from './tokens.js'
 import FindSplit from './FindSplit'
 import Highlights,{compileRules,HighlightContext} from './Highlights'
 import ContextMenu from './ContextMenu'
@@ -1044,6 +1044,16 @@ function App({settings,saveSettings}){
   const parseRules=()=>{const item=subset.find(item=>!item.live);if(item)setRules(item)}
   const environments=Object.fromEntries(files.filter(item=>metadata[item.id]?.environment).map(item=>[item.id,metadata[item.id].environment]))
   const fork=(title,query,ids)=>session('fork_session',{title,ids,query})
+  function highlightSelection(text){
+    const existing=highlights.find(rule=>!rule.regex&&rule.text===text)
+    if(existing){
+      if(!existing.enabled)setHighlights(highlights.map(rule=>rule===existing?{...rule,enabled:true}:rule))
+      notify(t(existing.enabled?'已存在相同高亮规则':'已启用高亮规则'))
+      return
+    }
+    const color=HIGHLIGHT_COLORS.find(value=>!highlights.some(rule=>rule.color===value))??HIGHLIGHT_COLORS[highlights.length%HIGHLIGHT_COLORS.length]
+    setHighlights([...highlights,{enabled:true,text,regex:false,sensitive:false,color}])
+  }
   async function traceAction(action,token,summary){
     if(action==='导出本次请求'){setBundle({scope:'trace',token,ids:summary.source_ids});return}
     try{
@@ -1216,7 +1226,12 @@ function App({settings,saveSettings}){
           }}
           className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
           {!unavailable&&visibleRows.map((r,i)=><Row marker={markers.filter(marker=>marker.lines[r.id]===r.line).map(marker=>clock(marker.stamp)+' '+marker.note).join(' · ')} r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
-            onContextMenu={event=>{event.preventDefault();setContext({selection:window.getSelection()?.containsNode(event.currentTarget,true)?window.getSelection().toString():'',batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
+            onContextMenu={event=>{
+              event.preventDefault()
+              const range=window.getSelection()
+              const selection=range?.containsNode(event.currentTarget,true)?range.toString().trim():''
+              setContext({selection,batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})
+            }}
             onClick={event=>{
               if(follow)hold()
               const add=event.ctrlKey||event.metaKey
@@ -1239,6 +1254,7 @@ function App({settings,saveSettings}){
         }}/>}
         </div>
         {detailsOpen&&detail&&file&&<Detail size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
+          onSelectionMenu={(event,selection)=>setContext({selection,x:event.clientX,y:event.clientY,actions:[]})}
           query={search.filtered?applied:null} key={selected} r={detail} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
           actions={<>{tabs&&settings.ai?.enabled&&<button title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>}
           <button title={t('切换书签 (B)')} aria-label={t(Object.hasOwn(marks,selected)?'移除书签':'添加书签')} onClick={()=>toggleMark()}>{Object.hasOwn(marks,selected)?<IconBookmarkFilled/>:<IconBookmark/>}</button></>}>
@@ -1351,13 +1367,18 @@ function App({settings,saveSettings}){
       setLayout={next=>{setSummaryLayout(next);localStorage.happylogSummaryFields=JSON.stringify(next)}} close={()=>setTool('')}/>
       :<ColumnPanel candidates={json?availableJson:undefined} layout={layout} resetOrder={baseLayouts[preset]} setLayout={setLayout} close={()=>setTool('')}/>)}
     {tool==='highlights'&&<Highlights rules={highlights} rows={rows} close={()=>setTool('')} onChange={setHighlights}/>}
-    {context&&<ContextMenu {...context} extra={value=>{
+    {context&&<ContextMenu {...context}
+      includeText={text=>search.submit(selectionFilter(applied,text))}
+      excludeText={text=>search.submit(selectionFilter(applied,text,true))}
+      findText={text=>findRef.current?.(text)} highlight={highlightSelection}
+      searchTab={tabs&&(text=>fork('关联搜索',{...initial,text},ops.ids))}
+      extra={value=>{
       const row=context.row
-      const text=context.selection||String(value??row.message??row.raw??'')
+      const text=String(value??row.message??row.raw??'')
       return [
         ...(row.trace?[['仅查看本次请求',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line]})],
           ...(tabs?[['在新标签页查看',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line],openTab:true})]]:[])]:[]),
-        ...(tabs?[['在新标签页搜索',text&&(()=>fork('关联搜索',{...initial,text},ops.ids))]]:[]),
+        ...(tabs&&!context.selection?[[t('在新标签页搜索'),text&&(()=>fork('关联搜索',{...initial,text},ops.ids))]]:[]),
         ...(row.stamp!=null?[...[30,60,300].map(seconds=>['查看前后 '+(seconds===30?'30 秒':seconds/60+' 分钟'),()=>search.submit({...applied,range:[row.stamp-seconds*1e6,row.stamp+seconds*1e6+1]}),seconds===30]),
           ['设为故障时间',()=>{setBaselineRow(row);notify('故障时间已标记')},true]]:[]),
         ['导出相关证据',()=>setBundle({scope:'selection',selected:[row.id,row.line],ids:[row.id],stamp:row.stamp})]

@@ -2,13 +2,15 @@ import {jsonCell} from './jsonColumns'
 import React,{useLayoutEffect,useRef} from 'react'
 import {cellValue} from './Events'
 import {copyToClipboard} from './Tools'
+import {useT} from './i18n'
 
-export default function ContextMenu({x,y,row={},field,json,extra,close,filter,range,baseline,clear,bookmark,hide,notify,actions}){
+export default function ContextMenu({x,y,row={},field,json,extra,close,filter,range,baseline,clear,bookmark,hide,notify,actions,selection,includeText,excludeText,findText,highlight,searchTab}){
   const ref=useRef(null)
+  const translate=useT()
   const value=field&&(json?jsonCell:cellValue)(row,field)
   const usable=field&&(json||field!=='delta')&&value!=null&&value!==''
   const key=usable?field:row.service?'service':'level'
-  const target=json&&!usable?null:usable?String(value):row[key]
+  const target=json&&field&&!usable?null:usable?String(value):row[key]
   useLayoutEffect(()=>{
     const menu=ref.current
     const place=()=>{
@@ -30,11 +32,26 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
     const items=[...ref.current.querySelectorAll('button:enabled')]
     items[(items.indexOf(document.activeElement)+(event.key==='ArrowUp'?-1:1)+items.length)%items.length].focus()
   }
-  async function copy(text){notify(await copyToClipboard(String(text))?'已复制':'复制失败')}
+  async function copy(text){notify(translate(await copyToClipboard(String(text))?'已复制':'复制失败'))}
   const timed=row.stamp!=null
+  function filterItem(group,title,explicit){
+    const action=target&&(()=>filter(group,key,target))
+    if(field||!target)return [translate(title),action]
+    const fieldName=translate(key==='service'?'服务':'级别')
+    const short=target.length>24?target.slice(0,24)+'…':target
+    return [translate(explicit,{field:fieldName,value:short}),action,false,translate(title)]
+  }
+  const selected=selection?[
+    [translate('包含选中文本'),()=>includeText(selection)],
+    [translate('排除选中文本'),()=>excludeText(selection)],
+    [translate('在当前结果中查找'),()=>findText(selection)],
+    [translate('添加为高亮规则'),()=>highlight(selection)],
+    ...(searchTab?[[translate('在新标签页搜索'),()=>searchTab(selection)]]:[]),
+    [translate('复制选中文本'),()=>copy(selection)]
+  ]:[]
   const items=actions??[
-    ['仅看此值',target&&(()=>filter('include',key,target))],
-    ['排除此值',target&&(()=>filter('exclude',key,target))],
+    filterItem('include','仅看此值','仅看{field} · {value}'),
+    filterItem('exclude','排除此值','排除{field} · {value}'),
     ['设为时间起点',timed&&(()=>range(true)),true],['设为时间终点',timed&&(()=>range(false))],
     ['设为 Δt 基准行',timed&&!json&&baseline],['清除 Δt 基准',clear],
     ...(field?[['复制单元格',value!=null&&(()=>copy(value)),true]]:[]),
@@ -43,9 +60,9 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
     ['添加或移除书签',bookmark],...(extra?.(value)??[])
   ]
   return <div ref={ref} className="context-menu" role="menu" onKeyDown={navigate}>
-    {items.map(([label,action,separator])=><React.Fragment key={label}>
-      {separator&&<div role="separator"/>}
-      <button role="menuitem" disabled={!action} onPointerMove={event=>{
+    {[...selected,...items].map(([label,action,separator,alias],index)=><React.Fragment key={label}>
+      {(separator||index>0&&index===selected.length)&&<div role="separator"/>}
+      <button role="menuitem" aria-label={alias?`${label} · ${alias}`:undefined} disabled={!action} onPointerMove={event=>{
         if(action&&document.activeElement!==event.currentTarget)event.currentTarget.focus({preventScroll:true})
       }} onClick={()=>{action();close()}}>{label}</button>
     </React.Fragment>)}

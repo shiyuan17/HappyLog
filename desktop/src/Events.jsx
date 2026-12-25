@@ -181,7 +181,7 @@ function FieldTree({fields,render}){
   }
   return <dl>{children(root)}</dl>
 }
-export function Detail({r,file,files,close,filter,addColumn,children,size,expanded,setExpanded,actions,tab:preferred,setTab,query}) {
+export function Detail({r,file,files,close,filter,addColumn,children,size,expanded,setExpanded,actions,tab:preferred,setTab,query,onSelectionMenu}) {
   const translate=useT()
   const structured=Object.keys(r.fields).length>0
   const labels={raw:'原文',fields:'字段',context:'上下文',trace:'同请求'}
@@ -223,7 +223,7 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
       {visible.issue && <strong className="danger">{visible.issue}</strong>}
-      {tab==='raw'&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} addColumn={addColumn} formatMode={formatMode} setFormatMode={setFormatMode}/>}
+      {tab==='raw'&&<RawDetail key={String(!!original)} row={r} visible={visible} original={!!original} file={file} filter={filter} addColumn={addColumn} formatMode={formatMode} setFormatMode={setFormatMode} onSelectionMenu={onSelectionMenu}/>}
       {tab==='fields' && (Object.keys(visible.fields).length?<><h4>{visible.message}</h4><FieldTree fields={visible.fields} render={(k,v,name)=>
         <div key={k} className="field-row"><dt><span className="field-name" title={k}>{name}</span><span className="field-actions">
           {fieldAction('复制字段 '+k,feedback('field:'+k)&&copy.success?<IconCheck/>:<IconCopy/>,()=>copyText(v,'field:'+k))}
@@ -242,7 +242,7 @@ function lineRender(marks){
     .map(([from,to])=>[Math.max(0,from-start),Math.min(end,to)-start]))
 }
 const suffix='… [超过 1 MiB，仅显示前缀]'
-function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFormatMode}){
+function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFormatMode,onSelectionMenu}){
   const [selected,setSelected]=useState('')
   const [more,setMore]=useState({text:'',next_start:8192,has_more:visible.raw.endsWith(suffix)})
   const [error,fail]=useState('')
@@ -260,9 +260,16 @@ function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFor
       setMore({...result,text:more.text+result.text})
     }catch(reason){fail(String(reason))}finally{setReading(false)}
   }
-  function selection(event){
+  function selectedText(event){
     const range=window.getSelection()
-    setSelected(range&&event.currentTarget.contains(range.anchorNode)&&event.currentTarget.contains(range.focusNode)?range.toString():'')
+    return range&&event.currentTarget.contains(range.anchorNode)&&event.currentTarget.contains(range.focusNode)?range.toString():''
+  }
+  function selection(event){setSelected(selectedText(event))}
+  function contextMenu(event){
+    const text=selectedText(event).trim()
+    if(!text||!onSelectionMenu)return
+    event.preventDefault()
+    onSelectionMenu(event,text)
   }
   return <>
     <div className="format-toggle" role="group" aria-label="原文格式">
@@ -271,7 +278,7 @@ function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFor
       <button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button>
       {payload&&<button onClick={async()=>setCopied(await copyToClipboard(formattedPayload(payload)))}>{copied?'已复制':'复制格式化内容'}</button>}
     </div>
-    <div onMouseUp={selection} onKeyUp={selection}>
+    <div onMouseUp={selection} onKeyUp={selection} onContextMenu={contextMenu}>
       {showTree?<>{payload?.header&&<div className="payload-header">{payload.header}</div>}
         <JsonTree value={tree} filter={original?null:filter} addColumn={addColumn} fields={payload?.header?visible.fields:null}/></>:
         <Stack text={raw} render={lineRender(visible.marks)}>

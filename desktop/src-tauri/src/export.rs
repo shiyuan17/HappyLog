@@ -298,7 +298,11 @@ impl ExportPlan {
         for key in ["matched", "marks", "stamp"] {
             row.as_object_mut().unwrap().remove(key);
         }
-        if original { row } else { privacy::public(row) }
+        if original {
+            row
+        } else {
+            privacy::public_strict(row)
+        }
     }
     pub fn preview(&self) -> Result<Value> {
         let mut first = Value::Null;
@@ -350,18 +354,16 @@ impl ExportPlan {
                     }
                     true
                 }
-                "txt" | "jsonl" => false,
+                "txt" | "jsonl" | "raw" => false,
                 _ => return Err("未知格式".into()),
             };
             let mut table = csv::WriterBuilder::new()
                 .delimiter(if format == "csv" { b',' } else { b'\t' })
                 .from_writer(&mut writer);
             if delimited {
-                table.write_record(
-                    columns
-                        .iter()
-                        .map(|key| privacy::display("", key.strip_prefix("json:").unwrap_or(key))),
-                )?;
+                table.write_record(columns.iter().map(|key| {
+                    privacy::display_strict("", key.strip_prefix("json:").unwrap_or(key))
+                }))?;
             }
             let emit = |row| -> Fallible<Value> {
                 if status.cancel.load(Relaxed) {
@@ -405,6 +407,12 @@ impl ExportPlan {
                     if format == "jsonl" {
                         serde_json::to_writer(&mut writer, &data)?;
                         writeln!(writer)?
+                    } else if format == "raw" {
+                        writeln!(
+                            writer,
+                            "{}",
+                            crate::strip_ansi(data["raw"].as_str().unwrap_or_default())
+                        )?
                     } else {
                         writeln!(
                             writer,
@@ -483,7 +491,7 @@ pub struct ReportRequest {
     pub title: Option<String>,
 }
 fn escape(text: &str) -> String {
-    privacy::display("", text)
+    privacy::display_strict("", text)
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -522,7 +530,7 @@ impl Library {
                 }
             }
             let count = rows.len();
-            let data = privacy::public(json!({"stats":result.summary["stats"],"rows":rows}));
+            let data = privacy::public_strict(json!({"stats":result.summary["stats"],"rows":rows}));
             match format {
                 "json" => serde_json::to_writer_pretty(file, &data)?,
                 "csv" => {
@@ -578,7 +586,7 @@ impl Library {
             let mut errors = 0usize;
             let mut durations = vec![];
             plan.visit(|row| {
-                let event: crate::Event = serde_json::from_value(privacy::public(row))?;
+                let event: crate::Event = serde_json::from_value(privacy::public_strict(row))?;
                 *levels.entry(event.level.clone()).or_insert(0usize) += 1;
                 if let Some(time) = event.order {
                     *times
@@ -633,7 +641,7 @@ impl Library {
             sections.push(("Top 10 异常聚类", top.join("\n")));
             let evidence = |id, line| -> String {
                 match self.context_radius(id, line, 2) {
-                    Ok(rows) => privacy::public(rows)
+                    Ok(rows) => privacy::public_strict(rows)
                         .as_array()
                         .unwrap()
                         .iter()

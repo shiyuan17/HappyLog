@@ -449,14 +449,15 @@ async fn write_export(
 ) -> Result<Option<usize>, String> {
     let status = Arc::new(ExportStatus::default());
     *transfer.status.lock().unwrap() = status.clone();
+    let extension = match format.as_deref() {
+        Some("raw") => "log",
+        Some(other) => other,
+        None if jsonl => "jsonl",
+        None => "txt",
+    };
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("导出到新文件")
-        .set_file_name(format!(
-            "HappyLog.{}",
-            format
-                .as_deref()
-                .unwrap_or(if jsonl { "jsonl" } else { "txt" })
-        ))
+        .set_file_name(format!("HappyLog.{extension}"))
         .save_file()
         .await
     else {
@@ -610,8 +611,21 @@ use happylog::{
 };
 
 #[tauri::command]
-fn privacy_config(config: Option<PrivacyConfig>) -> Result<PrivacyConfig, String> {
-    happylog::privacy_config(config)
+fn privacy_config(
+    state: State<Store>,
+    config: Option<PrivacyConfig>,
+) -> Result<PrivacyConfig, String> {
+    let _guard = state.lock().unwrap();
+    let previous = happylog::privacy_config(None)?;
+    let Some(config) = config else {
+        return Ok(previous);
+    };
+    let saved = happylog::privacy_config(Some(config))?;
+    if let Err(error) = settings::save_settings(serde_json::json!({"privacy": saved})) {
+        happylog::privacy_config(Some(previous))?;
+        return Err(format!("无法保存脱敏设置：{error}"));
+    }
+    Ok(saved)
 }
 #[tauri::command]
 fn reveal_event(state: State<Store>, id: u32, line: u64) -> Result<Value, String> {

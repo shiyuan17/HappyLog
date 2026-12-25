@@ -67,7 +67,7 @@ fn mask(text: &str, config: &AiSettings) -> String {
     } else {
         plain.replace(&config.api_key, "••••")
     };
-    privacy::clean(&masked)
+    privacy::clean_strict(&masked)
 }
 fn destination(config: &AiSettings) -> (String, String, String) {
     (
