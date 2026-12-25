@@ -250,6 +250,11 @@ impl Library {
         Ok(move |field: &str, prefix: &str, limit: usize| {
             let output = output.lock().unwrap();
             let limit = if limit == 0 { 50 } else { limit.min(200) };
+            if let Some(columns) = &output.columns
+                && let Some(values) = columns.facet(field, prefix, limit)
+            {
+                return Ok(values);
+            }
             if output.summary["facets"].get(field).is_some() {
                 return facet(&output.db, field, prefix, limit).map_err(|err| err.to_string());
             }
@@ -331,22 +336,30 @@ impl MetricsPlan {
                 }
                 if positions.len() == 0 && cursor < self.count {
                     let output = self.output.lock().unwrap();
-                    let mut statement = output.db.prepare_cached(
+                    let limit = (self.count - cursor).min(1024);
+                    if let Some(columns) = &output.columns {
+                        positions = columns
+                            .positions(cursor as usize, limit as usize)
+                            .collect::<Vec<_>>()
+                            .into_iter();
+                    } else {
+                        let mut statement = output.db.prepare_cached(
                     "SELECT source,line,offset FROM ranked WHERE rowid>? ORDER BY rowid LIMIT ?",
                 )?;
-                    let limit = (self.count - cursor).min(1024);
-                    positions = statement
-                        .query_map(params![cursor, limit], |row| {
-                            Ok((
-                                row.get(0)?,
-                                Mark {
-                                    line: row.get(1)?,
-                                    offset: row.get(2)?,
-                                },
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?
-                        .into_iter();
+
+                        positions = statement
+                            .query_map(params![cursor, limit], |row| {
+                                Ok((
+                                    row.get(0)?,
+                                    Mark {
+                                        line: row.get(1)?,
+                                        offset: row.get(2)?,
+                                    },
+                                ))
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()?
+                            .into_iter();
+                    }
                     if positions.len() as u64 != limit {
                         return Err("记录位置失效，请重新查询".into());
                     }
@@ -394,105 +407,205 @@ impl MetricsPlan {
         let mut heatmap = vec![[0u64; 4]; bins.len()];
         let mut slowest = BinaryHeap::<SlowItem>::new();
         let mut outcome_total = OutcomeBin::default();
-        self.visit(cancelled, |event| {
-            matched += 1;
-            let outcome = OutcomeBin::from_event(&event);
-            outcome_total.add(&outcome);
-            if let Some(stamp) = event.order
-                && let Some(bin) =
-                    outcomes.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
-            {
-                bin.add(&outcome);
-                timed_matched += 1;
+
+        let columns = self.output.lock().unwrap().columns.clone();
+        if matches!(field, "duration" | "ms")
+            && let Some(columns) = columns
+            && let Some(group_id) = columns.metric_group(group)
+        {
+            use rayon::prelude::*;
+            for source in &self.sources {
+                source.check()?
             }
-            let Some(value) = filter::value(&event, field).and_then(|value| filter::number(&value))
-            else {
-                missing += 1;
-                return Ok(());
-            };
-            if !value.is_finite() || histogram_enabled && value < 0. {
-                invalid += 1;
-                return Ok(());
-            }
-            valid += 1;
-            let label = filter::value(&event, group).unwrap_or_else(|| "—".into());
-            let label = privacy::display(group, &label);
-            if groups.contains_key(&label) {
-                groups.entry(label.clone()).or_default().push(value);
-            } else if groups.len() < MAX_METRIC_GROUPS {
-                let mut sample = BoundedSample::default();
-                sample.push(value);
-                groups.insert(label.clone(), sample);
-            } else {
-                omitted_groups += 1;
-            }
-            if let Some(stamp) = event.order
-                && let Some(bin) =
-                    bins.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
-            {
-                bin.push(value);
-                if histogram_enabled {
-                    let band = if value < 25. {
-                        0
-                    } else if value < 100. {
-                        1
-                    } else if value < 1_000. {
-                        2
-                    } else {
-                        3
-                    };
-                    heatmap[(stamp.saturating_sub(origin) / width).max(0) as usize][band] += 1;
+            let chunk = 65536;
+            let blocks = (self.count as usize).div_ceil(chunk);
+            for start in (0..blocks).step_by(16) {
+                let batches = (start..blocks.min(start + 16))
+                    .into_par_iter()
+                    .map(|index| {
+                        let mut batch = MetricBatch::new(self.bins);
+                        for position in
+                            index * chunk..(self.count as usize).min((index + 1) * chunk)
+                        {
+                            if position % 1024 == 0 && cancelled.load(Relaxed) {
+                                return Err("指标计算已取消".to_owned());
+                            }
+                            let row = columns.metric(position, group_id);
+                            batch.total.total += 1;
+                            batch.total.counts.add_code(row.outcome);
+                            let slot = row
+                                .stamp
+                                .map(|stamp| (stamp.saturating_sub(origin) / width).max(0) as usize)
+                                .filter(|&slot| slot < self.bins);
+                            if let Some(slot) = slot {
+                                batch.outcomes[slot].counts.add_code(row.outcome);
+                                batch.outcomes[slot].total += 1;
+                            }
+                            let Some(value) = row.ms else { continue };
+                            batch.candidates.push((value, position));
+                            batch.histogram.push(value);
+                            if let Some(slot) = slot {
+                                batch.samples[slot].push(value);
+                                let band = usize::from(value >= 25.)
+                                    + usize::from(value >= 100.)
+                                    + usize::from(value >= 1000.);
+                                batch.heatmap[slot][band] += 1
+                            }
+                            batch.groups.push(row.group, value);
+                            if let Some((kind, label)) = row.operation {
+                                if kind == "route" {
+                                    batch.http.push(label, value)
+                                } else {
+                                    batch.sql.push(label, value)
+                                }
+                            }
+                        }
+                        Ok(batch)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for batch in batches {
+                    matched += batch.total.total;
+                    outcome_total.add(&batch.total);
+                    valid += batch.candidates.len() as u64;
+                    missing += batch.total.total - batch.candidates.len() as u64;
+                    for (index, outcome) in batch.outcomes.iter().enumerate() {
+                        timed_matched += outcome.total;
+                        outcomes[index].add(outcome);
+                        for &value in &batch.samples[index] {
+                            bins[index].push(value)
+                        }
+                        for (count, local) in heatmap[index].iter_mut().zip(batch.heatmap[index]) {
+                            *count += local
+                        }
+                    }
+                    for (total, local) in histogram.counts.iter_mut().zip(batch.histogram.counts) {
+                        *total += local
+                    }
+                    omitted_groups += batch.groups.merge(group, &mut groups);
+                    omitted_operations += batch.http.merge("route", &mut http_operations)
+                        + batch.sql.merge("sql", &mut sql_operations);
+                    for (value, position) in batch.candidates {
+                        if slowest.len() == top_n {
+                            if value <= slowest.peek().unwrap().value {
+                                continue;
+                            }
+                            slowest.pop();
+                        }
+                        slowest.push(SlowItem {
+                            value,
+                            sequence: position as u64,
+                            data: Value::Null,
+                        })
+                    }
                 }
             }
-            if histogram_enabled {
-                histogram.push(value);
-            }
-            if let Some((kind, label)) = operation_of(&event) {
-                let operations = if kind == "http" {
-                    &mut http_operations
-                } else {
-                    &mut sql_operations
+            slowest=slowest.into_iter().map(|mut item|{
+let row=columns.metric(item.sequence as usize,group_id);
+item.data=json!({"value":item.value,"id":self.sources[row.source].id,"line":row.line,"stamp":row.stamp,"service":privacy::display("service",row.service),"trace":privacy::display("trace",row.trace),"kind":privacy::display("kind",row.kind),"status":row.status});
+item
+}).collect();
+        } else {
+            self.visit(cancelled, |event| {
+                matched += 1;
+                let outcome = OutcomeBin::from_event(&event);
+                outcome_total.add(&outcome);
+                if let Some(stamp) = event.order
+                    && let Some(bin) =
+                        outcomes.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
+                {
+                    bin.add(&outcome);
+                    timed_matched += 1;
+                }
+                let Some(value) =
+                    filter::value(&event, field).and_then(|value| filter::number(&value))
+                else {
+                    missing += 1;
+                    return Ok(());
                 };
-                if operations.contains_key(&label) {
-                    operations.entry(label).or_default().push(value);
-                } else if operations.len() < MAX_METRIC_GROUPS {
+                if !value.is_finite() || histogram_enabled && value < 0. {
+                    invalid += 1;
+                    return Ok(());
+                }
+                valid += 1;
+                let label = filter::value(&event, group).unwrap_or_else(|| "—".into());
+                let label = privacy::display(group, &label);
+                if groups.contains_key(&label) {
+                    groups.entry(label.clone()).or_default().push(value);
+                } else if groups.len() < MAX_METRIC_GROUPS {
                     let mut sample = BoundedSample::default();
                     sample.push(value);
-                    operations.insert(label, sample);
+                    groups.insert(label.clone(), sample);
                 } else {
-                    omitted_operations += 1;
+                    omitted_groups += 1;
                 }
-            }
-            if slowest.len() == top_n
-                && slowest.peek().is_some_and(|current| value <= current.value)
-            {
-                return Ok(());
-            }
-            let kind = filter::value(&event, "kind")
-                .or_else(|| filter::value(&event, "type"))
-                .unwrap_or_default();
-            let status = status_of(&event);
-            let item = SlowItem {
-                value,
-                sequence: matched,
-                data: json!({
-                    "value": value,
-                    "id": event.id,
-                    "line": event.line,
-                    "stamp": event.order,
-                    "service": privacy::display("service", &event.service),
-                    "trace": privacy::display("trace", &event.trace),
-                    "kind": privacy::display("kind", &kind),
-                    "status": status,
-                }),
-            };
-            if slowest.len() == top_n {
-                slowest.pop();
-            }
-            slowest.push(item);
-            Ok(())
-        })
-        .map_err(|err| err.to_string())?;
+                if let Some(stamp) = event.order
+                    && let Some(bin) =
+                        bins.get_mut((stamp.saturating_sub(origin) / width).max(0) as usize)
+                {
+                    bin.push(value);
+                    if histogram_enabled {
+                        let band = if value < 25. {
+                            0
+                        } else if value < 100. {
+                            1
+                        } else if value < 1_000. {
+                            2
+                        } else {
+                            3
+                        };
+                        heatmap[(stamp.saturating_sub(origin) / width).max(0) as usize][band] += 1;
+                    }
+                }
+                if histogram_enabled {
+                    histogram.push(value);
+                }
+                if let Some((kind, label)) = operation_of(&event) {
+                    let operations = if kind == "http" {
+                        &mut http_operations
+                    } else {
+                        &mut sql_operations
+                    };
+                    if operations.contains_key(&label) {
+                        operations.entry(label).or_default().push(value);
+                    } else if operations.len() < MAX_METRIC_GROUPS {
+                        let mut sample = BoundedSample::default();
+                        sample.push(value);
+                        operations.insert(label, sample);
+                    } else {
+                        omitted_operations += 1;
+                    }
+                }
+                if slowest.len() == top_n
+                    && slowest.peek().is_some_and(|current| value <= current.value)
+                {
+                    return Ok(());
+                }
+                let kind = filter::value(&event, "kind")
+                    .or_else(|| filter::value(&event, "type"))
+                    .unwrap_or_default();
+                let status = status_of(&event);
+                let item = SlowItem {
+                    value,
+                    sequence: matched,
+                    data: json!({
+                        "value": value,
+                        "id": event.id,
+                        "line": event.line,
+                        "stamp": event.order,
+                        "service": privacy::display("service", &event.service),
+                        "trace": privacy::display("trace", &event.trace),
+                        "kind": privacy::display("kind", &kind),
+                        "status": status,
+                    }),
+                };
+                if slowest.len() == top_n {
+                    slowest.pop();
+                }
+                slowest.push(item);
+                Ok(())
+            })
+            .map_err(|err| err.to_string())?;
+        }
         let groups_total = groups.len();
         let group_approximate = groups.values().any(BoundedSample::is_approximate);
         let mut ranked = groups
@@ -613,6 +726,71 @@ impl MetricsPlan {
     }
 }
 
+#[derive(Default)]
+struct Samples<'a> {
+    ids: std::collections::HashMap<&'a str, usize>,
+    entries: Vec<(&'a str, Vec<(usize, f64)>)>,
+    count: usize,
+}
+impl<'a> Samples<'a> {
+    fn push(&mut self, label: &'a str, value: f64) {
+        let index = *self.ids.entry(label).or_insert_with(|| {
+            self.entries.push((label, Vec::new()));
+            self.entries.len() - 1
+        });
+        self.entries[index].1.push((self.count, value));
+        self.count += 1;
+    }
+    fn merge(self, name: &str, target: &mut BTreeMap<String, BoundedSample>) -> usize {
+        let mut omitted = 0;
+        let mut merged = std::collections::HashMap::<String, Vec<(usize, f64)>>::new();
+        for (label, values) in self.entries {
+            let key = privacy::display(name, label);
+            if !target.contains_key(&key) && target.len() == MAX_METRIC_GROUPS {
+                omitted += values.len();
+                continue;
+            }
+            target.entry(key.clone()).or_default();
+            merged.entry(key).or_default().extend(values);
+        }
+        for (label, mut values) in merged {
+            let sample = target.get_mut(&label).unwrap();
+            if !values.is_sorted_by_key(|item| item.0) {
+                values.sort_unstable_by_key(|item| item.0)
+            }
+            for (_, value) in values {
+                sample.push(value)
+            }
+        }
+        omitted
+    }
+}
+struct MetricBatch<'a> {
+    total: OutcomeBin,
+    outcomes: Vec<OutcomeBin>,
+    samples: Vec<Vec<f64>>,
+    histogram: Histogram,
+    heatmap: Vec<[u64; 4]>,
+    groups: Samples<'a>,
+    http: Samples<'a>,
+    sql: Samples<'a>,
+    candidates: Vec<(f64, usize)>,
+}
+impl MetricBatch<'_> {
+    fn new(len: usize) -> Self {
+        Self {
+            total: Default::default(),
+            outcomes: vec![OutcomeBin::default(); len],
+            samples: vec![vec![]; len],
+            histogram: Default::default(),
+            heatmap: vec![[0; 4]; len],
+            groups: Default::default(),
+            http: Default::default(),
+            sql: Default::default(),
+            candidates: Vec::new(),
+        }
+    }
+}
 const SAMPLE_LIMIT: usize = 2_048;
 const MAX_METRIC_GROUPS: usize = 1_024;
 const DURATION_BOUNDS: [(f64, &str); 12] = [
@@ -798,6 +976,13 @@ fn status_of(event: &Event) -> Option<u16> {
 }
 
 fn operation_of(event: &Event) -> Option<(&'static str, String)> {
+    let (kind, label) = operation_label(event)?;
+    Some((
+        kind,
+        privacy::display(if kind == "http" { "route" } else { "sql" }, &label),
+    ))
+}
+pub(crate) fn operation_label(event: &Event) -> Option<(&'static str, String)> {
     let kind = event
         .fields
         .iter()
@@ -820,7 +1005,7 @@ fn operation_of(event: &Event) -> Option<(&'static str, String)> {
             .chars()
             .take(240)
             .collect::<String>();
-        Some(("http", privacy::display("route", &label)))
+        Some(("http", label))
     } else if kind == "sql" || kind.contains("database") {
         let statement = event
             .fields
@@ -831,7 +1016,7 @@ fn operation_of(event: &Event) -> Option<(&'static str, String)> {
             .unwrap_or(&event.message);
         let statement = statement.split_whitespace().collect::<Vec<_>>().join(" ");
         let label = statement.chars().take(240).collect::<String>();
-        Some(("sql", privacy::display("sql", &label)))
+        Some(("sql", label))
     } else {
         None
     }

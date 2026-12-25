@@ -102,6 +102,16 @@ impl Expr {
             Self::Test(field, op) => test(field, op),
         }
     }
+    pub fn supports(&self, allowed: fn(&str) -> bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.supports(allowed) && right.supports(allowed)
+            }
+            Self::Not(inner) => inner.supports(allowed),
+            Self::Test(name, _) => allowed(name),
+        }
+    }
     pub fn compile(self) -> Predicate {
         Box::new(move |event| {
             self.eval(&|field, op| any_value(event, field, |value| op.text(value)))

@@ -53,16 +53,16 @@ fn compile(s: &str) -> Result<Option<Regex>, String> {
     Regex::new(s).map(Some).map_err(|e| e.to_string())
 }
 
-static TS: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static TS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^\[?((?:\d{4}[-/]\d\d[-/]\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d| UTC)?|\d{10}(?:\d{6}|\d{3}|\.\d+)?\b|\d{1,2}/[A-Za-z]{3}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4}|[A-Za-z]{3}\s+\d{1,2} \d\d:\d\d:\d\d)",
     )
     .unwrap()
 });
-static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(TRACE|DEBUG|INFO|INFORMATION|WARN|WARNING|ERROR|FATAL|CRITICAL)\b").unwrap()
 });
-static PAIR: LazyLock<Regex> =
+pub(crate) static PAIR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([\w.]+)=(?:"([^"]*)"|([^\s]+))"#).unwrap());
 static STACK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Caused by:|Suppressed:|[\w.$]+(?:Exception|Error)(?::|$)|(?i:FROM|WHERE|JOIN|GROUP BY|ORDER BY)\s)").unwrap()
@@ -80,7 +80,7 @@ pub(crate) const DURATIONS: &[&str] = &[
     "request_time",
     "Query_time",
 ];
-static SQL_TIME: LazyLock<Regex> =
+pub(crate) static SQL_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"duration:\s*([\d.]+\s*(?:ms|s|us))\b").unwrap());
 
 fn flatten(value: &Value, key: &str, fields: &mut BTreeMap<String, String>) {
@@ -112,53 +112,53 @@ fn flatten(value: &Value, key: &str, fields: &mut BTreeMap<String, String>) {
     }
 }
 
+pub(crate) const HTTP_ALIASES: &[(&str, &[&str])] = &[
+    (
+        "method",
+        &[
+            "http.method",
+            "http.request.method",
+            "request.method",
+            "request_method",
+            "requestMethod",
+            "Properties.Method",
+        ],
+    ),
+    (
+        "path",
+        &[
+            "url",
+            "http.target",
+            "request_uri",
+            "uri",
+            "url.path",
+            "http.url",
+            "request.path",
+        ],
+    ),
+    (
+        "status",
+        &[
+            "status_code",
+            "statusCode",
+            "http.status_code",
+            "http.response.status_code",
+        ],
+    ),
+    ("ip", &["client_ip", "remote_addr", "client.address"]),
+    (
+        "bytes",
+        &[
+            "body_bytes_sent",
+            "bytes_sent",
+            "response_size",
+            "http.response.body.size",
+            "response_bytes",
+        ],
+    ),
+];
 fn normalize_http(fields: &mut BTreeMap<String, String>, rule: &Rule) {
-    let aliases: &[(&str, &[&str])] = &[
-        (
-            "method",
-            &[
-                "http.method",
-                "http.request.method",
-                "request.method",
-                "request_method",
-                "requestMethod",
-                "Properties.Method",
-            ],
-        ),
-        (
-            "path",
-            &[
-                "url",
-                "http.target",
-                "request_uri",
-                "uri",
-                "url.path",
-                "http.url",
-                "request.path",
-            ],
-        ),
-        (
-            "status",
-            &[
-                "status_code",
-                "statusCode",
-                "http.status_code",
-                "http.response.status_code",
-            ],
-        ),
-        ("ip", &["client_ip", "remote_addr", "client.address"]),
-        (
-            "bytes",
-            &[
-                "body_bytes_sent",
-                "bytes_sent",
-                "response_size",
-                "http.response.body.size",
-                "response_bytes",
-            ],
-        ),
-    ];
-    for &(key, names) in aliases {
+    for &(key, names) in HTTP_ALIASES {
         let mapped = rule
             .fields
             .get(key)
@@ -337,13 +337,13 @@ impl Parser {
             if len == 0 {
                 return None;
             }
-            for index in 0..9 {
-                nanos = nanos * 10
-                    + if index < len {
-                        u32::from(suffix[index] - b'0')
-                    } else {
-                        0
-                    };
+            for byte in suffix[..len]
+                .iter()
+                .copied()
+                .chain(std::iter::repeat(b'0'))
+                .take(9)
+            {
+                nanos = nanos * 10 + u32::from(byte - b'0');
             }
             suffix = &suffix[len..];
         }

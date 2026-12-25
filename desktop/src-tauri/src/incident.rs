@@ -14,6 +14,12 @@ pub struct Instance {
 
 pub fn outcome(event: &Event, access: Option<u16>) -> (Option<u16>, bool, bool, bool) {
     let input = |key: &str| event.fields.get(key).map(String::as_str).unwrap_or("");
+    outcome_fields(input, access)
+}
+fn outcome_fields<'a>(
+    input: impl Fn(&str) -> &'a str,
+    access: Option<u16>,
+) -> (Option<u16>, bool, bool, bool) {
     let status = ["status", "status_code", "http.status_code"]
         .iter()
         .find_map(|key| input(key).parse::<u16>().ok())
@@ -23,20 +29,76 @@ pub fn outcome(event: &Event, access: Option<u16>) -> (Option<u16>, bool, bool, 
         input("outcome")
     } else {
         input("result")
-    }
-    .to_ascii_lowercase();
-    let timeout =
-        matches!(status, Some(408 | 504)) || result == "timeout" || input("timeout") == "true";
+    };
+    let timeout = matches!(status, Some(408 | 504))
+        || result.eq_ignore_ascii_case("timeout")
+        || input("timeout") == "true";
     let failed = timeout
         || status.is_some_and(|code| code >= 500)
-        || matches!(result.as_str(), "failure" | "failed" | "error")
+        || ["failure", "failed", "error"]
+            .iter()
+            .any(|word| result.eq_ignore_ascii_case(word))
         || input("success") == "false";
     (
         status,
         timeout,
         failed,
-        failed || status.is_some() || result == "success" || input("success") == "true",
+        failed
+            || status.is_some()
+            || result.eq_ignore_ascii_case("success")
+            || input("success") == "true",
     )
+}
+pub(crate) fn outcome_code<'a>(
+    level: &str,
+    raw: &str,
+    get: impl Fn(&str) -> Option<&'a str>,
+) -> u8 {
+    let method = [
+        "method",
+        "http.method",
+        "http.request.method",
+        "request.method",
+        "request_method",
+        "requestMethod",
+        "Properties.Method",
+    ]
+    .iter()
+    .find_map(|key| get(key))
+    .unwrap_or_default();
+    let access = if method.is_empty() && raw.contains(" HTTP/") {
+        analysis::ACCESS
+            .captures(raw)
+            .and_then(|found| found[3].parse().ok())
+    } else {
+        None
+    };
+    let (status, timeout, failed, known) =
+        outcome_fields(|key| get(key).unwrap_or_default(), access);
+    let http = access.is_some()
+        || !method.is_empty()
+        || get("kind") == Some("http")
+        || [
+            "path",
+            "url",
+            "route",
+            "http.target",
+            "http.route",
+            "Properties.Route",
+        ]
+        .iter()
+        .any(|key| get(key).is_some_and(|value| !value.is_empty()));
+    let fault = matches!(level, "ERROR" | "FATAL") || matches!(status, Some(400..=599));
+    (u8::from(fault) << 6)
+        | if http {
+            1 | (u8::from(known) << 1)
+                | (u8::from(failed) << 2)
+                | (u8::from(timeout) << 3)
+                | (u8::from(matches!(status, Some(400..=499))) << 4)
+                | (u8::from(matches!(status, Some(500..=599))) << 5)
+        } else {
+            0
+        }
 }
 #[derive(Default, Clone)]
 pub struct Counts {
@@ -50,48 +112,19 @@ pub struct Counts {
 }
 impl Counts {
     pub fn add(&mut self, event: &Event) -> bool {
-        let method = analysis::request_method(event);
-        let access = if method.is_empty() {
-            analysis::ACCESS
-                .captures(&event.raw)
-                .and_then(|found| found[3].parse().ok())
-        } else {
-            None
-        };
-        let (status, timeout, failed, known) = outcome(event, access);
-        let http = access.is_some()
-            || !method.is_empty()
-            || event
-                .fields
-                .get("kind")
-                .is_some_and(|value| value == "http")
-            || [
-                "path",
-                "url",
-                "route",
-                "http.target",
-                "http.route",
-                "Properties.Route",
-            ]
-            .iter()
-            .any(|key| {
-                event
-                    .fields
-                    .get(*key)
-                    .is_some_and(|value| !value.is_empty())
-            });
-        if http {
-            self.total += 1;
-            self.known += known as usize;
-            self.failed += failed as usize;
-            self.timeouts += timeout as usize;
-            self.client += matches!(status, Some(400..=499)) as usize;
-            self.server += matches!(status, Some(500..=599)) as usize;
-        }
-        let fault =
-            matches!(event.level.as_str(), "ERROR" | "FATAL") || matches!(status, Some(400..=599));
-        self.errors += fault as usize;
-        fault
+        self.add_code(outcome_code(&event.level, &event.raw, |key| {
+            event.fields.get(key).map(String::as_str)
+        }))
+    }
+    pub(crate) fn add_code(&mut self, code: u8) -> bool {
+        self.total += (code & 1) as usize;
+        self.known += ((code >> 1) & 1) as usize;
+        self.failed += ((code >> 2) & 1) as usize;
+        self.timeouts += ((code >> 3) & 1) as usize;
+        self.client += ((code >> 4) & 1) as usize;
+        self.server += ((code >> 5) & 1) as usize;
+        self.errors += ((code >> 6) & 1) as usize;
+        code & 64 != 0
     }
     pub fn merge(&mut self, other: &Self) {
         self.total += other.total;

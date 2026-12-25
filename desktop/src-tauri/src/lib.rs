@@ -48,7 +48,7 @@ const PAGE: usize = 64;
 const TRUNCATED: &str = "… [超过 1 MiB，仅显示前缀]";
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy)]
+#[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Mark {
     offset: u64,
     line: u64,
@@ -56,6 +56,7 @@ struct Mark {
 
 #[derive(Default)]
 struct Progress {
+    columns: Option<Arc<query::columnar::FileIndex>>,
     count: usize,
     marks: Vec<Mark>,
     cache: Option<Vec<Event>>,

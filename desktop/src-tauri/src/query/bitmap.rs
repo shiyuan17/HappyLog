@@ -1,10 +1,15 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
+#[cfg(test)]
 type Groups = [u64; 4];
 
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct Hot(Mutex<Recent>);
 
+#[cfg(test)]
 #[derive(Default)]
 struct Recent {
     seen: Vec<Groups>,
@@ -17,7 +22,7 @@ pub(super) struct Bitmap {
 }
 
 impl Bitmap {
-    fn build(bits: impl ExactSizeIterator<Item = u64>) -> Arc<Self> {
+    pub(super) fn build(bits: impl ExactSizeIterator<Item = u64>) -> Arc<Self> {
         let mut words = Vec::with_capacity(bits.len());
         let mut prefix = Vec::with_capacity(bits.len());
         let mut total = 0;
@@ -29,6 +34,7 @@ impl Bitmap {
         Arc::new(Self { words, prefix })
     }
 
+    #[cfg(test)]
     pub(super) fn count(&self) -> u32 {
         self.prefix.last().copied().unwrap_or(0)
     }
@@ -43,6 +49,10 @@ impl Bitmap {
         index * 64 + bits.trailing_zeros() as usize
     }
 
+    pub(super) fn contains(&self, index: usize) -> bool {
+        self.words[index / 64] & (1 << (index % 64)) != 0
+    }
+    #[cfg(test)]
     pub(super) fn append(&self, base: usize, rank: u32, limit: usize, rows: &mut Vec<u64>) {
         let first = self.offset(rank);
         let mut index = first / 64;
@@ -65,6 +75,7 @@ impl Bitmap {
     }
 }
 
+#[cfg(test)]
 impl Hot {
     pub(super) fn bytes(&self) -> usize {
         self.0
