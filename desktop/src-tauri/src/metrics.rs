@@ -740,59 +740,31 @@ impl Histogram {
 struct OutcomeBin {
     stamp: Option<i64>,
     total: u64,
-    known: u64,
-    failed: u64,
-    errors: u64,
-    client: u64,
-    server: u64,
+    counts: crate::incident::Counts,
 }
 impl OutcomeBin {
     fn from_event(event: &Event) -> Self {
-        let status = status_of(event);
-        let error_level = matches!(event.level.as_str(), "ERROR" | "FATAL");
-        let outcome = event
-            .fields
-            .iter()
-            .find(|(key, _)| {
-                matches!(
-                    key.to_lowercase().as_str(),
-                    "result" | "outcome" | "success"
-                )
-            })
-            .map(|(_, value)| value.to_lowercase())
-            .unwrap_or_default();
-        let failed = status.is_some_and(|code| code >= 500)
-            || error_level
-            || matches!(outcome.as_str(), "failure" | "failed" | "error" | "false");
-        let known = status.is_some() || !event.level.is_empty() || !outcome.is_empty();
+        let mut counts = crate::incident::Counts::default();
+        counts.add(event);
         Self {
             stamp: event.order,
             total: 1,
-            known: u64::from(known),
-            failed: u64::from(failed),
-            errors: u64::from(error_level),
-            client: u64::from(status.is_some_and(|code| (400..500).contains(&code))),
-            server: u64::from(status.is_some_and(|code| (500..600).contains(&code))),
+            counts,
         }
     }
     fn add(&mut self, other: &Self) {
-        self.total = self.total.saturating_add(other.total);
-        self.known = self.known.saturating_add(other.known);
-        self.failed = self.failed.saturating_add(other.failed);
-        self.errors = self.errors.saturating_add(other.errors);
-        self.client = self.client.saturating_add(other.client);
-        self.server = self.server.saturating_add(other.server);
+        self.total += other.total;
+        self.counts.merge(&other.counts);
     }
     fn value_without_stamp(&self) -> Value {
-        json!({
-            "total":self.total,
-            "known":self.known,
-            "failed":self.failed,
-            "failure_rate":if self.known>0 {Some(self.failed as f64/self.known as f64)} else {None},
-            "errors":self.errors,
-            "client":self.client,
-            "server":self.server,
-        })
+        let mut value = self.counts.http();
+        value["http_total"] = value["total"].clone();
+        value["total"] = json!(self.total);
+        value["failure_rate"] = value["rate"].take();
+        value["errors"] = json!(self.counts.errors);
+        value["error_rate"] =
+            json!((self.total > 0).then(|| self.counts.errors as f64 / self.total as f64));
+        value
     }
     fn value(self) -> Value {
         let stamp = self.stamp;

@@ -217,11 +217,45 @@ async fn query_metrics(
     response.map_err(|error| error.to_string())?
 }
 #[tauri::command]
+fn fork_session(state: State<Store>, title: String, ids: Vec<u32>) -> Result<Value, String> {
+    state.lock().unwrap().fork_session(title, ids)
+}
+#[tauri::command]
+fn trace_content(state: State<Store>, token: u64, copy: bool) -> Result<Value, String> {
+    state.lock().unwrap().trace_content(token, copy)
+}
+#[derive(Default)]
+struct Comparisons(Mutex<std::collections::HashMap<u64, Arc<ExportStatus>>>);
+#[tauri::command]
+fn stop_compare(tasks: State<Comparisons>, job: u64, inspect: Option<bool>) -> usize {
+    let tasks = tasks.0.lock().unwrap();
+    if let Some(status) = tasks.get(&job) {
+        if inspect != Some(true) {
+            status.cancel.store(true, Relaxed)
+        }
+        return status.written.load(Relaxed);
+    }
+    0
+}
+#[tauri::command]
 async fn compare_logs(
     state: State<'_, Store>,
     request: happylog::CompareRequest,
+    tasks: State<'_, Comparisons>,
+    job: Option<u64>,
 ) -> Result<Value, String> {
-    state.lock().unwrap().compare_logs(request)
+    let compare = state.lock().unwrap().comparison(request);
+    let status = Arc::new(ExportStatus::default());
+    if let Some(key) = job {
+        tasks.0.lock().unwrap().insert(key, status.clone());
+    }
+    let result =
+        tauri::async_runtime::spawn_blocking(move || compare(&status.cancel, &status.written))
+            .await;
+    if let Some(key) = job {
+        tasks.0.lock().unwrap().remove(&key);
+    }
+    result.map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn live_config(
@@ -272,6 +306,79 @@ async fn export_report(
         .export_report(request, file.path())
         .map(Some)
 }
+#[derive(Default)]
+struct Packs(Mutex<std::collections::HashMap<u64, PackTask>>);
+type PackTask = (Arc<ExportStatus>, Option<happylog::Evidence>);
+#[tauri::command]
+async fn prepare_pack(
+    state: State<'_, Store>,
+    packs: State<'_, Packs>,
+    job: u64,
+    request: happylog::EvidenceRequest,
+) -> Result<Value, String> {
+    let prepare = state.lock().unwrap().evidence_job(request)?;
+    let status = Arc::new(ExportStatus::default());
+    packs.0.lock().unwrap().insert(job, (status.clone(), None));
+    let result = tauri::async_runtime::spawn_blocking(move || prepare(&status))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|value| value);
+    let pack = match result {
+        Ok(pack) => pack,
+        Err(error) => {
+            packs.0.lock().unwrap().remove(&job);
+            return Err(error);
+        }
+    };
+    let mut slots = packs.0.lock().unwrap();
+    let slot = slots.get_mut(&job).ok_or("任务已取消")?;
+    let preview = pack.preview.clone();
+    slot.1 = Some(pack);
+    Ok(preview)
+}
+#[tauri::command]
+fn pack_status(packs: State<Packs>, job: u64, cancel: bool) -> usize {
+    let mut slots = packs.0.lock().unwrap();
+    if cancel {
+        if let Some((status, _)) = slots.remove(&job) {
+            status.cancel.store(true, Relaxed)
+        }
+        return 0;
+    }
+    slots
+        .get(&job)
+        .map_or(0, |(status, _)| status.written.load(Relaxed))
+}
+#[tauri::command]
+async fn write_pack(
+    packs: State<'_, Packs>,
+    job: u64,
+    date: String,
+) -> Result<Option<usize>, String> {
+    let stamp = date
+        .chars()
+        .filter(|item| item.is_ascii_digit() || *item == '-')
+        .take(15)
+        .collect::<String>();
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name(format!("HappyLog-故障排查-{stamp}.zip"))
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let (status, pack) = {
+        let mut slots = packs.0.lock().unwrap();
+        let (status, slot) = slots.get_mut(&job).ok_or("快照已失效")?;
+        status.written.store(0, Relaxed);
+        (status.clone(), slot.take().ok_or("请重新预览")?)
+    };
+    let result =
+        tauri::async_runtime::spawn_blocking(move || pack.save(file.path(), &status)).await;
+    packs.0.lock().unwrap().remove(&job);
+    result.map_err(|error| error.to_string())?.map(Some)
+}
+
 #[derive(Default)]
 struct Transfer {
     plan: Mutex<(u64, Option<ExportPlan>)>,
@@ -521,23 +628,67 @@ fn delete_rule_template(name: String) -> Result<(), String> {
     presets::delete_rule_template(&name)
 }
 
-fn import_paths(app: AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
+#[derive(Default)]
+struct Imports(Mutex<Option<(u64, happylog::ImportReview)>>);
+
+fn import_paths(app: AppHandle, paths: Vec<PathBuf>, review: bool) -> Value {
+    if review && happylog::ImportReview::required(&paths) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Relaxed);
+        let result = happylog::ImportReview::scan(paths);
+        let preview = serde_json::json!({"review":id,"preview":result.preview});
+        *app.state::<Imports>().0.lock().unwrap() = Some((id, result));
+        return preview;
+    }
     let scanned = happylog::LogPaths::scan(paths);
-    app.state::<Store>().lock().unwrap().add_scanned(scanned)
+    serde_json::json!(app.state::<Store>().lock().unwrap().add_scanned(scanned))
 }
 
 #[tauri::command]
-async fn choose_folder(app: AppHandle) -> Result<Vec<u32>, String> {
+async fn finish_import(app: AppHandle, review: u64, indices: Vec<usize>) -> Result<Value, String> {
+    let (_, result) = app
+        .state::<Imports>()
+        .0
+        .lock()
+        .unwrap()
+        .take_if(|(id, _)| *id == review)
+        .ok_or("预检已更新，请重新选择文件")?;
+    if indices.is_empty() {
+        return Ok(Value::Null);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = result.select(indices.into_iter().collect());
+        let store = app.state::<Store>();
+        let mut manager = store.lock().unwrap();
+        let ids = manager.add_scanned(paths);
+        let status = manager.status();
+        let opened = status["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| ids.iter().any(|id| file["id"] == *id))
+            .map(|file| &file["name"])
+            .collect::<Vec<_>>();
+        serde_json::json!({"opened":opened,"warnings":status["warnings"]})
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn choose_folder(app: AppHandle, review: Option<bool>) -> Result<Value, String> {
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title("打开日志文件夹（含子文件夹）")
         .pick_folder()
         .await
     else {
-        return Ok(vec![]);
+        return Ok(Value::Null);
     };
-    tauri::async_runtime::spawn_blocking(move || import_paths(app, vec![folder.path().to_owned()]))
-        .await
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        import_paths(app, vec![folder.path().to_owned()], review.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -574,16 +725,18 @@ async fn workspace(
     ))
 }
 #[tauri::command]
-async fn choose(state: State<'_, Store>) -> Result<Vec<u32>, String> {
+async fn choose(app: AppHandle, review: Option<bool>) -> Result<Value, String> {
     let Some(files) = rfd::AsyncFileDialog::new()
         .set_title("打开日志")
         .pick_files()
         .await
     else {
-        return Ok(vec![]);
+        return Ok(Value::Null);
     };
-    let paths = files.iter().map(|f| f.path().to_owned()).collect();
-    Ok(state.lock().unwrap().add(paths))
+    let paths = files.iter().map(|file| file.path().to_owned()).collect();
+    tauri::async_runtime::spawn_blocking(move || import_paths(app, paths, review.unwrap_or(false)))
+        .await
+        .map_err(|error| error.to_string())
 }
 #[tauri::command]
 fn sample(app: AppHandle, state: State<Store>) -> Result<Vec<u32>, String> {
@@ -750,6 +903,9 @@ fn main() {
         })
         .manage(Transfer::default())
         .manage(MetricTasks::default())
+        .manage(Comparisons::default())
+        .manage(Packs::default())
+        .manage(Imports::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drag) = event {
                 let state = match drag {
@@ -764,8 +920,11 @@ fn main() {
                     let app = window.app_handle().clone();
                     let paths = paths.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        import_paths(app.clone(), paths);
-                        let _ = app.emit("happylog://drag", serde_json::json!({"state":"done"}));
+                        let result = import_paths(app.clone(), paths, true);
+                        let _ = app.emit(
+                            "happylog://drag",
+                            serde_json::json!({"state":"done","result":result}),
+                        );
                     });
                 }
             }
@@ -796,6 +955,12 @@ fn main() {
             query_metrics,
             cancel_metrics,
             compare_logs,
+            fork_session,
+            trace_content,
+            stop_compare,
+            prepare_pack,
+            pack_status,
+            write_pack,
             live_config,
             refresh_live_query,
             export_analysis,
@@ -809,6 +974,7 @@ fn main() {
             delete_rule_template,
             choose,
             choose_folder,
+            finish_import,
             sample,
             status,
             change,
@@ -865,6 +1031,12 @@ fn main() {
         query_metrics,
         cancel_metrics,
         compare_logs,
+        fork_session,
+        trace_content,
+        stop_compare,
+        prepare_pack,
+        pack_status,
+        write_pack,
         live_config,
         refresh_live_query,
         export_analysis,
@@ -878,6 +1050,7 @@ fn main() {
         delete_rule_template,
         choose,
         choose_folder,
+        finish_import,
         sample,
         status,
         change,

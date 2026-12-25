@@ -81,6 +81,44 @@ impl SessionManager {
         });
         Ok(self.list_sessions())
     }
+    pub fn fork_session(&mut self, title: String, ids: Vec<u32>) -> Result<Value> {
+        let mut next = Vec::new();
+        for source in &self.active().sources {
+            if !ids.contains(&source.id) {
+                continue;
+            }
+            let snapshot = if let Some(rows) = &source.snapshot {
+                crate::Source::snapshot(
+                    source.id,
+                    source.path.clone(),
+                    source.parser.rule.clone(),
+                    rows.clone(),
+                )?
+            } else {
+                source.check()?;
+                crate::Source::read(
+                    source.id,
+                    source.path.clone(),
+                    source.parser.rule.clone(),
+                    source.managed.clone(),
+                )?
+            };
+            next.push(std::sync::Arc::new(snapshot));
+        }
+        if next.len() != ids.len() || next.is_empty() {
+            return Err("来源已变更，请重新选择".into());
+        }
+        self.create_session(Some(title))?;
+        let target = self.active_mut();
+        target.serial = ids.into_iter().max().unwrap();
+        target.sources = next;
+        for (index, source) in target.sources.iter().enumerate() {
+            if source.snapshot.is_none() {
+                target.launch(index)
+            }
+        }
+        Ok(self.list_sessions())
+    }
     pub fn switch_session(&mut self, id: u64) -> Result<Value> {
         self.index(id)?;
         self.active_id = id;

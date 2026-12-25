@@ -9,12 +9,16 @@ mod document;
 mod engine;
 mod export;
 pub use export::{Bookmark, ExportPlan, ExportRequest, ExportStatus, ReportRequest};
+pub use export::{Evidence, EvidenceRequest};
 mod archive;
+mod preflight;
+pub use preflight::ImportReview;
 pub mod presets;
 pub mod privacy;
 pub use privacy::{PrivacyConfig, masked, privacy_config, strip_ansi};
 mod compare;
 pub mod filter;
+mod incident;
 mod metrics;
 pub use compare::CompareRequest;
 pub use metrics::MetricsPlan;
@@ -479,7 +483,7 @@ impl Source {
     }
     fn info(&self) -> Value {
         let p = self.progress.lock().unwrap();
-        json!({"id":self.id,"path":self.display_path(),"temporary":self.managed.is_some(),"name":self.managed.as_ref().map_or_else(||self.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),|item|item.name.clone()),
+        json!({"id":self.id,"path":self.display_path(),"temporary":self.managed.is_some()||self.snapshot.is_some(),"name":self.managed.as_ref().map_or_else(||self.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),|item|item.name.clone()),
             "size":self.size(),"read":self.ctl.bytes.load(Relaxed).min(self.size()),"encoding":self.encoding.name(),
             "count":p.count,"running":p.running,"done":p.done,"cancelled":self.ctl.cancel.load(Relaxed),"issue":p.error,
             "rule":self.parser.rule,"cached":p.cache.is_some()})
@@ -492,7 +496,7 @@ pub struct Library {
     streams: live::Streams,
     limits: live::Limits,
     base: Option<query::Base>,
-    queries: [query::Queries; 3],
+    queries: [query::Queries; 6],
     sources: Vec<Arc<Source>>,
     serial: u32,
     warnings: Vec<String>,
@@ -558,6 +562,7 @@ fn compressed(path: &Path) -> bool {
 }
 #[derive(Default)]
 pub struct LogPaths {
+    members: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
     files: Vec<PathBuf>,
     warnings: Vec<String>,
 }
@@ -645,7 +650,12 @@ impl Library {
                 continue;
             }
             let entries = if compressed(&canonical) {
-                match archive::expand(&canonical, &mut self.warnings) {
+                match archive::expand(
+                    &canonical,
+                    &mut self.warnings,
+                    None,
+                    paths.members.get(&path),
+                ) {
                     Ok(items) => items.into_iter().map(Some).collect(),
                     Err(error) => {
                         self.warnings.push(format!("{} · {error}", path.display()));
@@ -1024,8 +1034,13 @@ impl Library {
         radius: usize,
         query: Option<&Query>,
     ) -> Result<Value> {
+        self.sources[self.find(id)?].nearby(line, radius, query)
+    }
+}
+impl Source {
+    fn nearby(&self, line: u64, radius: usize, query: Option<&Query>) -> Result<Value> {
         let radius = radius.min(100);
-        let s = &self.sources[self.find(id)?];
+        let s = self;
         let p = s.progress.lock().unwrap();
         let i = p
             .marks

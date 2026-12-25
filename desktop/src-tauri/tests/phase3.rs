@@ -223,7 +223,7 @@ fn metrics_are_bounded_complete_and_rank_slow_requests_independently() {
     );
     assert_eq!(metrics["operations"]["sql"][0]["label"], "SELECT slow");
     assert_eq!(metrics["outcomes"]["total"]["total"], 102);
-    assert_eq!(metrics["outcomes"]["total"]["known"], 101);
+    assert_eq!(metrics["outcomes"]["total"]["known"], 100);
     assert_eq!(metrics["outcomes"]["total"]["failed"], 3);
 
     let empty = "{\"time\":\"2026-01-01T00:00:01Z\",\"service\":\"empty\",\"level\":\"INFO\",\"message\":\"no duration\"}\n";
@@ -235,7 +235,7 @@ fn metrics_are_bounded_complete_and_rank_slow_requests_independently() {
     assert_eq!(metrics["groups"], json!([]));
     assert_eq!(metrics["slowest"], json!([]));
     assert!(metrics["operations"]["http"].as_array().unwrap().is_empty());
-    assert_eq!(metrics["outcomes"]["bins"][0]["failure_rate"], 0.);
+    assert_eq!(metrics["outcomes"]["bins"][0]["failure_rate"], Value::Null);
 }
 
 #[test]

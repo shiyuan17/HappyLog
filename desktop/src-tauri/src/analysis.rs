@@ -249,19 +249,10 @@ impl<'settings> Collector<'settings> {
         let path = access
             .as_ref()
             .map_or(path, |capture| capture.get(2).unwrap().as_str());
-        let status = field(event, &["status", "status_code", "http.status_code"])
-            .parse::<u16>()
-            .ok()
-            .or_else(|| access.as_ref().and_then(|capture| capture[3].parse().ok()))
-            .filter(|code| (100..600).contains(code));
-        let outcome = field(event, &["result", "outcome"]).to_ascii_lowercase();
-        let timeout = matches!(status, Some(408 | 504))
-            || outcome == "timeout"
-            || field(event, &["timeout"]) == "true";
-        let failed = timeout
-            || status.is_some_and(|code| code >= 500)
-            || matches!(outcome.as_str(), "failure" | "failed" | "error")
-            || field(event, &["success"]) == "false";
+        let (status, timeout, failed, known) = crate::incident::outcome(
+            event,
+            access.as_ref().and_then(|capture| capture[3].parse().ok()),
+        );
         let label = if kind == "sql" {
             sql
         } else if !route.is_empty() {
@@ -300,10 +291,7 @@ impl<'settings> Collector<'settings> {
             status,
             timeout,
             failed,
-            known: failed
-                || status.is_some()
-                || outcome == "success"
-                || field(event, &["success"]) == "true",
+            known,
             explicit,
             measured: if dual && kind == "sql" {
                 None

@@ -45,7 +45,10 @@ pub struct Query {
     pub analysis: Option<crate::analysis::Settings>,
     pub cluster: Option<crate::clusters::Settings>,
     pub related: Option<String>,
+    pub instance: Option<crate::incident::Instance>,
     pub ids: Vec<u32>,
+    pub lane: Option<usize>,
+    pub after_lines: Option<BTreeMap<u32, u64>>,
     pub pins: Option<std::collections::BTreeSet<(u32, u64)>>,
     pub text: String,
     pub field: String,
@@ -83,13 +86,19 @@ impl Query {
         condition: filter::Predicate,
     ) -> Result<impl Fn(&Event) -> bool + use<>> {
         let pins = self.pins.clone();
+        let boundaries = self.after_lines.clone();
         let mut keywords = Vec::new();
         for term in &self.within {
             let matcher = pattern(&term.text, term.regex, term.sensitive)?;
             keywords.push((term.field.clone(), matcher));
         }
         Ok(move |event: &Event| {
-            pins.as_ref()
+            boundaries.as_ref().is_none_or(|limits| {
+                limits
+                    .get(&event.id)
+                    .is_some_and(|first| event.line >= *first)
+            }) && pins
+                .as_ref()
                 .is_none_or(|positions| positions.contains(&(event.id, event.line)))
                 && condition(event)
                 && keywords.iter().all(|(field, matcher)| {
@@ -433,6 +442,7 @@ impl Library {
         mut query: Query,
         notify: impl FnOnce() + Send + 'static,
     ) -> Result<()> {
+        let instance = query.instance.take();
         let slot = if let Some(trace) = query.related.take() {
             if trace.is_empty() {
                 return Err("缺少请求标识".into());
@@ -446,6 +456,11 @@ impl Library {
             2
         } else if query.analysis.is_some() || query.cluster.is_some() {
             1
+        } else if let Some(lane) = query.lane {
+            if lane >= 3 || query.ids.len() != 1 {
+                return Err("并排阅读栏无效".into());
+            }
+            3 + lane
         } else {
             0
         };
@@ -499,9 +514,45 @@ impl Library {
                     Some(output) => output,
                     None => job.run(query, sources)?,
                 };
+                if slot == 0
+                    && output.live.is_none()
+                    && output.summary["count"]
+                        .as_u64()
+                        .is_some_and(|count| count <= 2048)
+                    && output
+                        .sources
+                        .iter()
+                        .all(|source| source.size() <= 2_000_000 && source.snapshot.is_none())
+                {
+                    let mut counts = crate::incident::Counts::default();
+                    let mut visited = 0usize;
+                    let read = output.visit(|event| {
+                        if job.cancelled.load(Relaxed) {
+                            return Err("已取消".into());
+                        }
+                        visited += 1;
+                        counts.add(&event);
+                        Ok(())
+                    });
+                    if read.is_ok() && output.summary["count"] == visited {
+                        output.summary["http"] = counts.http();
+                        output.summary["error_events"] = json!(counts.errors);
+                        output.summary["error_rate"] =
+                            json!((visited > 0).then(|| counts.errors as f64 / visited as f64));
+                    }
+                }
+                if slot >= 3 {
+                    output
+                        .db
+                        .execute_batch(
+                            "CREATE INDEX lane_time ON ranked(stamp) WHERE stamp IS NOT NULL",
+                        )
+                        .map_err(|error| error.to_string())?;
+                    output.cache = None;
+                }
                 if slot == 2 {
                     output
-                        .trace_profile(&job)
+                        .trace_profile(&job, instance)
                         .map_err(|error| error.to_string())?
                 }
                 Ok(output)
@@ -513,8 +564,44 @@ impl Library {
         });
         Ok(())
     }
+    pub fn trace_content(&self, token: u64, copy: bool) -> Result<Value> {
+        let (_, output) = self.queries[2]
+            .current
+            .as_ref()
+            .filter(|(active, _)| *active == token)
+            .ok_or("请求已更新")?;
+        let output = output.lock().unwrap();
+        let count = output.summary["count"].as_u64().unwrap_or_default() as usize;
+        let mut pins = vec![];
+        let mut text = String::new();
+        for start in (0..count).step_by(PAGE) {
+            let page = output
+                .page_limit(start, None, PAGE, true)
+                .map_err(|error| error.to_string())?;
+            for row in page["rows"].as_array().ok_or("读取失败")? {
+                if copy {
+                    text.push_str(row["raw"].as_str().unwrap_or_default());
+                    text.push('\n');
+                    if text.len() > 8 * 1024 * 1024 {
+                        return Err("链路超过 8 MiB，请使用证据包".into());
+                    }
+                } else {
+                    pins.push(json!([row["id"], row["line"]]))
+                }
+            }
+        }
+        Ok(json!({"pins":pins,"text":text}))
+    }
     pub fn locate(&self, token: u64, target: Value) -> Result<usize> {
-        let (active, result) = self.queries[0].current.as_ref().ok_or("请先生成查询结果")?;
+        let slot = match target.get("lane").and_then(Value::as_u64) {
+            None => 0,
+            Some(lane @ 0..=2) => 3 + lane as usize,
+            Some(_) => return Err("并排阅读栏无效".into()),
+        };
+        let (active, result) = self.queries[slot]
+            .current
+            .as_ref()
+            .ok_or("请先生成查询结果")?;
         if *active != token {
             return Err("结果已更新".into());
         }
@@ -885,6 +972,7 @@ impl Job {
             && query.within.is_empty()
             && query.expression.is_empty()
             && query.pins.is_none()
+            && query.after_lines.is_none()
             && !query.find
             && query
                 .include
@@ -1042,6 +1130,7 @@ impl Job {
         let (mut service, mut trace, mut duration) = (false, false, false);
 
         let mut drain = crate::clusters::Drain::default();
+        let mut counts = crate::incident::Counts::default();
         let analysis = query
             .analysis
             .as_ref()
@@ -1220,6 +1309,9 @@ impl Job {
                             continue;
                         }
                         if let Some(collector) = &analysis {
+                            if accepted {
+                                counts.add(event);
+                            }
                             collector.record(&db, index, source, event, accepted)?;
                             count += u64::from(accepted);
                             continue;
@@ -1434,6 +1526,9 @@ impl Job {
             *self.progress.lock().unwrap() =
                 json!({"read":read,"total":total,"count":count,"sorting":true});
             let mut summary = collector.finish(&db)?;
+            summary["http"] = counts.http();
+            summary["error_events"] = json!(counts.errors);
+            summary["error_rate"] = json!((count > 0).then(|| counts.errors as f64 / count as f64));
             summary["events"] = json!(count);
             summary["errors"] = json!(errors);
             return Ok(Output {
@@ -1684,68 +1779,73 @@ impl Output {
         }
         Ok(())
     }
-    fn trace_profile(&mut self, job: &Job) -> Fallible<()> {
-        self.db.execute_batch("BEGIN;CREATE TABLE spans(span TEXT,ms REAL,start INTEGER,finish INTEGER,statement TEXT);")?;
+    fn trace_profile(
+        &mut self,
+        job: &Job,
+        selection: Option<crate::incident::Instance>,
+    ) -> Fallible<()> {
         let count = self.summary["count"].as_u64().unwrap_or_default() as usize;
-        let mut nodes = vec![];
-        let mut insert = self.db.prepare("INSERT INTO spans VALUES(?,?,?,?,?)")?;
+        let mut nodes = Vec::with_capacity(count);
+        let mut records = Vec::with_capacity(count);
+        let instance = selection.unwrap_or(crate::incident::Instance {
+            all: true,
+            ..Default::default()
+        });
         for start in (0..count).step_by(PAGE) {
             if job.cancelled.load(Relaxed) {
                 return Err("已取消".into());
             }
             let page = self.page(start, None)?;
-            for row in page["rows"].as_array().unwrap() {
-                let fields = &row["fields"];
-                let field = |keys: &[&str]| {
-                    keys.iter()
-                        .find_map(|key| fields[*key].as_str().filter(|text| !text.is_empty()))
-                };
-                let end = row["stamp"].as_i64();
-                let ms = row["ms"].as_f64();
-                let computed_start = end
-                    .zip(ms)
-                    .map(|(stamp, ms)| stamp.saturating_sub((ms * 1000.).round() as i64));
-                let parser = self
+            for row in page["rows"].as_array().ok_or("关联结果无效")? {
+                let index = self
                     .sources
                     .iter()
-                    .find(|source| source.id == row["id"].as_u64().unwrap_or_default() as u32)
-                    .map(|source| &source.parser);
-                let finish_time = row["time"].as_str();
-                let declared_start = parser.zip(finish_time).and_then(|(parser, finish)| {
-                    [
-                        "start",
-                        "start_time",
-                        "startTime",
-                        "started_at",
-                        "startedAt",
-                        "begin",
-                        "begin_time",
-                        "beginTime",
-                        "timestamp.start",
-                        "event.start",
-                    ]
+                    .position(|source| row["id"] == source.id)
+                    .ok_or("来源已失效")?;
+                let sql = ["sql", "statement", "db.statement"]
                     .iter()
-                    .find_map(|key| {
-                        field(&[*key]).and_then(|value| parser.trace_start(value, finish))
-                    })
-                });
-                let begin = declared_start.or(computed_start);
-                let inferred = declared_start.is_none() && computed_start.is_some() && ms.is_some();
-                let clean = crate::privacy::public(row.clone());
-                let safe = |keys: &[&str]| {
-                    keys.iter()
-                        .find_map(|key| clean["fields"][*key].as_str().filter(|s| !s.is_empty()))
-                };
-                nodes.push(json!({"id":row["id"],"line":row["line"],"span":safe(&["span","spanId","span_id"]),"parent":safe(&["parent","parentSpanId","parent_span_id"]),"service":clean["service"],"level":clean["level"],"message":clean["message"],"kind":clean["fields"]["kind"],"ms":ms,"start":begin,"start_inferred":inferred,"stamp":end,"finish":end}));
-                insert.execute(params![
-                    field(&["span", "spanId", "span_id"]),
-                    ms,
-                    begin,
-                    end,
-                    field(&["sql", "statement", "db.statement"])
-                ])?;
+                    .find_map(|name| row["fields"][*name].as_str())
+                    .map(str::to_owned);
+                records.push((index, row["line"].as_u64(), row["offset"].as_u64(), sql));
+                nodes.push(crate::incident::node(row, &self.sources[index], &instance));
             }
         }
+        let (selected, info) = crate::incident::select(&nodes, &instance)?;
+        self.summary["instances"] = crate::privacy::public(info["instances"].clone());
+        self.summary["active_instance"] = info["active_instance"].clone();
+        self.summary["count"] = json!(selected.len());
+        let mut ids = std::collections::BTreeSet::new();
+        let filtered = selected.len() != count;
+        if filtered {
+            self.window = None;
+            self.cache = None;
+            self.db = Connection::open_in_memory()?;
+            self.db
+                .execute_batch("CREATE TABLE ranked(source,line,offset,hit);")?;
+        }
+        self.db.execute_batch("BEGIN;CREATE TABLE spans(span TEXT,ms REAL,start INTEGER,finish INTEGER,statement TEXT);")?;
+        let mut insert = self.db.prepare("INSERT INTO spans VALUES(?,?,?,?,?)")?;
+        let mut chosen = Vec::with_capacity(selected.len());
+        for index in selected {
+            let node = nodes[index].take();
+            let (source, line, offset, sql) = &records[index];
+            ids.insert(self.sources[*source].id);
+            if filtered {
+                self.db
+                    .prepare_cached("INSERT INTO ranked VALUES(?,?,?,0)")?
+                    .execute(params![source, line, offset])?;
+            }
+            insert.execute(params![
+                node["span"].as_str(),
+                node["ms"].as_f64(),
+                node["start"].as_i64(),
+                node["finish"].as_i64(),
+                sql
+            ])?;
+            chosen.push(node)
+        }
+        self.summary["source_ids"] = json!(ids);
+        let nodes = chosen;
         drop(insert);
         self.db
             .execute_batch("CREATE INDEX span_id ON spans(span);COMMIT")?;
@@ -1756,6 +1856,7 @@ impl Output {
         self.summary["until"] = analysis["until"].clone();
         self.summary["trace_analysis"] = json!({
             "elapsed_ms": analysis["trace_elapsed_ms"],
+            "request_ms":analysis["request_ms"],
             "coverage": analysis["coverage"],
             "quality": analysis["quality"]
         });

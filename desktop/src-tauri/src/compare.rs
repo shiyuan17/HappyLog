@@ -14,18 +14,23 @@ pub struct CompareRequest {
     pub right_range: [i64; 2],
     pub left_trace: String,
     pub right_trace: String,
+    pub left_instance: Option<crate::incident::Instance>,
+    pub right_instance: Option<crate::incident::Instance>,
 }
 
 #[derive(Default)]
 struct Measure {
     count: usize,
     ms: f64,
+    valid: usize,
     row: Value,
 }
 #[derive(Default)]
 struct Side {
     total: usize,
-    errors: usize,
+    counts: crate::incident::Counts,
+    invalid: usize,
+    trace: Value,
     status: String,
     times: Vec<i64>,
     durations: Vec<f64>,
@@ -42,9 +47,7 @@ impl Side {
     ) {
         self.total += 1;
         let status = event.fields.get("status");
-        let fault = matches!(event.level.as_str(), "ERROR" | "FATAL")
-            || status.is_some_and(|code| code.parse::<u32>().is_ok_and(|code| code >= 400));
-        self.errors += usize::from(fault);
+        let fault = self.counts.add(event);
         if let Some(status) = status
             && (fault || self.status.is_empty())
         {
@@ -52,6 +55,30 @@ impl Side {
         }
         if let Some(time) = event.order {
             self.times.push(time)
+        }
+        if event.ms.is_none()
+            && [
+                "duration_ms",
+                "durationMs",
+                "http.duration_ms",
+                "took",
+                "cost",
+                "duration",
+                "elapsed",
+                "properties.elapsedmilliseconds",
+                "properties.elapsed",
+                "request_time",
+                "Query_time",
+            ]
+            .iter()
+            .any(|key| {
+                event
+                    .fields
+                    .get(*key)
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+        {
+            self.invalid += 1;
         }
         if let Some(ms) = event.ms {
             self.durations.push(ms)
@@ -84,7 +111,10 @@ impl Side {
             &mut patterns.entry(pattern).or_default()[index],
         ] {
             item.count += 1;
-            item.ms += event.ms.unwrap_or_default();
+            if let Some(duration) = event.ms {
+                item.ms += duration;
+                item.valid += 1;
+            }
             if item.row.is_null() {
                 item.row = row.clone()
             }
@@ -114,15 +144,42 @@ impl Side {
         self.preview
             .sort_by_key(|event| event["stamp"].as_i64().unwrap_or(i64::MAX));
         (
-            json!({"total":self.total,"errors":self.errors,"error_rate":self.errors as f64/self.total.max(1) as f64,
-            "total_ms":sum,"avg_ms":sum/self.durations.len().max(1) as f64,"p50_ms":percentile(&self.durations,50),"p95_ms":percentile(&self.durations,95),"p99_ms":percentile(&self.durations,99),"max_ms":self.durations.last(),"status":self.status,"first_stamp":first,"last_stamp":last}),
+            json!({"total":self.total,"errors":self.counts.errors,"error_rate":(self.total>0).then(||self.counts.errors as f64/self.total as f64),
+            "http":self.counts.http(),"valid":self.durations.len(),"missing":self.total-self.durations.len()-self.invalid,"invalid":self.invalid,
+            "request_ms":self.trace["request_ms"],"coverage_ms":self.trace["coverage_ms"],"instances":self.trace["instances"],"active_instance":self.trace["active_instance"],"coverage":self.trace["coverage"],
+            "total_ms":(!self.durations.is_empty()).then_some(sum),"avg_ms":(!self.durations.is_empty()).then(||sum/self.durations.len() as f64),"p50_ms":percentile(&self.durations,50),"p95_ms":percentile(&self.durations,95),"p99_ms":percentile(&self.durations,99),"max_ms":self.durations.last(),"status":self.status,"first_stamp":first,"last_stamp":last}),
             json!({"bins":bins.as_slice(),"width":width,"events":self.preview}),
         )
     }
 }
 impl Library {
     pub fn compare_logs(&self, request: CompareRequest) -> Result<Value> {
+        Self::compare_sources(&self.sources, request, || false)
+    }
+    pub fn comparison(
+        &self,
+        request: CompareRequest,
+    ) -> impl FnOnce(
+        &std::sync::atomic::AtomicBool,
+        &std::sync::atomic::AtomicUsize,
+    ) -> Result<Value>
+    + Send
+    + use<> {
+        let sources = self.sources.clone();
+        move |cancel, progress| {
+            Self::compare_sources(&sources, request, || {
+                progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                cancel.load(std::sync::atomic::Ordering::Relaxed)
+            })
+        }
+    }
+    pub(crate) fn compare_sources(
+        sources: &[std::sync::Arc<crate::Source>],
+        request: CompareRequest,
+        mut stop: impl FnMut() -> bool,
+    ) -> Result<Value> {
         let mut sides = [Side::default(), Side::default()];
+        let mut traces: [Vec<(usize, std::sync::Arc<Event>)>; 2] = Default::default();
         let mut patterns = Alignment::new();
         let mut stages = Alignment::new();
         let mode = request.mode.as_str();
@@ -137,7 +194,7 @@ impl Library {
         if !valid {
             return Err("请完整选择两个对比范围".into());
         }
-        for source in &self.sources {
+        for (slot, source) in sources.iter().enumerate() {
             let selected = [
                 request.left_ids.contains(&source.id),
                 request.right_ids.contains(&source.id),
@@ -150,6 +207,9 @@ impl Library {
                 continue;
             }
             source.walk(source.first(), false, |mark, end, raw, bad| {
+                if stop() {
+                    return false;
+                }
                 let event = source.parse(mark, end, &crate::strip_ansi(raw), bad);
                 let included = match mode {
                     "ranges" => [request.left_range, request.right_range].map(|[from, to]| {
@@ -161,6 +221,17 @@ impl Library {
                     ],
                     _ => selected,
                 };
+                if mode == "traces" {
+                    if included.contains(&true) {
+                        let event = std::sync::Arc::new(event);
+                        for index in 0..2 {
+                            if included[index] {
+                                traces[index].push((slot, event.clone()));
+                            }
+                        }
+                    }
+                    return true;
+                }
                 for (index, include) in included.into_iter().enumerate() {
                     if include {
                         sides[index].add(&event, index, &mut patterns, &mut stages)
@@ -169,11 +240,45 @@ impl Library {
                 true
             })?;
         }
+        if stop() {
+            return Err("已取消".into());
+        }
+        if mode == "traces" {
+            for (index, option) in [request.left_instance, request.right_instance]
+                .into_iter()
+                .enumerate()
+            {
+                let instance = option.unwrap_or(crate::incident::Instance {
+                    all: true,
+                    ..Default::default()
+                });
+                let mut nodes = traces[index]
+                    .iter()
+                    .map(|(slot, event)| {
+                        crate::incident::node(&json!(**event), &sources[*slot], &instance)
+                    })
+                    .collect::<Vec<_>>();
+                let (members, mut info) = crate::incident::select(&nodes, &instance)?;
+                let mut chosen = vec![];
+                for member in members {
+                    sides[index].add(&traces[index][member].1, index, &mut patterns, &mut stages);
+                    chosen.push(nodes[member].take());
+                }
+                let analysis = crate::waterfall::profile(chosen);
+                info["request_ms"] = analysis["request_ms"].clone();
+                info["coverage_ms"] = analysis["trace_elapsed_ms"].clone();
+                info["coverage"] = analysis["coverage"].clone();
+                sides[index].trace = info;
+            }
+        }
         let [(left, left_time), (right, right_time)] = sides.map(Side::finish);
         let delta = |key: &str| {
-            right[key].as_f64().unwrap_or_default() - left[key].as_f64().unwrap_or_default()
+            right[key]
+                .as_f64()
+                .zip(left[key].as_f64())
+                .map(|(after, before)| after - before)
         };
-        let mut stages=stages.into_iter().map(|(label,[base,current])|json!({"label":label,"left_ms":base.ms,"right_ms":current.ms,"delta_ms":current.ms-base.ms,"left_row":base.row,"right_row":current.row})).collect::<Vec<_>>();
+        let mut stages=stages.into_iter().map(|(label,[base,current])|json!({"label":label,"left_ms":(base.valid>0).then_some(base.ms),"right_ms":(current.valid>0).then_some(current.ms),"left_count":base.count,"right_count":current.count,"left_avg":(base.valid>0).then(||base.ms/base.valid as f64),"right_avg":(current.valid>0).then(||current.ms/current.valid as f64),"delta_ms":(base.valid>0&&current.valid>0).then_some(current.ms-base.ms),"left_row":base.row,"right_row":current.row})).collect::<Vec<_>>();
         stages.sort_by(|before, after| {
             after["delta_ms"]
                 .as_f64()
@@ -206,7 +311,7 @@ impl Library {
             )
         });
         Ok(privacy::public(
-            json!({"left":left,"right":right,"deltas":{"total_ms":delta("total_ms"),"p95_ms":delta("p95_ms"),"error_rate":delta("error_rate")},"stages":stages,"pattern_diff":diff,"timeline":{"left":left_time,"right":right_time}}),
+            json!({"left":left,"right":right,"deltas":{"total_ms":delta("total_ms"),"request_ms":delta("request_ms"),"coverage_ms":delta("coverage_ms"),"p95_ms":delta("p95_ms"),"error_rate":delta("error_rate")},"stages":stages,"pattern_diff":diff,"timeline":{"left":left_time,"right":right_time}}),
         ))
     }
 }

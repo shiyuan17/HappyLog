@@ -59,11 +59,14 @@ impl Library {
         json!({"documents":documents,"indexes":indexes,"queries":queries,"estimated":estimated})
     }
     pub fn export_plan(&self, request: ExportRequest) -> Result<ExportPlan> {
+        self.plan_for(request, 0)
+    }
+    fn plan_for(&self, request: ExportRequest, slot: usize) -> Result<ExportPlan> {
         if request.filtered && request.token.is_none() {
             return Err("当前筛选尚无有效结果，请重新查询".into());
         }
         let output = if let Some(token) = request.token {
-            let (_, output) = self.queries[0]
+            let (_, output) = self.queries[slot]
                 .current
                 .as_ref()
                 .filter(|(active, _)| *active == token)
@@ -455,6 +458,9 @@ fn atomic<T>(path: &Path, write: impl FnOnce(&mut std::fs::File) -> Fallible<T>)
     };
     save().map_err(|error| error.to_string())
 }
+
+mod evidence;
+pub use evidence::{Evidence, EvidenceRequest};
 
 #[derive(Deserialize)]
 pub struct Bookmark {

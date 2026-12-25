@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 pub fn any_value(event: &Event, field: &str, mut matches: impl FnMut(&str) -> bool) -> bool {
     let value = match field {
         "" | "raw" => return matches(&event.raw),
+        "_origin" => return matches(&event.id.to_string()),
         "level" => &event.level,
         "time" => &event.time,
         "message" => &event.message,

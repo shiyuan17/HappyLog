@@ -221,7 +221,7 @@ impl Buffer {
     }
     fn info(&self) -> Value {
         json!({"maxRows":self.limits.rows,"maxBytes":self.limits.bytes,"received":self.received,"revision":self.published,"unseen":self.received.saturating_sub(self.visible),
-            "evicted":self.evicted,"retained":self.rows.len(),"bytes":self.bytes,"paused":self.paused,"stopped":self.stopped,
+            "nextLine":self.line+1,"firstLine":self.rows.front().map(|row|row.line),"evicted":self.evicted,"retained":self.rows.len(),"bytes":self.bytes,"paused":self.paused,"stopped":self.stopped,
             "ended":self.ended,"recording":self.recorder.is_some(),"recorded":self.recorded,"recordError":self.record_error,
             "warning":self.warning,"rotations":self.rotations,"backlog":self.backlog,"partial":!self.pending.is_empty()||self.half.is_some(),
             "first":self.rows.front().map(|row|row.received),"last":self.rows.back().map(|row|row.received)})
@@ -369,7 +369,7 @@ fn tail(
     }
 }
 impl Source {
-    fn snapshot(id: u32, path: PathBuf, rule: Rule, rows: Snapshot) -> Result<Self> {
+    pub(crate) fn snapshot(id: u32, path: PathBuf, rule: Rule, rows: Snapshot) -> Result<Self> {
         let marks = rows
             .iter()
             .enumerate()

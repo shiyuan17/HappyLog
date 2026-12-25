@@ -42,6 +42,8 @@ struct Bundle<'a> {
     remaining: u64,
     files: Vec<Managed>,
     warnings: &'a mut Vec<String>,
+    inspect: Option<&'a mut Vec<(String, u64)>>,
+    selected: Option<&'a std::collections::BTreeSet<String>>,
 }
 fn limit() -> io::Error {
     io::Error::other("解压超限：单项 512 MiB，总计 2 GiB，最多 4096 项")
@@ -57,6 +59,16 @@ impl Bundle<'_> {
             return Ok(());
         }
         if !super::is_log(Path::new(&name)) {
+            return Ok(());
+        }
+        if let Some(entries) = &mut self.inspect {
+            entries.push((name, size));
+            return Ok(());
+        }
+        if self
+            .selected
+            .is_some_and(|selection| !selection.contains(&name))
+        {
             return Ok(());
         }
         if size > ENTRY || size > self.remaining {
@@ -102,7 +114,21 @@ impl Bundle<'_> {
     }
 }
 
-pub fn expand(path: &Path, warnings: &mut Vec<String>) -> io::Result<Vec<Managed>> {
+pub fn inspect(path: &Path, warnings: &mut Vec<String>) -> io::Result<Vec<(String, u64)>> {
+    let mut entries = vec![];
+    if matches!(super::log_extension(path).as_str(), "zip" | "tgz" | "tar")
+        || path.to_string_lossy().to_lowercase().ends_with(".tar.gz")
+    {
+        expand(path, warnings, Some(&mut entries), None)?;
+    }
+    Ok(entries)
+}
+pub fn expand(
+    path: &Path,
+    warnings: &mut Vec<String>,
+    inspect: Option<&mut Vec<(String, u64)>>,
+    selected: Option<&std::collections::BTreeSet<String>>,
+) -> io::Result<Vec<Managed>> {
     let file = File::open(path)?;
     let name = path
         .file_name()
@@ -121,6 +147,8 @@ pub fn expand(path: &Path, warnings: &mut Vec<String>) -> io::Result<Vec<Managed
             .min(u64::from(crate::settings::load().unwrap_or_default().cache_quota_mib) << 20),
         files: vec![],
         warnings,
+        inspect,
+        selected,
     };
     match super::log_extension(path).as_str() {
         "zip" => {
@@ -152,7 +180,7 @@ pub fn expand(path: &Path, warnings: &mut Vec<String>) -> io::Result<Vec<Managed
         }
         _ => return Err(io::Error::other("不支持此压缩格式")),
     }
-    if bundle.files.is_empty() {
+    if bundle.files.is_empty() && bundle.inspect.is_none_or(|entries| entries.is_empty()) {
         return Err(io::Error::other("归档中没有可读取的日志"));
     }
     Ok(bundle.files)

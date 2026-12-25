@@ -346,6 +346,28 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
     quality.insert("truncated_nodes", input_count.saturating_sub(flat.len()));
 
     let all_intervals = intervals.iter().flatten().copied().collect::<Vec<_>>();
+    let roots = nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, node)| kinds[*index] == "span" && text(node, "parent").is_none())
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let request_ms = if roots.len() == 1
+        && text(&nodes[roots[0]], "span").is_some()
+        && !matches!(
+            text(&nodes[roots[0]], "kind"),
+            Some("sql" | "database" | "db")
+        )
+        && !cycles.iter().any(|cycle| *cycle)
+        && !quality.contains_key("orphan")
+        && !quality.contains_key("ambiguous_parent")
+        && !quality.contains_key("timing_conflict")
+    {
+        intervals[roots[0]].map(|interval| interval.ms())
+    } else {
+        None
+    };
+    let has_time = !all_intervals.is_empty();
     let trace_union = union_us(all_intervals);
     let from = intervals
         .iter()
@@ -409,7 +431,8 @@ pub fn profile(mut nodes: Vec<Value>) -> Value {
         "tree_truncated": truncated,
         "from": from,
         "until": until,
-        "trace_elapsed_ms": trace_union as f64 / 1_000.,
+        "trace_elapsed_ms": has_time.then_some(trace_union as f64 / 1_000.),
+        "request_ms": request_ms,
         "coverage": coverage,
         "quality": {
             "nodes": input_count,
