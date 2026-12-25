@@ -13,7 +13,7 @@ import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArr
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
-import {initial,SearchBar,useSearch,day,selectionFilter} from './Search'
+import {initial,QuickLinks,SearchBar,useSearch,day,selectionFilter} from './Search'
 import {Row,Detail,keyOf,useDetailSize} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
@@ -191,7 +191,8 @@ function App({settings,saveSettings}){
   const [saved,setSaved]=useState([])
   const restored=useRef(null)
   const [tool,setTool]=useState('')
-  const [focus,setFocus]=useState(null)
+  const [focus,setFocus]=useState(()=>localStorage.readingFocus==='true')
+  const [durationBars,setDurationBars]=useState(()=>localStorage.durationBars==='true')
   const [reading,setReading]=useState(()=>readingState())
   const patchReading=patch=>setReading(old=>({...old,...patch}))
   const [expanded,setExpanded]=useState(false)
@@ -218,8 +219,13 @@ function App({settings,saveSettings}){
   const draggingColumn=useRef(null)
   const [light,setLight]=useState(document.documentElement.dataset.theme!=='dark')
   const [compact,setCompact]=useState(true)
-  const [collapsed,setCollapsed]=useState(true)
+  const [collapsed,setCollapsed]=useState(()=>localStorage.sidebarCollapsed==='true')
   const [drawer,setDrawer]=useState(false)
+  function collapseSidebar(value){
+    localStorage.sidebarCollapsed=String(value)
+    setCollapsed(value)
+    setDrawer(false)
+  }
   const [sidebarWidth,setSidebarWidth]=useState(()=>clampSidebar(Number(localStorage.sidebarWidth)||(window.innerWidth<=1080?195:220)))
   const sidebarResize=useRef(null)
   const [files,setFiles]=useState([])
@@ -277,7 +283,7 @@ function App({settings,saveSettings}){
     return {...originalLayout,order:originalLayout.order.map(key=>key==='service'&&!profile.service&&profile.ip?'ip':key==='duration'&&!profile.duration&&profile.bytes?'bytes':key)}
   },[originalLayout,preset,subset.length,availableJson,profile.service,profile.ip,profile.duration,profile.bytes])
   const setLayout=update=>setReading(old=>({...old,preset,layouts:{...old.layouts,[preset]:typeof update==='function'?update(layout):update}}))
-  const size=useDetailSize(collapsed?0:sidebarWidth,reading,patchReading,!!files.length,compact)
+  const size=useDetailSize(collapsed||focus?0:sidebarWidth,reading,patchReading,!!files.length,compact)
   const snapshot={metadata,group,layout:legacyLayout(json?reading.layouts.general:layout),reading,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}
   const signatureView=fingerprint(files,snapshot)
   const initialRules=useRef(new Map())
@@ -341,7 +347,7 @@ function App({settings,saveSettings}){
     pageFocus.current=null;setStart(0);setJumping(1);list.current?.scrollTo(0,0)
   },warn,!!range||!!bundle)
   const {result,applied,unavailable}=search
-  const columns=profile.ready?{service:profile.service,duration:profile.duration,trace:true,...result?.columns}:result?.columns??{service:true,trace:true,duration:true}
+  const columns=profile.ready?{service:profile.service,duration:profile.duration,trace:profile.trace,...result?.columns}:result?.columns??{service:true,trace:true,duration:true}
   const hits=applied.locate?result?.hits??0:0
   const canSplit=hits>0||Object.keys(marks).length>0
   const preview=subset.find(item=>!item.done&&!item.live&&!item.cancelled)
@@ -585,13 +591,13 @@ function App({settings,saveSettings}){
       lastId.current=Math.max(0,...ids)
       pageFocus.current=null
       setJumping(0)
-      setRows([]);clearPick();setStart(0);setFocus(null);setFiles(status.files)
+      setRows([]);clearPick();setStart(0);setFiles(status.files)
       setSource(ids.includes(state.source)?state.source:null)
       sampleRestore.current=tab?.samples
       const localMeta=Object.fromEntries(Object.entries(state.metadata??{}).filter(([key])=>ids.includes(+key)))
       setMetadata(localMeta);setGroup(state.group??null)
       const loaded={metadata:localMeta,
-        wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??true,mode:state.mode??1,
+        wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??(localStorage.sidebarCollapsed==='true'),mode:state.mode??1,
         marks:Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))),
         saved:(state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})),
         sidebarWidth:clampSidebar(Number(state.sidebarWidth)||sidebarWidth)
@@ -937,8 +943,9 @@ function App({settings,saveSettings}){
     scrolling.current=false
   }
   function focusReading(){
-    if(focus){setCollapsed(focus.collapsed);setMode(focus.mode);setFocus(null)}
-    else{setFocus({collapsed,mode});setMode(1);setCollapsed(true)}
+    setDrawer(false)
+    localStorage.readingFocus=String(!focus)
+    setFocus(!focus)
   }
   async function locate(target){
     if(unavailable||search.progress)throw Error('请等待当前查询完成')
@@ -1055,6 +1062,8 @@ function App({settings,saveSettings}){
   const subscribe=platform==='windows'&&<button className="btn" title={t('Windows 本机事件')} onClick={()=>{setDrawer(false);setChannels(true)}}><IconBroadcast/>{t('事件订阅')}</button>
   const closeTool=()=>setTool('')
   const panel=name=>()=>{setDrawer(false);setTool(name)}
+  const pinnedSidebar=!collapsed&&!focus&&size.viewportWidth>920
+  const followAction=<button title={t('实时跟随')} disabled={!subset.some(canFollow)} onClick={panel('live')}><IconActivityHeartbeat/>{t('实时跟随')}</button>
   const columnTitle=mode===3?'摘要字段':json?'JSON 字段设置':'表格列'
   function columnMenu(event,field){
     event.preventDefault()
@@ -1117,7 +1126,7 @@ function App({settings,saveSettings}){
     }catch(error){warn(String(error))}
   }
   const ops={origins,environments,traceAction,parseRules,zone:settings.timezone,count,range:applied.range,conditions:search.chips.map(([label])=>label),ids:subset.map(item=>item.id)}
-  return <Ops.Provider value={ops}><HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px','--log-size':settings.font_size+'px','--log-font':settings.font_family||'var(--mono)'}} className={'app '+(files.length?'workspace ':'')+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
+  return <Ops.Provider value={ops}><HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px','--log-size':settings.font_size+'px','--log-font':settings.font_family||'var(--mono)'}} className={'app '+(files.length?'workspace ':'')+platform+(light?' light':'')+(compact?' compact':'')+(collapsed||focus?' collapsed':'')+(durationBars?' duration-bars':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
     {platform==='windows'&&appWindow&&<WindowControls/>}
     {!files.length?<div className="welcome">
       <header data-tauri-drag-region=""><Brand/><div className="phase-tools">{phaseTools}</div><div className="push">{toggle}</div></header>
@@ -1145,8 +1154,8 @@ function App({settings,saveSettings}){
         if(drawer&&event.target.closest('button:not(.source-more)'))document.querySelector('.source-picker')?.focus({preventScroll:true})
       }}>
         <header>
-          <b>{t('管理来源')}</b>
-          <button className="push icon" title={t('切换侧栏')} onClick={()=>{setCollapsed(!collapsed);setDrawer(false)}}><IconLayoutSidebar/></button>
+          <Brand/>
+          {size.viewportWidth>920&&!focus&&<button className="push icon" title={t('切换侧栏')} onClick={()=>collapseSidebar(!drawer)}><IconLayoutSidebar/></button>}
           {drawer&&<button className="icon" title={t('关闭侧栏')} onClick={()=>setDrawer(false)}><IconX/></button>}
         </header>
         <div className="workspace-name" title={workspaceName}>{dirty&&<span title="有未保存变更">● </span>}{workspaceName==='未命名工作区'?t(workspaceName):workspaceName}</div>
@@ -1154,23 +1163,39 @@ function App({settings,saveSettings}){
           onPointerDown={beginSidebarResize} onPointerMove={moveSidebarResize} onPointerUp={endSidebarResize} onPointerCancel={endSidebarResize}
           onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();updateSidebarWidth(sidebarWidth+(event.key==='ArrowRight'?10:-10))}}}/>
         <div className="navitems">
-          <button onClick={()=>{setDrawer(false);setTool('groups')}}><IconFiles/>{group?.value||'来源分组'}</button>
-        <button title={t('实时跟随')} disabled={!subset.some(canFollow)} onClick={panel('live')}><IconActivityHeartbeat/>{t('实时跟随')}</button>
-        <button className="all" aria-pressed={!source} onClick={()=>focusSource(null)}><IconList/>{t('全部日志')}<small className="push">{fmt(sum(files))}</small></button>
-        <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>{t('我的书签')} <small className="push">{Object.keys(marks).length}</small></button>
+          <button className="all" aria-pressed={!source} onClick={()=>focusSource(null)}><IconList/>{t('日志浏览')}<small className="push">{fmt(sum(files))}</small></button>
+          <button disabled={!!search.progress||unavailable} onClick={panel('clusters')}><IconFiles/>{t('异常聚类')}</button>
+          <button disabled={!!search.progress||unavailable} onClick={()=>{setDrawer(false);setAnalysis('')}}><IconChartBar/>{t('调用分析')}</button>
+          <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>{t('我的书签')} <small className="push">{Object.keys(marks).length}</small></button>
+        </div>
+        <div className="caption">{t('日志来源')}　{files.length}
+          <button className="icon push" title={t('来源分组')} onClick={panel('groups')}><IconFiles/></button>
+        </div>
+        {files.length>=5&&<input className="source-filter" aria-label={t('筛选日志来源')} placeholder={t('筛选来源名称…')} value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}/>}
+        <SourceList {...{files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules}} actions={sourceHandlers}/>
+        <QuickLinks search={search} close={()=>setDrawer(false)} history={panel('queries')}/>
+        <div className="navitems source-tools">
+        {drawer&&followAction}
         <button onClick={()=>{setDrawer(false);open('choose')}}><IconFolderOpen/>{t('打开文件')}</button>
         <button onClick={()=>{setDrawer(false);open('choose_folder')}}><IconFiles/>{t('打开文件夹')}</button>
         <button onClick={showPaste}><IconClipboard/>{t('粘贴日志')}</button>
         {tabs&&<button onClick={()=>{setDrawer(false);setTool('providers')}}><IconPlug/>{t('扩展日志源')}</button>}
         {subscribe}
         </div>
-        <div className="caption">{t('日志来源')}　{files.length}</div>
-        {files.length>=5&&<input className="source-filter" aria-label={t('筛选日志来源')} placeholder={t('筛选来源名称…')} value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}/>}
-        <SourceList {...{files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules}} actions={sourceHandlers}/>
+        <div className="sidebar-bottom">
+          {tabs&&<button className="icon" title={t('全局设置')} onClick={panel('settings')}><IconSettings/></button>}
+          <button className="icon" title={t('快捷键说明')} onClick={panel('shortcuts')}><IconKeyboard/></button>
+          {toggle}
+        </div>
       </aside>
       <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
-        <WorkspaceHeader brand={<Brand/>} source={sourceTitle} sourceClear={activeGroup?()=>focusSource(null):null} dirty={dirty}
-          drawer={drawer||!collapsed&&size.viewportWidth>920} toggleSources={()=>{if(!collapsed&&size.viewportWidth>920)setCollapsed(true);else setDrawer(!drawer)}}
+        <WorkspaceHeader brand={pinnedSidebar?<h1>{t('日志浏览')}</h1>:<Brand/>} source={sourceTitle} sourceClear={activeGroup?()=>focusSource(null):null} dirty={dirty}
+          drawer={drawer||pinnedSidebar} toggleSources={()=>{if(pinnedSidebar)collapseSidebar(true);else setDrawer(!drawer)}}
+          actions={<div className="header-actions">
+            {!drawer&&followAction}
+            <button className="btn" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/>{t('导出')}</button>
+            <button className="btn primary" onClick={()=>open('choose')}><IconFolderOpen/>{t('打开日志')}</button>
+          </div>}
           tabbar={tabbar} focused={focus} exit={focusReading}
           analysis={<>
             <button disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}><IconChartBar/>{t('调用分析')}</button>
@@ -1196,14 +1221,15 @@ function App({settings,saveSettings}){
             <button onClick={panel('shortcuts')}><IconKeyboard/>{t('快捷键说明')}</button>
           </>}/>
         <SearchBar key={revision} {...{search,jump,findRef,saved}} sampleFields={availableJson} historyPanel={panel('queries')} zone={settings.timezone} openRules={subset.some(file=>!file.live)?()=>setRules(subset.find(file=>!file.live)):null}
-          chart={reading.chartOpen} setChart={chartOpen=>{localStorage.chartOpen=String(chartOpen);patchReading({chartOpen})}}
+          focused={focus} mode={mode} setMode={setMode} chart={reading.chartOpen} setChart={chartOpen=>{localStorage.chartOpen=String(chartOpen);patchReading({chartOpen})}}
           view={<><ViewMenu mode={mode} preset={preset} manual={reading.preset!=='auto'} choose={(index,key)=>{setMode(index);if(key)patchReading({preset:key})}}>
             {mode===0&&<button type="button" onClick={panel('columns')}><IconColumns/>{t(json?'JSON 字段设置':'表格列')}</button>}
             <button type="button" aria-pressed={compact} onClick={()=>setCompact(!compact)}><IconLineHeight/>{t('紧凑行高')}</button>
             <button type="button" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>{t('自动换行')}</button>
             <button type="button" aria-pressed={overview} onClick={()=>{localStorage.happylogOverview=String(!overview);setOverview(!overview)}}>{t('概览标尺')}</button>
             <button type="button" onClick={panel('highlights')}>{t('高亮规则')}</button>
-            <button type="button" onClick={focusReading}><IconMaximize/>{t('专注阅读')}</button>
+            <button type="button" aria-pressed={durationBars} onClick={()=>{localStorage.durationBars=String(!durationBars);setDurationBars(!durationBars)}}>{t('耗时条')}</button>
+            <button type="button" onClick={focusReading}>{focus?<IconMinimize/>:<IconMaximize/>}{t(focus?'退出专注':'专注阅读')}</button>
             {canSplit&&<button type="button" aria-pressed={split} onClick={()=>toggleSplit(!split)}>{t('分屏面板')}</button>}
             <button type="button" onClick={()=>search.sort('',false)}>{t('按来源查看')}</button>
           </ViewMenu>

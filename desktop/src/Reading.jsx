@@ -6,7 +6,7 @@ import {defaults} from './Tools'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import {jsonKeys} from './jsonColumns'
 
-export const baseLayouts={general:['time','level','service','message','duration'],http:['time','service','request','status','duration'],json:[]}
+export const baseLayouts={general:['time','level','service','trace','message','duration'],http:['time','service','request','status','duration'],json:[]}
 export function normalizeLayout(value,order=defaults){
   const strings=list=>Array.isArray(list)?[...new Set(list.filter(key=>typeof key==='string'&&key))]:[]
   const keys=strings(value?.order)
@@ -37,7 +37,7 @@ export function profile(rows){
   const json=jsonKeys(rows.slice(0,64))
   const hits=valid.filter(({fields})=>fields?.method&&fields.path&&/^[1-5]\d\d$/.test(fields.status)).length
   return {json:json.count>0&&json.count>=valid.length*.8&&json.roots.length>0,roots:json.roots,paths:json.paths,http:valid.length>=5&&hits>=valid.length*.8,service:valid.some(row=>row.service),
-    ip:valid.some(row=>row.fields?.ip),bytes:valid.some(row=>row.fields?.bytes!=null),duration:valid.some(row=>row.ms!=null)}
+    trace:valid.some(row=>row.trace),ip:valid.some(row=>row.fields?.ip),bytes:valid.some(row=>row.fields?.bytes!=null),duration:valid.some(row=>row.ms!=null)}
 }
 export function useProfile(files,revision,restore,enabled){
   const [samples,setSamples]=useState({})
@@ -66,7 +66,7 @@ export function useProfile(files,revision,restore,enabled){
     return ()=>{stale=true}
   },[ids,revision,enabled])
   const available=files.map(file=>samples[file.id])
-  const attributes=Object.fromEntries(['ip','bytes','service','duration'].map(key=>[key,available.some(data=>data?.[key])]))
+  const attributes=Object.fromEntries(['ip','bytes','service','duration','trace'].map(key=>[key,available.some(data=>data?.[key])]))
   const roots=[...new Set(available.flatMap(sample=>sample?.roots??[]))]
   return {samples,...attributes,roots,json:roots.length>0&&available.every(sample=>sample?.json),ready:available.every(Boolean),http:files.length>0&&files.every(file=>file.rule?.format==='nginx_access'||samples[file.id]?.http)}
 }
@@ -91,7 +91,7 @@ export function Menu({name,label,title,icon,children,align='right'}){
     {open&&<div className={'reading-menu '+align} onClick={event=>{if(event.target.closest('button')){root.current.firstChild.focus({preventScroll:true});setOpen(false)}}}>{children}</div>}
   </div>
 }
-export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,analysis,more,focused,exit,sourceClear}){
+export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,actions,analysis,more,focused,exit,sourceClear}){
   const translate=useT()
   return <header className="workspace-header" data-tauri-drag-region="">
     {brand}<i className="divider"/>
@@ -102,6 +102,7 @@ export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,
     {tabbar}<div className="drag-space" data-tauri-drag-region=""/>
     {focused?<button title={translate('退出专注')} onClick={exit}><IconX/>{translate('退出专注')}</button>:<>
       <Menu name="analysis-menu" label={translate('分析')} icon={<IconChartHistogram/>}>{analysis}</Menu>
+      {actions}
       <i className="divider"/><Menu name="more-menu" title={translate('更多操作')} icon={<IconDots/>}>{more}</Menu>
     </>}
   </header>

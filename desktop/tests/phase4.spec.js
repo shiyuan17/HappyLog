@@ -1,4 +1,4 @@
-import {menu} from './menus'
+import {menu,sources} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 
@@ -163,11 +163,11 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await expect(row).toHaveCSS('font-family','Consolas')
   await expect(row).toContainText('08:00:00')
   await menu(page,'more')
-  await button(page,'Global Settings').click()
+  await page.locator('.more-menu').getByRole('button',{name:'Global Settings',exact:true}).click()
   await expect(page.getByLabel('Live Row Limit')).toHaveValue('90000')
   await page.getByLabel('Language').selectOption('zh-CN')
   await button(page,'Save Settings').click()
-  await page.locator('.source-picker').click()
+  await sources(page)
   await expect(button(page,'打开文件')).toBeVisible()
 })
 test('命令面板键盘筛选和焦点恢复',async({page})=>{

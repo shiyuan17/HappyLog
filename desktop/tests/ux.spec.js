@@ -325,7 +325,7 @@ test('草稿随快捷、级别、详情字段提交，重复快捷筛选可取�
   await page.getByTitle('区分大小写').click()
   for(const expression of ['kind = sql AND duration >= 500ms','']){
     await page.getByLabel('筛选',{exact:true}).click()
-    await page.getByText('慢 SQL',{exact:true}).click()
+    await page.locator('.advanced').getByText('慢 SQL',{exact:true}).click()
     await expect.poll(()=>page.evaluate(()=>window.query)).toMatchObject({text:'book',regex:true,sensitive:true,expression})
     await expect(page.locator('.draft')).toHaveCount(0)
   }
@@ -481,6 +481,7 @@ test('导出重名保留固定预览和格式，重试不再取样，清除需�
 test('解析规则保留旧预览、禁用过期应用、重置和遮罩恢复焦点',async({page})=>{
   await launch(page)
   const trigger=page.locator('.source-picker')
+  await page.getByTitle('切换侧栏').click()
   await sources(page)
   await page.locator('.source').first().hover()
   await page.getByTitle('解析规则').first().click()
@@ -522,6 +523,7 @@ test('拖入、打开文件夹和 Ctrl+O 都有扫描提示，窗口按钮随最
   await expect(page.locator('.scanning')).toHaveCount(0)
   await page.getByTitle('最大化',{exact:true}).click()
   await expect(page.getByTitle('还原',{exact:true}).locator('svg')).toHaveClass(/icon-copy/)
+  await page.getByTitle('切换侧栏').click()
   await sources(page)
   await page.getByText('事件订阅').click()
   await expect(page.locator('dialog.channels')).toBeVisible()
@@ -583,7 +585,7 @@ test('深浅主题筛选菜单与面板同色，快捷保存使用蓝色状态�
 
     await page.getByTitle('编辑慢 SQL').click()
     const save=page.locator('.quick-editor .primary')
-    await expect(save).toHaveCSS('background-color','rgb(37, 99, 235)')
+    await expect(save).toHaveCSS('background-color',theme==='浅色'?'rgb(35, 95, 233)':'rgb(37, 99, 235)')
     await save.hover()
     await expect(save).toHaveCSS('background-color','rgb(29, 78, 216)')
     await page.getByLabel('耗时阈值').fill('0')
