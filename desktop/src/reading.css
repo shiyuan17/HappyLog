@@ -1,5 +1,5 @@
 .app.workspace{--pad:18px;font-size:13px}
-.workspace main,.app.workspace.reading main{padding:0;--col-ip:150px;--col-bytes:100px;--col-status:100px;--col-time:150px;--col-service:clamp(110px,15%,220px);--col-duration:130px}
+.workspace main,.app.workspace.reading main{padding:0;--col-ip:150px;--col-bytes:100px;--col-status:100px;--col-time:136px;--col-service:clamp(110px,12%,180px);--col-trace:clamp(96px,10%,138px);--col-duration:106px}
 .app.workspace main>.workspace-header{height:48px;gap:10px;position:relative;z-index:8}
 .workspace-header h1{font-size:18px;white-space:nowrap;letter-spacing:-.5px;pointer-events:none}
 .header-actions,.reading-tabs{display:flex;gap:8px;align-items:center}
@@ -219,8 +219,8 @@
 @media(max-height:760px){.workspace .quick-links{display:none}}
 @media(max-height:600px){.workspace aside .workspace-name,.workspace .sidebar-bottom{display:none}}
 @container(min-width:1121px){
- .workspace .view-menu .menu-trigger{font-size:0;gap:0;padding:0 4px}
- .workspace .view-menu .menu-trigger svg:first-child{display:none}
+ .workspace .reading-tabs:has([aria-pressed=true])+.view-menu .menu-trigger{font-size:0;gap:0;padding:0 6px}
+ .workspace .reading-tabs:has([aria-pressed=true])+.view-menu .menu-trigger svg:first-child{display:none}
 }
 .workspace .timeline>small{justify-content:space-between;flex-wrap:nowrap;gap:4px}
 .workspace .timeline>small time{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

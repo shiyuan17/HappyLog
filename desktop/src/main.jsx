@@ -1164,6 +1164,7 @@ function App({settings,saveSettings}){
           onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();updateSidebarWidth(sidebarWidth+(event.key==='ArrowRight'?10:-10))}}}/>
         <div className="navitems">
           <button className="all" aria-pressed={!source} onClick={()=>focusSource(null)}><IconList/>{t('日志浏览')}<small className="push">{fmt(sum(files))}</small></button>
+          <button disabled={!!search.progress||unavailable} onClick={panel('dedup')}><IconCopy/>{t('日志去重')}</button>
           <button disabled={!!search.progress||unavailable} onClick={panel('clusters')}><IconFiles/>{t('异常聚类')}</button>
           <button disabled={!!search.progress||unavailable} onClick={()=>{setDrawer(false);setAnalysis('')}}><IconChartBar/>{t('调用分析')}</button>
           <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>{t('我的书签')} <small className="push">{Object.keys(marks).length}</small></button>
@@ -1175,12 +1176,12 @@ function App({settings,saveSettings}){
         <SourceList {...{files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules}} actions={sourceHandlers}/>
         <QuickLinks search={search} close={()=>setDrawer(false)} history={panel('queries')}/>
         <div className="navitems source-tools">
-        {drawer&&followAction}
-        <button onClick={()=>{setDrawer(false);open('choose')}}><IconFolderOpen/>{t('打开文件')}</button>
-        <button onClick={()=>{setDrawer(false);open('choose_folder')}}><IconFiles/>{t('打开文件夹')}</button>
-        <button onClick={showPaste}><IconClipboard/>{t('粘贴日志')}</button>
-        {tabs&&<button onClick={()=>{setDrawer(false);setTool('providers')}}><IconPlug/>{t('扩展日志源')}</button>}
-        {subscribe}
+          {drawer&&followAction}
+          <button onClick={()=>{setDrawer(false);open('choose')}}><IconFolderOpen/>{t('打开文件')}</button>
+          <button onClick={()=>{setDrawer(false);open('choose_folder')}}><IconFiles/>{t('打开文件夹')}</button>
+          <button onClick={showPaste}><IconClipboard/>{t('粘贴日志')}</button>
+          {tabs&&<button onClick={panel('providers')}><IconPlug/>{t('扩展日志源')}</button>}
+          {subscribe}
         </div>
         <div className="sidebar-bottom">
           {tabs&&<button className="icon" title={t('全局设置')} onClick={panel('settings')}><IconSettings/></button>}
