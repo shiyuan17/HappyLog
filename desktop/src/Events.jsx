@@ -181,7 +181,14 @@ function FieldTree({fields,render}){
   }
   return <dl>{children(root)}</dl>
 }
-export function Detail({r,file,files,close,filter,addColumn,children,size,expanded,setExpanded,actions,tab:preferred,setTab,query}) {
+export function Detail({size,expanded,...props}) {
+  return <section className="details" aria-label="事件详情" aria-busy={!!props.r.partial}>
+    {!expanded&&!size.overlay&&<Separator size={size}/>}
+    <DetailContent key={keyOf(props.r)} expanded={expanded} {...props}/>
+  </section>
+}
+
+function DetailContent({r,file,files,close,filter,addColumn,children,expanded,setExpanded,actions,tab:preferred,setTab,query}) {
   const translate=useT()
   const structured=Object.keys(r.fields).length>0
   const labels={raw:'原文',fields:'字段',context:'上下文',trace:'同请求'}
@@ -210,15 +217,14 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
   }
   const feedback=target=>copy.target===target&&(copy.success?'已复制':'请手动复制')
   const fieldAction=(label,icon,action)=><button className="field-action icon" title={label} aria-label={label} onClick={action}>{icon}</button>
-  return <section className="details" aria-label="事件详情">
-    {!expanded&&!size.overlay&&<Separator size={size}/>}
+  return <>
     <header><h3 title={file.path}>{file.name}</h3><small title={file.encoding}>第 {lines(r)} 行</small>
-      {actions}<button title={translate('复制原文')} aria-label={feedback('raw')||translate('复制原文')} onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}</button>
+      {actions}<button disabled={r.partial} title={translate('复制原文')} aria-label={feedback('raw')||translate('复制原文')} onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}</button>
       <button title={translate(expanded?'还原':'放大查看')} onClick={()=>setExpanded(!expanded)}>{expanded?<IconMinimize/>:<IconMaximize/>}</button>
       <button className="icon" title={translate('关闭详情 (Esc)')} onClick={close}><IconX/></button></header>
     <nav className="tabs">{tabs.map(key=><button key={key} title={key==='trace'?translate('同请求'):undefined} aria-pressed={tab===key} onClick={()=>setTab(key)}>{translate(labels[key])}</button>)}</nav>
     {children}
-    <div className="content" tabIndex={0} key={keyOf(r)+tab}>
+    {r.partial?<p className="empty" role="status">{translate('读取中…')}</p>:<div className="content" tabIndex={0} key={keyOf(r)+tab}>
       {(tab==='raw'||tab==='fields')&&<button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>}
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
@@ -233,8 +239,8 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
         </span></dt><dd><Stack text={v} render={lineRender(visible.fieldMarks?.[k])}>{marked(v,visible.fieldMarks?.[k])}</Stack><Decoder value={v}/></dd></div>}/></>:'无可提取字段')}
       {tab==='trace'&&r.trace&&<div className="analysis inline"><h4>{r.fields.method} {r.fields.path||r.message}</h4><Related key={keyOf(r)} anchor={[r.id,r.line]} files={files} trace={r.trace} compact={!expanded} expand={()=>setExpanded(true)}/></div>}
       {tab==='context'&&<SourceContext query={query} row={r} files={files}/>}
-    </div>
-  </section>
+    </div>}
+  </>
 }
 
 function lineRender(marks){
