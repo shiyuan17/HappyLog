@@ -384,7 +384,7 @@ function App({settings,saveSettings}){
   const current=rows.find(r=>keyOf(r)===selected)??(selectedSnapshot.current&&keyOf(selectedSnapshot.current)===selected?selectedSnapshot.current:null)
   const listColumns=mode===0&&!json&&!streams.length?JSON.stringify(fields.map(([key])=>key)):null
   const [loadedDetail,setLoadedDetail]=useState(null)
-  const detail=current?.partial?(loadedDetail?.origin===current?loadedDetail.row:null):current
+  const detail=current?.partial&&loadedDetail?.origin===current?loadedDetail.row:current
   useEffect(()=>{
     setLoadedDetail(null)
     if(!detailsOpen||!current?.partial)return
@@ -1301,7 +1301,7 @@ function App({settings,saveSettings}){
         </div>
         {detailsOpen&&detail&&file&&<Detail size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
           onSelectionMenu={(event,selection)=>setContext({selection,x:event.clientX,y:event.clientY,actions:[]})}
-          query={search.filtered?applied:null} key={selected} r={detail} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
+          query={search.filtered?applied:null} r={detail} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
           actions={<>{tabs&&settings.ai?.enabled&&<button title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>}
           <button title={t('切换书签 (B)')} aria-label={t(Object.hasOwn(marks,selected)?'移除书签':'添加书签')} onClick={()=>toggleMark()}>{Object.hasOwn(marks,selected)?<IconBookmarkFilled/>:<IconBookmark/>}</button></>}>
           {Object.hasOwn(marks,selected)&&<div className="mark-line"><input aria-label={t('书签备注')} placeholder={t('添加备注…')} value={marks[selected]} onChange={event=>setMarks({...marks,[selected]:event.target.value})}/></div>}

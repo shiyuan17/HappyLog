@@ -95,8 +95,12 @@ test('混合响应：日志头、内嵌 JSON、原始文本与菜单导航',asyn
   await expect(details.locator('.tabs button')).toHaveText(['原文','字段','上下文'])
   await expect(details.locator('.payload-header')).toContainText('Time:17 Res:')
   await expect(details.locator('.embedded-json').first()).toContainText('"alpha"')
-  await details.locator('.embedded-json .embedded-json summary').click()
-  await expect(details.locator('.formatted-preview')).toContainText('"options"')
+  const summary=details.locator('.embedded-json .embedded-json summary')
+  const options=details.getByText('"options"',{exact:true})
+  await expect(options).toHaveCount(1)
+  await expect(options).toBeHidden()
+  await summary.click()
+  await expect(options).toBeVisible()
   await details.getByText('复制格式化内容').click()
   expect(await page.evaluate(()=>JSON.parse(window.copied.split('Res:')[1]).Data.DicVal[0].Value.options)).toEqual([1,2])
   await details.getByText('原始文本').click()
@@ -124,6 +128,76 @@ test('混合响应：日志头、内嵌 JSON、原始文本与菜单导航',asyn
   await page.getByText('自定义条件表达式').click()
   await page.getByLabel('条件表达式',{exact:true}).fill('Typo=200')
   await expect(page.locator('.query-editor')).toContainText('未识别字段 Typo')
+})
+
+test('内嵌 JSON 首次按需挂载，折叠保留节点和分页，切换记录后重置',async({page})=>{
+  await page.addInitScript(()=>{
+    const small='{"id":9007199254740993123}'
+    const medium=JSON.stringify({caption:'x'.repeat(2500)})
+    const list=JSON.stringify(Array.from({length:401},(_,index)=>index))
+    const raw='INFO Res:'+JSON.stringify({data:JSON.stringify({small,medium,list})})
+    const rows=[1,2].map(line=>({id:1,line,end:line,raw,level:'INFO',message:'',time:'',fields:{}}))
+    const file={id:1,name:'nested.log',path:'nested.log',count:2,encoding:'UTF-8',cached:true,done:true}
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
+    const parse=JSON.parse
+    window.parses=0
+    JSON.parse=(text,...args)=>{
+      if([small,medium,list].includes(text))window.parses++
+      return parse(text,...args)
+    }
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='view'||command==='view_window')return rows.slice(args.start,args.start+(args.limit??64))
+      if(command==='poll_query')return {summary:{count:2}}
+      if(command==='query_page'||command==='query_window')return {rows}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await page.locator('.event').first().click()
+  const parent=page.locator('.details .embedded-json').first()
+  const nested=parent.locator('.embedded-json')
+  const small=nested.nth(0),medium=nested.nth(1),list=nested.nth(2)
+  const number=small.locator('.json-number')
+  const caption=medium.locator('.json-string')
+  await expect(number).toHaveText('9007199254740993123')
+  await expect(number).toBeHidden()
+  await expect(caption).toHaveCount(0)
+  await expect(list.locator('.json-number')).toHaveCount(0)
+  const before=await page.evaluate(()=>window.parses)
+  await small.locator('summary').click()
+  await expect(number).toBeVisible()
+  await medium.locator('summary').press('Enter')
+  await expect(caption).toBeVisible()
+  const firstCaption=await caption.elementHandle()
+  await medium.locator('summary').click()
+  await expect(caption).toBeHidden()
+  await medium.locator('summary').click()
+  await expect(caption).toBeVisible()
+  expect(await caption.evaluate((node,first)=>node===first,firstCaption)).toBe(true)
+  await list.locator('summary').click()
+  const numbers=list.locator('.json-number')
+  await expect(numbers.first()).toBeVisible()
+  expect(await numbers.count()).toBeLessThan(401)
+  const more=list.getByRole('button',{name:/加载更多/})
+  await more.click()
+  await expect(numbers.last()).toHaveText('398')
+  await parent.locator(':scope > summary').click()
+  await expect(number).toBeHidden()
+  await parent.locator(':scope > summary').click()
+  await expect(number).toBeVisible()
+  await expect(numbers.last()).toHaveText('398')
+  expect(await page.evaluate(()=>window.parses)).toBe(before)
+  await page.getByText('复制格式化内容').click()
+  const copied=await page.evaluate(()=>window.copied)
+  expect(copied).toContain('9007199254740993123')
+  expect(JSON.parse(copied.split('Res:')[1]).data.list).toHaveLength(401)
+  await more.click()
+  expect(await numbers.allTextContents()).toEqual(Array.from({length:401},(_,index)=>String(index)))
+  await expect(more).toHaveCount(0)
+  await page.locator('.event').nth(1).click()
+  await expect(number).toBeHidden()
+  await expect(caption).toHaveCount(0)
+  await expect(numbers).toHaveCount(0)
 })
 
 test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{
