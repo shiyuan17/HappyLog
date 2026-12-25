@@ -296,6 +296,7 @@ const english={
   "正在统计…": "Calculating…",
   "重新统计": "Retry",
   "读取中…": "Reading…",
+  "定位中": "Locating",
   "快捷筛选": "Quick Filters",
   "查询内容": "Search logs",
   "执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)": "Search (Enter) · Focus (Ctrl/⌘ + K)",

@@ -812,7 +812,11 @@ async fn view_window(
         let window = state.lock().unwrap().raw_window(&ids, start, limit);
         if let Some(window) = window {
             let (window, rows) = tauri::async_runtime::spawn_blocking(move || {
-                let rows = window.read();
+                let rows = if buffered == Some(true) {
+                    window.buffered(reuse_epoch)
+                } else {
+                    window.read()
+                };
                 (window, rows)
             })
             .await

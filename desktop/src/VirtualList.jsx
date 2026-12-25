@@ -11,8 +11,8 @@ export async function invokeWindow(command,args,prefetched=null){
       const data=await window.__TAURI__.core.invoke(name,prefetched&&name===command
         ?{...args,reuseEpoch:prefetched.pageEpoch}:args)
       if(prefetched&&data?.reuse===true)return prefetched
-      if(args.rawList&&Array.isArray(data)){
-        for(const row of data)if(row.detailIndex!=null)row.message=row.raw
+      if(args.rawList&&Array.isArray(data?.rows??data)){
+        for(const row of data.rows??data)if(row.detailIndex!=null)row.message=row.raw
       }
       if(!query&&args.buffered&&Array.isArray(data?.rows))return data
       if(name==='query_page'&&data?.start==null&&args.hit==null&&Array.isArray(data?.rows)){
@@ -57,21 +57,28 @@ export function createWindowQueue(){
 export function createWindowBuffer(command,base,count){
   const pages=[]
   const covers=(page,start,size)=>page.start<=start&&page.start+page.limit>=Math.min(count,start+size)
-  return async function load(start,size,direction,{fast,warm}){
-    const cached=pages.find(page=>covers(page,start,size))
+  const find=(start,size)=>pages.find(page=>covers(page,start,size))
+  function peek(start,size){
+    const page=find(start,size)
+    if(!page)return null
+    const offset=start-page.start
+    return page.rows.slice(offset,offset+size)
+  }
+  async function load(start,size,direction,{fast,warm,ahead=64}){
+    const cached=find(start,size)
     if(warm&&cached)return
     const exact=cached||fast||size+31>256
-    const limit=exact?size:Math.min(256,Math.ceil(size/64)*128)
+    const limit=exact?size:Math.min(256,Math.ceil((size+ahead)/32)*32)
     const back=direction<0?Math.max(0,limit-size-31):0
     const begin=exact?start:Math.max(0,Math.floor((start-back)/32)*32)
     const args={...base,start:begin,limit,buffered:true}
     const data=await invokeWindow(command,args,cached)
     const page=Array.isArray(data)?{start:begin,rows:data}:data
     if(page!==cached){
-      if(cached)pages.length=0
+      if(cached||pages.length&&String(pages[0].pageEpoch)!==String(page.pageEpoch))pages.length=0
       if(page.pageEpoch&&page.rows.every(row=>row.raw?.length<=4096)){
         pages.unshift({...page,limit:page.rows.length})
-        if(pages.length>4)pages.pop()
+        if(pages.length>6)pages.pop()
       }
     }
     const offset=start-page.start
@@ -82,6 +89,7 @@ export function createWindowBuffer(command,base,count){
     const rows=page.rows.slice(offset,offset+size)
     return command==='query_window'?{start,rows}:rows
   }
+  return {load,peek}
 }
 
 function Overview({count,rows,start,marks,jump}){
@@ -125,17 +133,21 @@ function viewportAnchor(list,start,stride,count){
   return {index:start+index,inset:offset-list.children[index].offsetTop}
 }
 
-export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,deferred=0,expandPage,layoutKey,dynamic,onPreload,...props}){
+export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,preview,follow,header,deferred=0,expandPage,layoutKey,dynamic,onPreload,...props}){
+  const translate=useT()
   const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
   const pending=useRef(null)
-  const displayedStart=loading&&pending.current?.next===start?pending.current.from:start
+  const position=useRef(null)
+  const displayedStart=loading&&!preview&&pending.current?.next===start?pending.current.from:start
   const [estimate,setEstimate]=React.useState(null)
   const anchorRef=useRef(null)
   const stride=Math.min(dynamic&&estimate?.key===layoutKey?estimate.height:height,16000000/Math.max(count,1))
   const top=virtual?Math.round(displayedStart*stride):0
   const bottom=virtual?Math.max(0,Math.round((count-displayedStart-rows.length)*stride))+deferred*height:0
   const lastScroll=useRef(0)
+  const lastFrame=useRef(0)
+  const lastTime=useRef(0)
   const lastInput=useRef('')
   const preload=useRef(0)
   useLayoutEffect(()=>()=>cancelAnimationFrame(preload.current),[onPreload,start,loading,layoutKey])
@@ -167,13 +179,29 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const margin=direction<0?Math.max(16,size-screen-16):16
     return {next:Math.min(count-size,Math.max(0,anchor.index-margin)),size}
   }
-  function requestWindow(anchor,direction=1,fast=false){
+  function requestWindow(anchor,direction=1,fast=false,ahead){
     const {next,size}=windowFor(anchor,direction)
     if(next===start&&(loading||size<=Math.max(64,rows.length)||pending.current?.size===size))return
     const list=ref.current
-    pending.current={from:displayedStart,next,size,anchor,maxScroll:list.scrollHeight-list.clientHeight}
+    pending.current={from:pending.current?.from??displayedStart,next,size,anchor,maxScroll:list.scrollHeight-list.clientHeight}
     lastScroll.current=list.scrollTop
-    onWindow(next,size,direction,fast)
+    holdFrame(list,anchor)
+    onWindow(next,size,direction,fast,ahead)
+  }
+  function holdFrame(list,anchor){
+    const first=list.firstElementChild
+    const last=list.lastElementChild
+    if(!first?.dataset.key)return
+    const offset=list.scrollTop
+    const end=last.offsetTop+last.offsetHeight
+    const maxTop=Math.max(first.offsetTop,end-list.clientHeight)
+    if(offset>=first.offsetTop&&offset<=maxTop)lastFrame.current=offset
+    const shift=offset-Math.max(first.offsetTop,Math.min(lastFrame.current,maxTop))
+    if(shift)list.style.setProperty('--frame-offset',shift+'px')
+    else list.style.removeProperty('--frame-offset')
+    list.toggleAttribute('data-held',!!shift)
+    const index=anchor.index+1
+    position.current.textContent=`${translate('定位中')} · ${index.toLocaleString()} / ${count.toLocaleString()} · ${Math.round(index/count*100)}%`
   }
   function restoreAnchor(list,anchor){
     const row=list.children[anchor.index-start]
@@ -185,14 +213,21 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
   function ensureCoverage(list){
     if(!virtual||loading||deferred||rows.length<64||!list.firstElementChild?.dataset.key)return
     const last=list.lastElementChild
-    if(start+rows.length<count&&list.scrollTop+list.clientHeight>last.offsetTop+last.offsetHeight+1){
-      requestWindow(viewportAnchor(list,start,stride,count))
+    const gap=list.scrollTop+list.clientHeight-last.offsetTop-last.offsetHeight
+    if(start+rows.length<count&&gap>1){
+      requestWindow(viewportAnchor(list,start,stride,count),1,gap>list.clientHeight*.5)
     }
   }
   useLayoutEffect(()=>{
     const list=ref.current
     const request=pending.current
-    if(request?.next===start&&loading&&virtual)return
+    if(request?.next===start&&loading&&virtual){
+      if(preview)restoreAnchor(list,request.anchor)
+      holdFrame(list,request.anchor)
+      return
+    }
+    list.removeAttribute('data-held')
+    list.style.removeProperty('--frame-offset')
     pending.current=null
     if(request?.next===start&&virtual&&rows.length){
       let {anchor}=request
@@ -211,11 +246,12 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
       if(!previous||previous.start!==start||!restoreAnchor(list,previous))list.scrollTop=top
     }
     lastScroll.current=list.scrollTop
+    lastFrame.current=list.scrollTop
     if(list.firstElementChild?.dataset.key){
       anchorRef.current={...viewportAnchor(list,start,stride,count),start}
       ensureCoverage(list)
     }else anchorRef.current=null
-  },[start,virtual,stride,loading,layoutKey])
+  },[start,virtual,stride,loading,layoutKey,preview])
   useLayoutEffect(()=>{
     const list=ref.current
     if(loading||follow||!list.firstElementChild?.dataset.key)return
@@ -248,10 +284,16 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     if(lastInput.current==='key'){lastInput.current='';return}
     cancelAnimationFrame(preload.current)
     const fast=Math.abs(direction)>list.clientHeight*.5
+    const now=performance.now()
+    const speed=Math.abs(direction)/Math.max(8,now-lastTime.current)
+    lastTime.current=now
+    const screens=Math.min(5,2+Math.floor(speed*150/list.clientHeight))
+    const ahead=Math.ceil(list.clientHeight/height)*screens
     if(loading){
       if(pending.current){
         pending.current.anchor=anchor
-        if(anchor.index<start||anchor.index+Math.ceil(list.clientHeight/height)>start+pending.current.size)requestWindow(anchor,direction,fast)
+        holdFrame(list,anchor)
+        if(anchor.index<start||anchor.index+Math.ceil(list.clientHeight/height)>start+pending.current.size)requestWindow(anchor,direction,fast,ahead)
       }
       return
     }
@@ -259,21 +301,32 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const lastBottom=list.lastElementChild.offsetTop+list.lastElementChild.offsetHeight+deferred*height
     const viewportEnd=list.scrollTop+list.clientHeight
     const distance=direction<0?offset-firstTop:lastBottom-viewportEnd
+    if(offset>=firstTop&&viewportEnd<=lastBottom)lastFrame.current=offset
     const runway=Math.min(list.clientHeight,(lastBottom-firstTop-list.clientHeight)*.38)
     if(direction<0?start===0:start+rows.length>=count)return
-    if(distance<runway)requestWindow(anchor,direction,fast)
-    else if(onPreload&&distance<2*list.clientHeight){
+    if(distance<runway)requestWindow(anchor,direction,fast,ahead)
+    else if(onPreload&&distance<screens*list.clientHeight){
       const {next,size}=windowFor(anchor,direction)
-      if(next!==start)preload.current=requestAnimationFrame(()=>onPreload(next,size,direction).catch(()=>{}))
+      if(next!==start)preload.current=requestAnimationFrame(()=>onPreload(next,size,direction,ahead).catch(()=>{}))
     }
   }
   return <div className="virtual-shell">
     <div {...props} ref={ref} data-virtual-list="true" aria-rowcount={count} aria-busy={loading}
-      onKeyDownCapture={()=>{lastInput.current='key'}} onWheelCapture={()=>{lastInput.current='wheel'}}
+      onKeyDownCapture={event=>{
+        if(loading&&['Enter',' ','ArrowUp','ArrowDown'].includes(event.key)){
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        lastInput.current='key'
+      }} onWheelCapture={()=>{lastInput.current='wheel'}}
+      onClickCapture={event=>{if(loading){event.preventDefault();event.stopPropagation()}}}
+      onContextMenuCapture={event=>{if(loading){event.preventDefault();event.stopPropagation()}}}
       onPointerDownCapture={()=>{lastInput.current='pointer'}}
       data-before={top} data-after={bottom}
       style={typedSpacers?undefined:{'--before':top+'px','--after':bottom+'px'}} onScroll={scroll}>{children}</div>
 
+    <span ref={position} className="scroll-position" hidden={!loading||!pending.current}/>
     {overview&&<Overview {...{count,rows,marks,jump}} start={displayedStart}/>}
   </div>
 }
