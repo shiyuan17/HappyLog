@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
 };
+pub(crate) mod cache;
 mod sort;
 
 const SEGMENT_ROWS: usize = 65_536;
@@ -60,7 +61,13 @@ impl ColumnarResult {
             service: get(1).unwrap_or_default(),
             trace: get(TRACE).unwrap_or_default(),
             kind: get(3).or_else(|| get(4)).unwrap_or_default(),
-            status: part.status.get(local).copied().filter(|code| *code > 0),
+            status: Some(
+                part.status
+                    .get(local)
+                    .copied()
+                    .unwrap_or_else(|| part.status_field(local)),
+            )
+            .filter(|code| *code > 0),
             operation: get(HTTP)
                 .map(|label| ("route", label))
                 .or_else(|| get(SQL).map(|label| ("sql", label))),
@@ -76,6 +83,7 @@ fn indexed(name: &str) -> bool {
 struct Codes {
     small: Vec<u8>,
     wide: Vec<u16>,
+    sparse: Vec<(u16, u16)>,
 }
 impl Codes {
     fn push(&mut self, row: usize, id: u16) {
@@ -93,6 +101,12 @@ impl Codes {
         }
     }
     fn get(&self, row: usize) -> usize {
+        if !self.sparse.is_empty() {
+            return self
+                .sparse
+                .binary_search_by_key(&(row as u16), |pair| pair.0)
+                .map_or(0, |index| self.sparse[index].1 as usize);
+        }
         if self.wide.is_empty() {
             self.small.get(row).copied().unwrap_or(0) as usize
         } else {
@@ -100,7 +114,7 @@ impl Codes {
         }
     }
     fn bytes(&self) -> usize {
-        self.small.capacity() + 2 * self.wide.capacity()
+        self.small.capacity() + 2 * self.wide.capacity() + 4 * self.sparse.capacity()
     }
 }
 #[derive(Default)]
@@ -144,6 +158,9 @@ struct Segment {
     wide: Vec<u64>,
     lines: Vec<(u32, u32)>,
     stamp: Vec<i64>,
+    stamp_base: i64,
+    deltas: Vec<u32>,
+    ticks: Vec<u16>,
     stamp_minimum: Vec<u64>,
     ms: Vec<f64>,
     ms_min: Option<f64>,
@@ -212,12 +229,18 @@ impl Segment {
                 .map_or(row as u64, |pair| u64::from(pair.1))
     }
     fn time(&self, row: usize) -> Option<i64> {
+        if let Some(&delta) = self.deltas.get(row) {
+            return (delta != u32::MAX).then(|| self.stamp_base + i64::from(delta));
+        }
         self.stamp
             .get(row)
             .copied()
             .filter(|&stamp| stamp != i64::MIN || has(&self.stamp_minimum, row))
     }
     fn duration(&self, row: usize) -> Option<f64> {
+        if let Some(&tick) = self.ticks.get(row) {
+            return (tick != u16::MAX).then(|| f64::from(tick));
+        }
         self.ms.get(row).copied().filter(|value| value.is_finite())
     }
     fn value(&self, column: usize, row: usize) -> Option<&str> {
@@ -237,6 +260,8 @@ impl Segment {
                 + self.bloom.capacity())
                 * 8
             + self.outcome.capacity()
+            + self.deltas.capacity() * 4
+            + self.ticks.capacity() * 2
             + self.status.capacity() * 2
             + self.schema.bytes()
             + self
@@ -274,6 +299,7 @@ impl Segment {
         };
         let mut maps: [HashMap<String, u16>; 8] = Default::default();
         let mut invalid = false;
+        let mut scratch = String::new();
         let mut schema_map = HashMap::<Vec<String>, u16>::new();
         let mut accept = |mark: Mark, end: u64, raw: &str, bad: bool| {
             let row = segment.rows;
@@ -303,7 +329,7 @@ impl Segment {
                     .lines
                     .push(((mark.line - start.line) as u32, (end - start.line) as u32))
             }
-            projection::read(source, mark, end, raw, bad, |item, names| {
+            projection::read(&mut scratch, source, mark, end, raw, bad, |item, names| {
                 if item.stamp.is_some() || !segment.stamp.is_empty() {
                     if segment.stamp.is_empty() {
                         segment.stamp.resize(row, i64::MIN)
@@ -377,6 +403,8 @@ impl Segment {
             source.walk(start, false, |mark, end, raw, bad| {
                 mark.offset < until && accept(mark, end, raw, bad)
             })?
+        } else if source.byte_lines() {
+            source.walk_lines(start, until, false, accept)?
         } else {
             source.walk_text(start, false, until, |mark, end, raw, bad, _| {
                 accept(mark, end, raw, bad)
@@ -396,7 +424,75 @@ impl Segment {
             }
         }
         segment.summary = segment.summarize(0..segment.rows);
+        segment.compact();
         Ok(segment)
+    }
+    fn compact_trace(&mut self) {
+        let trace = &mut self.columns[TRACE];
+        if trace.labels.first().and_then(Option::as_deref) == Some("") && trace.labels.len() > 1 {
+            let codes = &mut trace.codes;
+            let count = (0..self.rows).filter(|&row| codes.get(row) != 0).count();
+            if count * 4 < codes.bytes() {
+                let sparse = (0..self.rows)
+                    .filter_map(|row| {
+                        let code = codes.get(row);
+                        (code != 0).then_some((row as u16, code as u16))
+                    })
+                    .collect();
+                *codes = Codes {
+                    sparse,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+    fn compact(&mut self) {
+        self.compact_trace();
+        if let (Some(first), Some(last)) = (self.summary.first, self.summary.last)
+            && last.abs_diff(first) < u64::from(u32::MAX)
+        {
+            self.stamp_base = first;
+            self.deltas = (0..self.rows)
+                .map(|row| {
+                    self.time(row)
+                        .map_or(u32::MAX, |stamp| (stamp - first) as u32)
+                })
+                .collect();
+            self.stamp = Vec::new();
+            self.stamp_minimum = Vec::new();
+        }
+        if self
+            .ms
+            .iter()
+            .all(|&value| value.is_nan() || value < 65535. && value == f64::from(value as u16))
+        {
+            self.ticks = self
+                .ms
+                .iter()
+                .map(|&value| {
+                    if value.is_nan() {
+                        u16::MAX
+                    } else {
+                        value as u16
+                    }
+                })
+                .collect();
+            self.ms = Vec::new();
+        }
+        if self
+            .status
+            .iter()
+            .enumerate()
+            .all(|(row, &status)| status == self.status_field(row))
+        {
+            self.status = Vec::new()
+        }
+    }
+    fn status_field(&self, row: usize) -> u16 {
+        self.value(2, row)
+            .and_then(|value| value.parse().ok())
+            .filter(|code| (100..600).contains(code))
+            .unwrap_or_default()
     }
     fn summarize(&self, rows: impl Iterator<Item = usize> + Clone) -> Summary {
         let mut stats = Summary {
@@ -557,7 +653,9 @@ pub(super) fn build(job: &Job, sources: &[Arc<Source>]) -> Result<Option<Arc<Bas
         source.check()?;
         let bytes =
             segments.iter().map(|part| part.bytes()).sum::<usize>() + size_of::<FileIndex>();
-        files.push(Arc::new(FileIndex { segments, bytes }));
+        let index = Arc::new(FileIndex { segments, bytes });
+        let _ = cache::save(source, &index, &marks, &job.cancelled);
+        files.push(index);
     }
     Ok(Some(Arc::new(Base::new(files))))
 }

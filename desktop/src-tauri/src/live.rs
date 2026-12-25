@@ -388,6 +388,7 @@ impl Source {
         let ctl = Control::default();
         ctl.bytes.store(rows.len() as u64, Relaxed);
         Ok(Self {
+            identity: None,
             id,
             path,
             managed: None,

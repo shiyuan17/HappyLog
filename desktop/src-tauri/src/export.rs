@@ -56,7 +56,7 @@ impl Library {
             .iter()
             .map(|source| source.size() / 4)
             .sum::<u64>();
-        json!({"documents":documents,"indexes":indexes,"queries":queries,"estimated":estimated})
+        json!({"documents":documents,"indexes":indexes,"queries":queries,"estimated":estimated,"persistent":crate::query::columnar::cache::bytes()})
     }
     pub fn export_plan(&self, request: ExportRequest) -> Result<ExportPlan> {
         self.plan_for(request, 0)
@@ -178,6 +178,9 @@ impl ExportPlan {
             return Ok(());
         }
         if self.chronological {
+            for (source, _) in &self.sources {
+                source.ensure_small_cache()?
+            }
             let locks: Vec<_> = self
                 .sources
                 .iter()

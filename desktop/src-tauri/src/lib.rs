@@ -60,6 +60,7 @@ struct Progress {
     count: usize,
     marks: Vec<Mark>,
     cache: Option<Vec<Event>>,
+    deferred: bool,
     span: Option<(u64, u64)>,
     done: bool,
     running: bool,
@@ -67,6 +68,7 @@ struct Progress {
 }
 
 pub struct Source {
+    identity: Option<query::columnar::cache::Identity>,
     managed: Option<archive::Managed>,
     snapshot: Option<live::Snapshot>,
     watermark: (u64, u64, u64),
@@ -155,7 +157,8 @@ impl Source {
         {
             return Err("检测到二进制内容，请选择文本或 JSONL 文件".into());
         }
-        Ok(Self {
+        let mut source = Self {
+            identity: None,
             id,
             path,
             managed,
@@ -168,7 +171,13 @@ impl Source {
             parser,
             ctl: Control::default(),
             progress: Mutex::default(),
-        })
+        };
+        source.identity = query::columnar::cache::identify(&source);
+        if let Some(progress) = query::columnar::cache::load(&source) {
+            source.ctl.bytes.store(source.size(), Relaxed);
+            source.progress = Mutex::new(progress);
+        }
+        Ok(source)
     }
     fn size(&self) -> u64 {
         self.meta.as_ref().map_or_else(
@@ -237,11 +246,72 @@ impl Source {
                 .map_err(Clone::clone)?;
             return document.walk(self, start, background, accept);
         }
+        if background && self.byte_lines() {
+            return self.walk_lines(start, self.size(), background, accept);
+        }
         self.walk_text(start, background, self.size(), |mark, end, raw, bad, _| {
             accept(mark, end, raw, bad)
         })
     }
 
+    fn byte_lines(&self) -> bool {
+        self.encoding == UTF_8
+            && self.parser.single_line()
+            && self.parser.header.is_empty()
+            && self.snapshot.is_none()
+    }
+    fn walk_lines(
+        &self,
+        mut mark: Mark,
+        until: u64,
+        background: bool,
+        mut accept: impl FnMut(Mark, u64, &str, bool) -> bool,
+    ) -> Result<()> {
+        let mut file = File::open(&self.path).map_err(|error| error.to_string())?;
+        let mut buffer = vec![0; LIMIT.min(until - mark.offset) as usize];
+        while mark.offset < until {
+            if background && self.ctl.cancel.load(Relaxed) {
+                return Ok(());
+            }
+            let size = LIMIT.min(until - mark.offset) as usize;
+            file.seek(SeekFrom::Start(mark.offset))
+                .and_then(|_| file.read_exact(&mut buffer[..size]))
+                .map_err(|error| error.to_string())?;
+            let mut cursor = 0;
+            let final_chunk = mark.offset + size as u64 == until;
+            for end in memchr::memchr_iter(b'\n', &buffer[..size])
+                .map(|index| index + 1)
+                .chain(final_chunk.then_some(size))
+            {
+                if cursor == end {
+                    break;
+                }
+                let bytes = &buffer[cursor..end];
+                let (raw, bad) = self.encoding.decode_without_bom_handling(bytes);
+                if raw.len() > LIMIT as usize {
+                    return self.walk_text(mark, background, until, |mark, end, text, bad, _| {
+                        accept(mark, end, text, bad)
+                    });
+                }
+                let line = raw
+                    .strip_suffix("\r\n")
+                    .or_else(|| raw.strip_suffix('\n'))
+                    .unwrap_or(&raw);
+                if !accept(mark, mark.line, line, bad) {
+                    return Ok(());
+                }
+                mark.line += 1;
+                mark.offset += bytes.len() as u64;
+                cursor = end;
+            }
+            if cursor == 0 {
+                return self.walk_text(mark, background, until, |mark, end, text, bad, _| {
+                    accept(mark, end, text, bad)
+                });
+            }
+        }
+        self.check()
+    }
     fn walk_text(
         &self,
         start: Mark,
@@ -418,7 +488,13 @@ impl Source {
     }
 
     pub fn index(&self, cache: bool) {
-        self.progress.lock().unwrap().running = true;
+        {
+            let mut progress = self.progress.lock().unwrap();
+            if progress.done || progress.running {
+                return;
+            }
+            progress.running = true;
+        }
         let mut count = 0;
         let mut small = cache.then(Vec::new);
         let result = self.walk(self.first(), true, |m, e, s, b| {
@@ -456,6 +532,23 @@ impl Source {
             p.cache = small;
         }
     }
+    fn ensure_small_cache(&self) -> Result<()> {
+        let progress = self.progress.lock().unwrap();
+        if !progress.deferred {
+            return Ok(());
+        }
+        let count = progress.count;
+        drop(progress);
+        let events = if count == 0 {
+            vec![]
+        } else {
+            self.page(0, count)?
+        };
+        let mut progress = self.progress.lock().unwrap();
+        progress.cache = Some(events);
+        progress.deferred = false;
+        Ok(())
+    }
     fn page(&self, begin: usize, limit: usize) -> Result<Vec<Event>> {
         let block = begin / STEP;
         let start = *self
@@ -487,7 +580,7 @@ impl Source {
         json!({"id":self.id,"path":self.display_path(),"temporary":self.managed.is_some()||self.snapshot.is_some(),"name":self.managed.as_ref().map_or_else(||self.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),|item|item.name.clone()),
             "size":self.size(),"read":self.ctl.bytes.load(Relaxed).min(self.size()),"encoding":self.encoding.name(),
             "count":p.count,"running":p.running,"done":p.done,"cancelled":self.ctl.cancel.load(Relaxed),"issue":p.error,
-            "rule":self.parser.rule,"cached":p.cache.is_some()})
+            "rule":self.parser.rule,"cached":p.cache.is_some()||p.deferred})
     }
 }
 
@@ -721,6 +814,12 @@ impl Library {
     fn launch(&self, index: usize) {
         let item = self.sources[index].clone();
         let cache = item.size() <= 2_000_000 && index < 8;
+        let mut progress = item.progress.lock().unwrap();
+        if progress.done {
+            progress.deferred = cache && progress.count <= 5000;
+            return;
+        }
+        drop(progress);
         self.queue.send((item, cache)).unwrap();
     }
 
@@ -758,6 +857,7 @@ impl Library {
                 old.ctl.cancel.store(true, Relaxed);
             }
             "reload" => {
+                query::columnar::cache::clear(old);
                 let item = Source::read(
                     id,
                     old.path.clone(),
@@ -850,6 +950,9 @@ impl Library {
             return Err(error);
         }
         if chronological {
+            for source in &sources {
+                source.ensure_small_cache()?
+            }
             let locks: Vec<_> = sources.iter().map(|s| s.progress.lock().unwrap()).collect();
             if locks.iter().all(|p| p.cache.is_some()) {
                 let mut merged: Vec<_> = locks

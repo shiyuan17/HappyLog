@@ -57,7 +57,7 @@ pub(crate) struct Block {
     pub until: u64,
 }
 
-pub(crate) fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<Vec<Block>> {
+fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<Vec<Block>> {
     let mut work = Vec::new();
     for (index, source) in sources.iter().enumerate() {
         let mut start = source.first();
@@ -73,7 +73,7 @@ pub(crate) fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<
                     if cancelled.load(Relaxed) {
                         return Err("已取消".into());
                     }
-                    if mark.offset - start.offset >= crate::LIMIT / 2 {
+                    if mark.offset - start.offset >= 4 * crate::LIMIT {
                         work.push(Block {
                             index,
                             start,
@@ -107,7 +107,7 @@ pub(crate) fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<
                 for newline in memchr_iter(b'\n', bytes) {
                     pos.line += 1;
                     let until = pos.offset + newline as u64 + 1;
-                    if until - start.offset >= crate::LIMIT / 2 && until < source.size() {
+                    if until - start.offset >= 4 * crate::LIMIT && until < source.size() {
                         work.push(Block {
                             index,
                             start,
@@ -154,22 +154,27 @@ pub(crate) fn ordered<T: Send>(
     }
 
     let cursor = AtomicUsize::new(0);
-    let consumed = AtomicUsize::new(0);
+    let progress = (std::sync::Mutex::new(0usize), std::sync::Condvar::new());
     let stopped = AtomicBool::new(false);
     let (send, receive) = sync_channel(workers * 2);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let send = send.clone();
-            let (cursor, consumed, stopped, work, scan) =
-                (&cursor, &consumed, &stopped, &work, &scan);
+            let (cursor, progress, stopped, work, scan) =
+                (&cursor, &progress, &stopped, &work, &scan);
             scope.spawn(move || {
                 loop {
                     let index = cursor.fetch_add(1, Relaxed);
                     let Some(&block) = work.get(index) else { break };
                     let active = || !cancelled.load(Relaxed) && !stopped.load(Relaxed);
                     let wait = |ahead: usize| {
-                        while active() && index > consumed.load(Relaxed) + ahead {
-                            std::thread::park_timeout(std::time::Duration::from_micros(200));
+                        let mut next = progress.0.lock().unwrap();
+                        while active() && index > *next + ahead {
+                            next = progress
+                                .1
+                                .wait_timeout(next, std::time::Duration::from_millis(10))
+                                .unwrap()
+                                .0;
                         }
                         active()
                     };
@@ -211,7 +216,8 @@ pub(crate) fn ordered<T: Send>(
                             write(batch)?
                         }
                         next += 1;
-                        consumed.store(next, Relaxed);
+                        *progress.0.lock().unwrap() = next;
+                        progress.1.notify_all();
                         if let Some(batches) = pending.remove(&next) {
                             for batch in batches {
                                 write(batch)?
@@ -223,6 +229,7 @@ pub(crate) fn ordered<T: Send>(
             Ok(())
         })();
         stopped.store(true, Relaxed);
+        progress.1.notify_all();
         drop(receive);
         result
     })

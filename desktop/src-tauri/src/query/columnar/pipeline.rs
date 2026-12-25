@@ -71,8 +71,7 @@ impl ColumnarResult {
             .map(|(index, selection)| {
                 let part = &self.base.parts[index].1;
                 let mut groups = Groups::new();
-                let mut previous = Vec::new();
-                let mut target = None;
+                let mut keys = HashMap::<Vec<usize>, Vec<Option<String>>>::new();
                 let mut ids = Vec::new();
                 for row in selection.rows(part.rows) {
                     if row % 1024 == 0 && cancel.load(Relaxed) {
@@ -82,8 +81,7 @@ impl ColumnarResult {
                     for name in &pipe.groups {
                         ids.push(field(name).map_or(row, |id| part.columns[id].codes.get(row)));
                     }
-                    if target.is_none() || ids != previous {
-                        previous.clone_from(&ids);
+                    if !keys.contains_key(&ids) {
                         let key = pipe
                             .groups
                             .iter()
@@ -96,15 +94,10 @@ impl ColumnarResult {
                                     .map(|value| privacy::display(name, &value.to_string())),
                             })
                             .collect::<Vec<_>>();
-                        target = Some(key);
+                        groups.entry(key.clone()).or_insert_with(empty);
+                        keys.insert(ids.clone(), key);
                     }
-                    let cells = if groups.contains_key(target.as_ref().unwrap()) {
-                        groups.get_mut(target.as_ref().unwrap()).unwrap()
-                    } else {
-                        groups
-                            .entry(target.as_ref().unwrap().clone())
-                            .or_insert_with(empty)
-                    };
+                    let cells = groups.get_mut(&keys[&ids]).unwrap();
                     for ((agg, cell), &sensitive) in
                         pipe.aggregates.iter().zip(cells).zip(&protected)
                     {

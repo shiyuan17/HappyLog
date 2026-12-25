@@ -142,20 +142,11 @@ impl Query {
 }
 impl Library {
     pub(crate) fn query_storage(&self) -> (u64, usize) {
-        let mut files = std::collections::HashSet::new();
-        let mut indexes = 0;
         let mut bytes = 0;
-        let mut include = |file: &tempfile::NamedTempFile| {
-            if files.insert(file.path().to_owned()) {
-                bytes += file.as_file().metadata().map_or(0, |info| info.len());
-                true
-            } else {
-                false
-            }
-        };
+        let mut indexes = 0;
         for source in &self.sources {
             if let Some(index) = &source.progress.lock().unwrap().columns {
-                indexes += index.bytes;
+                bytes += index.bytes as u64;
             }
         }
         if let Some(base) = &self.base {
@@ -164,26 +155,10 @@ impl Library {
         for (_, output) in self.queries.iter().filter_map(|slot| slot.current.as_ref()) {
             let output = output.lock().unwrap();
             if let Some(scratch) = &output._scratch {
-                include(scratch);
+                bytes += scratch.as_file().metadata().map_or(0, |info| info.len());
             }
         }
-        (
-            bytes
-                + self
-                    .sources
-                    .iter()
-                    .map(|source| {
-                        source
-                            .progress
-                            .lock()
-                            .unwrap()
-                            .columns
-                            .as_ref()
-                            .map_or(0, |index| index.bytes as u64)
-                    })
-                    .sum::<u64>(),
-            indexes,
-        )
+        (bytes, indexes)
     }
     pub fn refresh_live_query(&mut self, token: u64) -> Result<Value> {
         self.live_status();
@@ -628,7 +603,7 @@ impl Library {
         }
         let output = result.lock().unwrap();
         let kind = target["kind"].as_str().unwrap_or_default();
-        let value = target["position"].as_i64().unwrap_or(-1) + 1;
+        let value = target["position"].as_i64().unwrap_or(-1).saturating_add(1);
         if let Some(columns) = &output.columns {
             return columns.locate(&output.sources, &target, kind, value);
         }
@@ -696,6 +671,11 @@ impl Library {
             {
                 job.cancelled.store(true, Relaxed);
                 queries.pending = None;
+            }
+        }
+        if token == 0 {
+            for source in &self.sources {
+                columnar::cache::clear(source);
             }
         }
     }

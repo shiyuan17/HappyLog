@@ -99,6 +99,7 @@ fn plain<'a>(raw: &'a str, fields: &mut [Pair<'a>]) -> Option<usize> {
 }
 
 fn project<'a>(
+    scratch: &'a mut String,
     source: &Source,
     raw: &'a str,
     fields: &mut [Pair<'a>],
@@ -217,7 +218,11 @@ fn project<'a>(
             {
                 return None;
             }
-            Cow::Owned(format!("{method} {route}"))
+            scratch.clear();
+            scratch.push_str(method);
+            scratch.push(' ');
+            scratch.push_str(route);
+            Cow::Borrowed(scratch.as_str())
         } else {
             Cow::Borrowed(route)
         };
@@ -268,6 +273,7 @@ fn project<'a>(
     ))
 }
 pub(super) fn read(
+    scratch: &mut String,
     source: &Source,
     mark: Mark,
     end: u64,
@@ -276,7 +282,7 @@ pub(super) fn read(
     mut emit: impl FnMut(Projection<'_>, &[&str]),
 ) {
     let mut fields = [("", ""); 40];
-    if !bad && let Some((row, len)) = project(source, raw, &mut fields) {
+    if !bad && let Some((row, len)) = project(scratch, source, raw, &mut fields) {
         let names = fields.map(|pair| pair.0);
         emit(row, &names[..len]);
     } else {
