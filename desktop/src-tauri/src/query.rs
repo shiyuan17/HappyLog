@@ -966,7 +966,7 @@ impl Job {
     }
     fn execute(&self, mut query: Query, sources: Vec<Arc<Source>>) -> Fallible<Output> {
         let (predicate, pipeline) = filter::parse(&query.expression)?;
-        let condition = query.with_predicate(predicate)?;
+        let condition = query.with_predicate(predicate.compile())?;
         query
             .facet_fields
             .retain(|field| !metrics::DEFAULTS.contains(&field.as_str()) && !field.is_empty());
@@ -1145,30 +1145,6 @@ impl Job {
             .as_ref()
             .map(|settings| crate::analysis::Collector::new(&db, settings))
             .transpose()?;
-        let mut predicates = vec!["1".to_owned()];
-        let mut values = Vec::<Key>::new();
-        if let Some([from, to]) = query.range {
-            predicates.push("stamp>=? AND stamp<?".to_owned());
-            values.extend([Key::from(from), Key::from(to)]);
-        }
-        for (filters, negate) in [(&query.include, false), (&query.exclude, true)] {
-            for (field, entries) in filters {
-                if !matches!(
-                    field.as_str(),
-                    "service" | "trace" | "kind" | "type" | "status"
-                ) {
-                    continue;
-                }
-                let placeholders = vec!["?"; entries.len()].join(",");
-                let predicate = if matches!(field.as_str(), "service" | "trace") {
-                    format!("({field}<>'' AND {field} IN ({placeholders}))")
-                } else {
-                    format!("coalesce({field} IN ({placeholders}),0)")
-                };
-                predicates.push(format!("{}{predicate}", if negate { "NOT " } else { "" }));
-                values.extend(entries.iter().cloned().map(Key::Text));
-            }
-        }
         {
             use crate::engine::{self, Block, Literal};
             struct Row {
@@ -1422,95 +1398,59 @@ impl Job {
                 *self.progress.lock().unwrap() = json!({"disk":bytes,"estimate":estimate,"quota":quota,"read":consumed,"total":total,"count":count,"hits":hits,"file":index+1,"leaders":leaders,"writeMs":write_time.as_millis(),"elapsedMs":started.elapsed().as_millis(),"parsedRows":parsed,"grouped":groups.is_some()});
                 Ok(())
             };
-            if reuse {
-                let sql = format!(
-                    "SELECT source,offset,line,end_line FROM base.matches WHERE {} ORDER BY rowid",
-                    predicates.join(" AND ")
-                );
-                let mut statement = db.prepare(&sql)?;
-                let mut candidates = statement
-                    .query_map(rusqlite::params_from_iter(&values), |row| {
-                        Ok((
-                            row.get::<_, usize>(0)?,
-                            Mark {
-                                offset: row.get(1)?,
-                                line: row.get(2)?,
-                            },
-                            row.get::<_, u64>(3)?,
-                        ))
-                    })?
-                    .peekable();
-                while let Some(candidate) = candidates.next() {
-                    let (index, start, last) = candidate?;
-                    let mut expected = (start.offset, last);
+            engine::ordered(
+                &sources,
+                &self.cancelled,
+                |Block {
+                     index,
+                     start,
+                     until,
+                 },
+                 send| {
                     let mut batch = Batch::default();
-                    let mut invalid = false;
-                    sources[index].walk(start, false, |mark, end, raw, bad| {
-                        if expected != (mark.offset, end) {
-                            invalid = true;
+                    let mut accept = |mark, end, raw: &str, bad| {
+                        if self.cancelled.load(Relaxed) {
                             return false;
                         }
                         collect(&mut batch, index, mark, end, raw, bad);
-                        if self.cancelled.load(Relaxed)
-                            || batch.scanned >= 2048
-                            || batch.bytes >= 2_097_152
-                        {
-                            return false;
+                        if batch.scanned >= 2048 || batch.bytes >= 2_097_152 {
+                            return send((index, std::mem::take(&mut batch)));
                         }
-                        if let Some(Ok((next, pos, until))) = candidates.peek()
-                            && *next == index
-                            && pos.line == end + 1
-                        {
-                            expected = (pos.offset, *until);
-                            candidates.next();
-                            return true;
-                        }
-                        false
-                    })?;
-                    if invalid || batch.scanned == 0 {
-                        return Err("缓存位置失效，请重新查询".into());
-                    }
-                    write((index, batch))?;
-                }
-            } else {
-                engine::ordered(
-                    &sources,
-                    &self.cancelled,
-                    |Block {
-                         index,
-                         start,
-                         until,
-                     },
-                     send| {
-                        let mut batch = Batch::default();
-                        let mut accept = |mark, end, raw: &str, bad| {
-                            if self.cancelled.load(Relaxed) {
-                                return false;
-                            }
-                            collect(&mut batch, index, mark, end, raw, bad);
-                            if batch.scanned >= 2048 || batch.bytes >= 2_097_152 {
-                                return send((index, std::mem::take(&mut batch)));
-                            }
-                            true
-                        };
-                        let source = &sources[index];
-                        let result = if until < source.size() {
-                            source.check().and_then(|()| {
-                                source.walk_text(start, false, until, |mark, end, raw, bad, _| {
-                                    accept(mark, end, raw, bad)
-                                })
+                        true
+                    };
+                    let source = &sources[index];
+                    let result = if let Some(term) = &literal
+                        && source.snapshot.is_none()
+                        && source.encoding == crate::UTF_8
+                        && source.parser.single_line()
+                        && source.parser.header.is_empty()
+                    {
+                        term.scan(
+                            source,
+                            Block {
+                                index,
+                                start,
+                                until,
+                            },
+                            &self.cancelled,
+                            accept,
+                        )
+                    } else if until < source.size() {
+                        source.check().and_then(|()| {
+                            source.walk_text(start, false, until, |mark, end, raw, bad, _| {
+                                accept(mark, end, raw, bad)
                             })
-                        } else {
-                            source.walk(start, false, accept)
-                        };
-                        batch.error = result.err();
-                        if batch.scanned > 0 || batch.error.is_some() {
-                            send((index, batch));
-                        }
-                    },
-                    &mut write,
-                )?;
-            }
+                        })
+                    } else {
+                        source.walk(start, false, accept)
+                    };
+                    batch.error = result.err();
+                    if batch.scanned > 0 || batch.error.is_some() {
+                        send((index, batch));
+                    }
+                },
+                &mut write,
+            )?;
             if self.cancelled.load(Relaxed) {
                 return Err("已取消".into());
             }

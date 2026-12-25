@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Seek, SeekFrom},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc::sync_channel,
     },
 };
@@ -57,7 +57,7 @@ pub(crate) struct Block {
     pub until: u64,
 }
 
-fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<Vec<Block>> {
+pub(crate) fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<Vec<Block>> {
     let mut work = Vec::new();
     for (index, source) in sources.iter().enumerate() {
         let mut start = source.first();
@@ -152,36 +152,170 @@ pub(crate) fn ordered<T: Send>(
         }
         return Ok(());
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()?;
-    let (senders, receivers): (Vec<_>, Vec<_>) = (0..workers).map(|_| sync_channel(1)).unzip();
+
+    let cursor = AtomicUsize::new(0);
+    let consumed = AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
+    let (send, receive) = sync_channel(workers * 2);
     std::thread::scope(|scope| {
-        let tasks = &work;
-        scope.spawn(move || {
-            pool.broadcast(|ctx| {
-                let lane = ctx.index();
-                let sender = &senders[lane];
-                for &block in tasks.iter().skip(lane).step_by(workers) {
-                    if cancelled.load(Relaxed) {
+        for _ in 0..workers {
+            let send = send.clone();
+            let (cursor, consumed, stopped, work, scan) =
+                (&cursor, &consumed, &stopped, &work, &scan);
+            scope.spawn(move || {
+                loop {
+                    let index = cursor.fetch_add(1, Relaxed);
+                    let Some(&block) = work.get(index) else { break };
+                    let active = || !cancelled.load(Relaxed) && !stopped.load(Relaxed);
+                    let wait = |ahead: usize| {
+                        while active() && index > consumed.load(Relaxed) + ahead {
+                            std::thread::park_timeout(std::time::Duration::from_micros(200));
+                        }
+                        active()
+                    };
+                    if !wait(workers * 2) {
                         break;
                     }
-                    scan(block, &mut |batch| sender.send(Some(batch)).is_ok());
-                    if sender.send(None).is_err() {
+                    let mut batches = 0;
+                    scan(block, &mut |batch| {
+                        batches += 1;
+                        wait(if batches <= 4 { workers * 2 } else { 0 })
+                            && send.send((index, Some(batch))).is_ok()
+                    });
+                    if !active() || send.send((index, None)).is_err() {
                         break;
                     }
                 }
             });
-        });
+        }
+        drop(send);
         let result = (|| {
-            for receiver in receivers.iter().cycle().take(work.len()) {
-                while let Some(batch) = receiver.recv().map_err(|_| "扫描已停止")? {
-                    write(batch)?;
+            let mut pending = std::collections::BTreeMap::<usize, Vec<T>>::new();
+            let mut completed = std::collections::BTreeSet::new();
+            let mut next = 0;
+            while next < work.len() {
+                let (index, batch) = receive.recv().map_err(|_| "扫描已停止")?;
+                if cancelled.load(Relaxed) {
+                    return Err("已取消".into());
+                }
+                if let Some(batch) = batch {
+                    if index == next {
+                        write(batch)?
+                    } else {
+                        pending.entry(index).or_default().push(batch)
+                    }
+                } else {
+                    completed.insert(index);
+                    while completed.remove(&next) {
+                        for batch in pending.remove(&next).unwrap_or_default() {
+                            write(batch)?
+                        }
+                        next += 1;
+                        consumed.store(next, Relaxed);
+                        if let Some(batches) = pending.remove(&next) {
+                            for batch in batches {
+                                write(batch)?
+                            }
+                        }
+                    }
                 }
             }
             Ok(())
         })();
-        drop(receivers);
+        stopped.store(true, Relaxed);
+        drop(receive);
         result
     })
+}
+
+impl Literal<'_> {
+    pub fn scan(
+        &self,
+        source: &Source,
+        block: Block,
+        cancel: &AtomicBool,
+        mut accept: impl FnMut(Mark, u64, &str, bool) -> bool,
+    ) -> Result<()> {
+        use std::io::Read;
+        source.check()?;
+        let mut pos = block.start;
+        let until = block.until.min(source.size());
+        let mut file = File::open(&source.path).map_err(|err| err.to_string())?;
+        let mut chunk = vec![0; crate::LIMIT as usize];
+        while pos.offset < until && !cancel.load(Relaxed) {
+            let size = (until - pos.offset).min(crate::LIMIT) as usize;
+            file.seek(SeekFrom::Start(pos.offset))
+                .and_then(|_| file.read_exact(&mut chunk[..size]))
+                .map_err(|err| err.to_string())?;
+            let len = if pos.offset + size as u64 == until {
+                size
+            } else if let Some(last) = memchr::memrchr(b'\n', &chunk[..size]) {
+                last + 1
+            } else {
+                return source.walk_text(pos, false, until, |mark, end, raw, bad, _| {
+                    accept(mark, end, raw, bad)
+                });
+            };
+            let bytes = &chunk[..len];
+            let needle = self.finder.needle();
+            let exact = self.sensitive || !needle.iter().any(u8::is_ascii_alphabetic);
+            let safe = memchr::memchr(b'\x1b', bytes).is_none()
+                && !needle.contains(&b'\n')
+                && (if self.sensitive {
+                    !needle.windows(3).any(|part| part == "�".as_bytes())
+                } else {
+                    bytes.is_ascii() && needle.is_ascii()
+                });
+            let mut cursor = 0;
+            while cursor < len {
+                let tail = &bytes[cursor..];
+                let hit = if !safe {
+                    Some(0)
+                } else if exact {
+                    self.finder.find(tail)
+                } else {
+                    memchr2_iter(
+                        needle[0].to_ascii_lowercase(),
+                        needle[0].to_ascii_uppercase(),
+                        tail,
+                    )
+                    .find(|&index| {
+                        tail[index..]
+                            .get(..needle.len())
+                            .is_some_and(|part| part.eq_ignore_ascii_case(needle))
+                    })
+                };
+                let Some(hit) = hit else {
+                    pos.line += memchr_iter(b'\n', tail).count() as u64;
+                    break;
+                };
+                let start = memchr::memrchr(b'\n', &tail[..hit]).map_or(0, |index| index + 1);
+                pos.line += memchr_iter(b'\n', &tail[..start]).count() as u64;
+                let end =
+                    memchr::memchr(b'\n', &tail[hit..]).map_or(tail.len(), |index| hit + index + 1);
+                let (line, bad) = source
+                    .encoding
+                    .decode_without_bom_handling(&tail[start..end]);
+                let raw = line
+                    .strip_suffix("\r\n")
+                    .or_else(|| line.strip_suffix('\n'))
+                    .unwrap_or(&line);
+                if !accept(
+                    Mark {
+                        line: pos.line,
+                        offset: pos.offset + (cursor + start) as u64,
+                    },
+                    pos.line,
+                    raw,
+                    bad,
+                ) {
+                    return Ok(());
+                }
+                pos.line += 1;
+                cursor += end;
+            }
+            pos.offset += len as u64;
+        }
+        source.check()
+    }
 }

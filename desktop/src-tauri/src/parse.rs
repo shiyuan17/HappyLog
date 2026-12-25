@@ -67,8 +67,19 @@ static PAIR: LazyLock<Regex> =
 static STACK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Caused by:|Suppressed:|[\w.$]+(?:Exception|Error)(?::|$)|(?i:FROM|WHERE|JOIN|GROUP BY|ORDER BY)\s)").unwrap()
 });
-static DURATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([0-9]+(?:\.[0-9]+)?)\s*(s|ms|µs|μs|us|ns)?$").unwrap());
+pub(crate) const DURATIONS: &[&str] = &[
+    "duration_ms",
+    "durationMs",
+    "http.duration_ms",
+    "took",
+    "cost",
+    "duration",
+    "elapsed",
+    "properties.elapsedmilliseconds",
+    "properties.elapsed",
+    "request_time",
+    "Query_time",
+];
 static SQL_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"duration:\s*([\d.]+\s*(?:ms|s|us))\b").unwrap());
 
@@ -256,6 +267,108 @@ impl Parser {
         (s.len() != t.len() && !TS.is_match(t)) || STACK.is_match(s)
     }
 
+    pub(crate) fn duration(&self, key: &str, text: &str) -> Option<f64> {
+        let end = text
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit() || *byte == b'.')
+            .count();
+        let (digits, suffix) = text.split_at(end);
+        if digits.is_empty() || digits.starts_with('.') || digits.ends_with('.') {
+            return None;
+        }
+        let scale = match suffix.trim_start() {
+            "s" => 1000.,
+            "ms" => 1.,
+            "us" | "µs" | "μs" => 0.001,
+            "ns" => 0.000001,
+            "" if !self.rule.unit.is_empty() => match self.rule.unit.as_str() {
+                "s" => 1000.,
+                "ms" => 1.,
+                "us" | "µs" | "μs" => 0.001,
+                "ns" => 0.000001,
+                _ => return None,
+            },
+            "" if matches!(key, "request_time" | "Query_time") => 1000.,
+            "" if matches!(key, "duration_ms" | "durationMs" | "http.duration_ms")
+                || key.eq_ignore_ascii_case("properties.elapsedmilliseconds") =>
+            {
+                1.
+            }
+            _ => return None,
+        };
+        let value = digits.parse::<f64>().ok()? * scale;
+        value.is_finite().then_some(value)
+    }
+    fn ascii_time(&self, value: &str) -> Option<DateTime<FixedOffset>> {
+        fn pair(bytes: &[u8]) -> Option<u32> {
+            let [high, low, ..] = bytes else { return None };
+            (high.is_ascii_digit() && low.is_ascii_digit())
+                .then(|| u32::from(high - b'0') * 10 + u32::from(low - b'0'))
+        }
+        let bytes = value.as_bytes();
+        let (date, clock) = if bytes.get(2) == Some(&b':') {
+            (NaiveDate::from_ymd_opt(1970, 1, 1)?, bytes)
+        } else {
+            if bytes.len() < 19
+                || !matches!(
+                    (bytes[4], bytes[7], bytes[10]),
+                    (b'-', b'-', b'T' | b' ') | (b'/', b'/', b' ')
+                )
+            {
+                return None;
+            }
+            let year = pair(bytes)? * 100 + pair(&bytes[2..])?;
+            (
+                NaiveDate::from_ymd_opt(year as i32, pair(&bytes[5..])?, pair(&bytes[8..])?)?,
+                &bytes[11..],
+            )
+        };
+        if clock.len() < 8 || clock[2] != b':' || clock[5] != b':' {
+            return None;
+        }
+        let mut suffix = &clock[8..];
+        let mut nanos = 0;
+        if matches!(suffix.first(), Some(b'.' | b',')) {
+            suffix = &suffix[1..];
+            let len = suffix
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if len == 0 {
+                return None;
+            }
+            for index in 0..9 {
+                nanos = nanos * 10
+                    + if index < len {
+                        u32::from(suffix[index] - b'0')
+                    } else {
+                        0
+                    };
+            }
+            suffix = &suffix[len..];
+        }
+        let zone = match suffix {
+            b"" => self.zone,
+            _ if bytes.len() == clock.len() || bytes[4] == b'/' => return None,
+            b"Z" | b" UTC" => FixedOffset::east_opt(0)?,
+            [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+                let minutes = pair(&suffix[4..])?;
+                if minutes >= 60 {
+                    return None;
+                }
+                let seconds = (pair(&suffix[1..])? * 3600 + minutes * 60) as i32;
+                FixedOffset::east_opt(if *sign == b'-' { -seconds } else { seconds })?
+            }
+            _ => return None,
+        };
+        zone.from_local_datetime(&date.and_hms_nano_opt(
+            pair(clock)?,
+            pair(&clock[3..])?,
+            pair(&clock[6..])?,
+            nanos,
+        )?)
+        .single()
+    }
     pub(crate) fn timestamp(&self, value: &str) -> Option<DateTime<FixedOffset>> {
         let fmt = &self.rule.time_format;
         if !fmt.is_empty() {
@@ -276,11 +389,21 @@ impl Parser {
         {
             let number = seconds.parse::<i64>().ok()?;
             let micros = match seconds.len() {
-                10 => number * 1_000_000 + format!("{fraction:0<6}")[..6].parse::<i64>().ok()?,
+                10 => {
+                    number * 1_000_000
+                        + fraction
+                            .bytes()
+                            .chain(std::iter::repeat(b'0'))
+                            .take(6)
+                            .fold(0, |acc, byte| acc * 10 + i64::from(byte - b'0'))
+                }
                 13 => number * 1000,
                 _ => number,
             };
             return DateTime::from_timestamp_micros(micros).map(|time| time.fixed_offset());
+        }
+        if let Some(parsed) = self.ascii_time(value) {
+            return Some(parsed);
         }
         if let Ok(dt) = DateTime::parse_from_str(value, "%d/%b/%Y:%H:%M:%S %z") {
             return Some(dt);
@@ -484,48 +607,8 @@ impl Parser {
         } else {
             message
         };
-        let (key, duration) = get(
-            "duration",
-            &[
-                "duration_ms",
-                "durationMs",
-                "http.duration_ms",
-                "took",
-                "cost",
-                "duration",
-                "elapsed",
-                "properties.elapsedmilliseconds",
-                "properties.elapsed",
-                "request_time",
-                "Query_time",
-            ],
-        );
-        let ms = DURATION
-            .captures(duration)
-            .and_then(|c| {
-                let unit = c.get(2).map(|m| m.as_str()).unwrap_or_else(|| {
-                    if !self.rule.unit.is_empty() {
-                        &self.rule.unit
-                    } else if matches!(key, "request_time" | "Query_time") {
-                        "s"
-                    } else if matches!(key, "duration_ms" | "durationMs" | "http.duration_ms")
-                        || key.eq_ignore_ascii_case("properties.elapsedmilliseconds")
-                    {
-                        "ms"
-                    } else {
-                        ""
-                    }
-                });
-                let scale = match unit {
-                    "s" => 1000.,
-                    "ms" => 1.,
-                    "us" | "µs" | "μs" => 0.001,
-                    "ns" => 0.000001,
-                    _ => return None,
-                };
-                Some(c[1].parse::<f64>().ok()? * scale)
-            })
-            .filter(|v| v.is_finite());
+        let (key, duration) = get("duration", DURATIONS);
+        let ms = self.duration(key, duration);
         Event {
             id,
             line,

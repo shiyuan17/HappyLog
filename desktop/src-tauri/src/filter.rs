@@ -47,6 +47,67 @@ pub(crate) fn number(value: &str) -> Option<f64> {
     value.parse().ok()
 }
 
+pub(crate) enum Expr {
+    All,
+    And(Box<Self>, Box<Self>),
+    Or(Box<Self>, Box<Self>),
+    Not(Box<Self>),
+    Test(String, Test),
+}
+pub(crate) enum Test {
+    Exists,
+    In(Vec<String>),
+    Match(Regex),
+    Contains(String),
+    Folded(String),
+    Prefix(String),
+    Equal(String, bool),
+    Number(&'static str, f64),
+}
+impl Test {
+    pub fn text(&self, value: &str) -> bool {
+        match self {
+            Self::Exists => true,
+            Self::In(values) => values.iter().any(|item| item == value),
+            Self::Match(regex) => regex.is_match(value),
+            Self::Contains(term) => value.contains(term),
+            Self::Folded(term) => value.to_lowercase().contains(term),
+            Self::Prefix(term) => value.starts_with(term),
+            Self::Equal(term, negate) => (term == value) != *negate,
+            Self::Number(..) => number(value).is_some_and(|actual| self.numeric(actual)),
+        }
+    }
+    pub fn numeric(&self, actual: f64) -> bool {
+        match *self {
+            Self::Exists => true,
+            Self::Number(op, expected) => match op {
+                ">" => actual > expected,
+                "<" => actual < expected,
+                ">=" => actual >= expected,
+                "<=" => actual <= expected,
+                "=" => actual == expected,
+                _ => actual != expected,
+            },
+            _ => self.text(&actual.to_string()),
+        }
+    }
+}
+impl Expr {
+    pub fn eval(&self, test: &impl Fn(&str, &Test) -> bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::And(left, right) => left.eval(test) && right.eval(test),
+            Self::Or(left, right) => left.eval(test) || right.eval(test),
+            Self::Not(inner) => !inner.eval(test),
+            Self::Test(field, op) => test(field, op),
+        }
+    }
+    pub fn compile(self) -> Predicate {
+        Box::new(move |event| {
+            self.eval(&|field, op| any_value(event, field, |value| op.text(value)))
+        })
+    }
+}
 struct Tokens<'input> {
     items: Vec<&'input str>,
     spans: Vec<(usize, usize)>,
@@ -94,26 +155,26 @@ impl<'input> Tokens<'input> {
         self.pos += 1;
         Ok(value)
     }
-    fn expression(&mut self) -> Parsed<Predicate> {
+    fn expression(&mut self) -> Parsed<Expr> {
         let mut left = self.and()?;
         while self.eat("OR") {
             let right = self.and()?;
-            left = Box::new(move |event| left(event) || right(event));
+            left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
-    fn and(&mut self) -> Parsed<Predicate> {
+    fn and(&mut self) -> Parsed<Expr> {
         let mut left = self.atom()?;
         while self.eat("AND") {
             let right = self.atom()?;
-            left = Box::new(move |event| left(event) && right(event));
+            left = Expr::And(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
-    fn atom(&mut self) -> Parsed<Predicate> {
+    fn atom(&mut self) -> Parsed<Expr> {
         if self.eat("NOT") {
             let inner = self.atom()?;
-            return Ok(Box::new(move |event| !inner(event)));
+            return Ok(Expr::Not(Box::new(inner)));
         }
         if self.eat("(") {
             let inner = self.expression()?;
@@ -122,10 +183,10 @@ impl<'input> Tokens<'input> {
         }
         let field = self.value()?;
         if self.eat("EXISTS") {
-            return Ok(Box::new(move |event| any_value(event, &field, |_| true)));
+            return Ok(Expr::Test(field, Test::Exists));
         }
         if self.eat("MISSING") {
-            return Ok(Box::new(move |event| !any_value(event, &field, |_| true)));
+            return Ok(Expr::Not(Box::new(Expr::Test(field, Test::Exists))));
         }
         if self.eat("IN") {
             self.require("(")?;
@@ -134,11 +195,7 @@ impl<'input> Tokens<'input> {
                 values.push(self.value()?)
             }
             self.require(")")?;
-            return Ok(Box::new(move |event| {
-                any_value(event, &field, |value| {
-                    values.iter().any(|item| item == value)
-                })
-            }));
+            return Ok(Expr::Test(field, Test::In(values)));
         }
         let op = [
             "=",
@@ -177,42 +234,28 @@ impl<'input> Tokens<'input> {
                     error.to_string().lines().last().unwrap_or("语法错误")
                 ))
             })?;
-            return Ok(Box::new(move |event| {
-                any_value(event, &field, |value| regex.is_match(value)) != (op == "!~")
-            }));
+            let test = Expr::Test(field, Test::Match(regex));
+            return Ok(if op == "!~" {
+                Expr::Not(Box::new(test))
+            } else {
+                test
+            });
         }
-        if op == "ICONTAINS" {
-            let needle = operand.to_lowercase();
-            return Ok(Box::new(move |event| {
-                any_value(event, &field, |value| {
-                    value.to_lowercase().contains(&needle)
-                })
-            }));
-        }
-        let numeric = number(&operand);
         let duration = matches!(field.as_str(), "duration" | "ms");
-        if (duration || matches!(op, ">" | "<" | ">=" | "<=")) && numeric.is_none() {
-            self.pos = operand_pos;
-            return Err(self.error("需要数值或耗时"));
-        }
-        Ok(Box::new(move |event| {
-            any_value(event, &field, |value| match op {
-                "CONTAINS" => value.contains(&operand),
-                "PREFIX" => value.starts_with(&operand),
-                "=" if !duration => value == operand,
-                "!=" if !duration => value != operand,
-                _ => number(value)
-                    .zip(numeric)
-                    .is_some_and(|(actual, expected)| match op {
-                        ">" => actual > expected,
-                        "<" => actual < expected,
-                        ">=" => actual >= expected,
-                        "<=" => actual <= expected,
-                        "=" => actual == expected,
-                        _ => actual != expected,
-                    }),
-            })
-        }))
+        let test = match op {
+            "ICONTAINS" => Test::Folded(operand.to_lowercase()),
+            "CONTAINS" => Test::Contains(operand),
+            "PREFIX" => Test::Prefix(operand),
+            "=" | "!=" if !duration => Test::Equal(operand, op == "!="),
+            _ => Test::Number(
+                op,
+                number(&operand).ok_or_else(|| {
+                    self.pos = operand_pos;
+                    self.error("需要数值或耗时")
+                })?,
+            ),
+        };
+        Ok(Expr::Test(field, test))
     }
 }
 
@@ -321,7 +364,7 @@ impl Tokens<'_> {
     }
 }
 
-pub(crate) fn parse(expression: &str) -> Parsed<(Predicate, Option<Pipeline>)> {
+pub(crate) fn parse(expression: &str) -> Parsed<(Expr, Option<Pipeline>)> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#""(?:[^"\\]|\\.)*"|!=|=~|!~|>=|<=|[=<>(),|]|[^\s"=<>!(),|]+|\S"#).unwrap()
     });
@@ -344,8 +387,8 @@ pub(crate) fn parse(expression: &str) -> Parsed<(Predicate, Option<Pipeline>)> {
     }
     chars += expression[offset..].chars().count();
     tokens.spans.push((chars, chars));
-    let predicate: Predicate = if tokens.items.is_empty() || tokens.items[0] == "|" {
-        Box::new(|_| true)
+    let predicate: Expr = if tokens.items.is_empty() || tokens.items[0] == "|" {
+        Expr::All
     } else {
         tokens.expression()?
     };
@@ -364,7 +407,7 @@ pub fn validate(expression: &str) -> Parsed<bool> {
 }
 pub fn compile(expression: &str) -> Result<Predicate> {
     parse(expression)
-        .map(|(predicate, _)| predicate)
+        .map(|(predicate, _)| predicate.compile())
         .map_err(|error| error.to_string())
 }
 pub(crate) fn value(event: &Event, field: &str) -> Option<String> {
