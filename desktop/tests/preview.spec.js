@@ -69,6 +69,63 @@ test('快捷筛选编辑只保存参数，重新打开后按需查询',async({pa
   expect(await page.evaluate(()=>window.queries)).toEqual(['kind = sql AND duration > 1.25s','level IN (WARN)'])
 })
 
+test('混合响应：日志头、内嵌 JSON、原始文本与菜单导航',async({page})=>{
+  await page.addInitScript(()=>{
+    const inner=JSON.stringify([{Id:'alpha',Value:JSON.stringify({options:[1,2]})}],null,2)
+    const raw='2026-12-24 15:38:25,813 INFO ID:5 Time:17 Res:'+JSON.stringify({StatusCode:200,Data:{DicVal:inner}})
+    const rows=[raw,'INFO Res:'+JSON.stringify({items:Array.from({length:2000},(_,index)=>({index,caption:'sample item for paging'}))})]
+      .map((raw,index)=>({id:1,line:index+1,end:index+1,raw,stamp:1000000,level:'INFO',time:'',message:raw,fields:{StatusCode:'200'}}))
+    const file={id:1,name:'mixed.log',path:'mixed.log',count:2,size:100000,encoding:'GB18030',cached:true,done:true,rule:{format:''}}
+    window.original=raw
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
+    let filtered=false
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='view'||command==='view_window')return rows.slice(args.start,args.start+(args.limit??64))
+      if(command==='search')filtered=!!args.query.expression
+      if(command==='validate_expression')return {ok:true}
+      if(command==='poll_query')return {summary:filtered?{count:0,missingFields:['Typo']}:{count:2}}
+      if(command==='query_page'||command==='query_window')return {rows:filtered?[]:rows.slice(args.start,args.start+(args.limit??64))}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const row=page.locator('.event').first()
+  await row.click()
+  const details=page.locator('.details')
+  await expect(details.locator('.tabs button')).toHaveText(['原文','字段','上下文'])
+  await expect(details.locator('.payload-header')).toContainText('Time:17 Res:')
+  await expect(details.locator('.embedded-json').first()).toContainText('"alpha"')
+  await details.locator('.embedded-json .embedded-json summary').click()
+  await expect(details.locator('.formatted-preview')).toContainText('"options"')
+  await details.getByText('复制格式化内容').click()
+  expect(await page.evaluate(()=>JSON.parse(window.copied.split('Res:')[1]).Data.DicVal[0].Value.options)).toEqual([1,2])
+  await details.getByText('原始文本').click()
+  expect(await details.locator('.formatted-preview').textContent()).toBe(await page.evaluate(()=>window.original))
+  await details.getByText('树形视图').click()
+  await expect(details.locator('.json-tree')).toContainText('StatusCode: 200')
+  await details.getByText('自动格式化').click()
+  await page.locator('.event').nth(1).click()
+  await expect(details.locator('.json-tree')).toContainText('加载更多')
+  await details.locator('.tabs').getByText('字段').click()
+  await row.click()
+  await expect(details.locator('.tabs [aria-pressed=true]')).toHaveText('字段')
+  await row.click({button:'right'})
+  const first=page.getByRole('menuitem',{name:'仅看此值'})
+  const second=page.getByRole('menuitem',{name:'排除此值'})
+  await second.hover()
+  await expect(second).toBeFocused()
+  const background=button=>button.evaluate(element=>getComputedStyle(element).backgroundColor)
+  await expect.poll(()=>background(second)).not.toBe('rgba(0, 0, 0, 0)')
+  await expect.poll(()=>background(first)).toBe('rgba(0, 0, 0, 0)')
+  await page.keyboard.press('ArrowUp')
+  await expect(first).toBeFocused()
+  await page.keyboard.press('Escape')
+  await page.locator('.filter-toggle').click()
+  await page.getByText('自定义条件表达式').click()
+  await page.getByLabel('条件表达式',{exact:true}).fill('Typo=200')
+  await expect(page.locator('.query-editor')).toContainText('未识别字段 Typo')
+})
+
 test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{
   await page.addInitScript(()=>{
     const row={id:1,line:1,end:1,raw:'{"level":"INFO","service":"api","message":"hello"}',level:'INFO',service:'api',message:'hello',time:'',fields:{service:'api',message:'hello'}}

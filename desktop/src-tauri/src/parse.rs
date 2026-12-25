@@ -64,6 +64,41 @@ pub(crate) static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
 });
 pub(crate) static PAIR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([\w.]+)=(?:"([^"]*)"|([^\s]+))"#).unwrap());
+static COLON_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|\s)([A-Za-z_][\w.]*):[ \t]*(-?\d+(?:\.\d+)?)(?:\s|$)").unwrap()
+});
+static PAYLOAD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?:[:=]|\s)\s*(\{\s*["}]|\[\s*[\[{"\d\]tfn-])"#).unwrap());
+
+pub(crate) fn mixed_candidate(raw: &str) -> bool {
+    raw.trim_end().ends_with(['}', ']']) || (raw.contains(':') && COLON_NUMBER.is_match(raw))
+}
+
+pub(crate) fn payload(raw: &str) -> Option<(&str, Value)> {
+    if !raw.trim_end().ends_with(['}', ']']) {
+        return None;
+    }
+    let start = PAYLOAD.captures(raw)?.get(1)?.start();
+    Some((&raw[..start], serde_json::from_str(&raw[start..]).ok()?))
+}
+
+fn mixed_fields<'a>(raw: &'a str, fields: &mut BTreeMap<String, String>) -> &'a str {
+    let mut header = raw;
+    if let Some((prefix, body)) = payload(raw) {
+        header = prefix;
+        let mut payload = BTreeMap::new();
+        flatten_bounded(&body, "", &mut payload, 512);
+        for (key, value) in payload {
+            fields.entry(key).or_insert(value);
+        }
+    }
+    let mut offset = 0;
+    while let Some(found) = COLON_NUMBER.captures_at(header, offset) {
+        fields.insert(found[1].into(), found[2].into());
+        offset = found.get(2).unwrap().end();
+    }
+    header
+}
 static STACK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Caused by:|Suppressed:|[\w.$]+(?:Exception|Error)(?::|$)|(?i:FROM|WHERE|JOIN|GROUP BY|ORDER BY)\s)").unwrap()
 });
@@ -84,20 +119,39 @@ pub(crate) static SQL_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"duration:\s*([\d.]+\s*(?:ms|s|us))\b").unwrap());
 
 fn flatten(value: &Value, key: &str, fields: &mut BTreeMap<String, String>) {
+    flatten_bounded(value, key, fields, usize::MAX);
+}
+
+fn flatten_bounded(value: &Value, key: &str, fields: &mut BTreeMap<String, String>, limit: usize) {
+    if limit != usize::MAX && key.len() > 1024 {
+        return;
+    }
     match value {
         Value::Object(obj) if !obj.is_empty() => {
-            for (k, v) in obj {
+            for (k, v) in obj
+                .iter()
+                .filter(|(_, item)| limit == usize::MAX || (!item.is_object() && !item.is_array()))
+                .chain(obj.iter().filter(|(_, item)| {
+                    limit != usize::MAX && (item.is_object() || item.is_array())
+                }))
+            {
+                if fields.len() >= limit {
+                    break;
+                }
                 let path = if key.is_empty() {
                     k.clone()
                 } else {
                     format!("{key}.{k}")
                 };
-                flatten(v, &path, fields);
+                flatten_bounded(v, &path, fields, limit);
             }
         }
         Value::Array(items) if !items.is_empty() => {
-            for (i, v) in items.iter().enumerate() {
-                flatten(v, &format!("{key}[{i}]"), fields);
+            for (i, v) in items.iter().take(limit).enumerate() {
+                if fields.len() >= limit {
+                    break;
+                }
+                flatten_bounded(v, &format!("{key}[{i}]"), fields, limit);
             }
         }
         _ => {
@@ -503,19 +557,26 @@ impl Parser {
             if let Some(c) = LEVEL.captures(raw.lines().next().unwrap_or("")) {
                 fields.insert("level".into(), c[1].into());
             }
-            for c in PAIR.captures_iter(raw) {
+            let header = if matches!(self.rule.format.as_str(), "" | "lines" | "text")
+                && mixed_candidate(raw)
+            {
+                mixed_fields(raw, &mut fields)
+            } else {
+                raw.as_str()
+            };
+            for c in PAIR.captures_iter(header) {
                 fields.insert(
                     c[1].into(),
                     c.get(2).or_else(|| c.get(3)).unwrap().as_str().into(),
                 );
             }
-            if let Some((_, sql)) = raw
+            if let Some((_, sql)) = header
                 .split_once("sql=")
-                .or_else(|| raw.split_once("statement: "))
+                .or_else(|| header.split_once("statement: "))
             {
                 fields.insert("sql".into(), sql.replace("\r\n", "\n"));
             }
-            if let Some(c) = SQL_TIME.captures(raw) {
+            if let Some(c) = SQL_TIME.captures(header) {
                 fields.insert("duration".into(), c[1].into());
             }
         }

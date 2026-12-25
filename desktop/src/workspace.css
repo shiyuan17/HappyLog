@@ -34,7 +34,11 @@ main{position:relative;min-width:0}
 .stream .msg:has(.truncated){position:relative;padding-right:18px}
 .stream .truncated{position:absolute;right:0;top:0}
 .details .content>button{color:var(--hl-color-action-text);font-size:12px}
-.format-toggle{display:flex;gap:4px;margin-bottom:8px}
+.format-toggle{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.payload-header{font:13px/1.65 var(--mono);overflow-wrap:anywhere;border-bottom:1px solid var(--border);padding-bottom:6px;margin-bottom:6px}
+.embedded-json{border-left:1px solid var(--border);margin-left:1em;padding-left:1em}
+.embedded-json summary{cursor:pointer;color:var(--hl-color-action-text);white-space:pre-wrap;overflow-wrap:anywhere}
+.embedded-json summary:hover{background:var(--hover)}
 .format-toggle button{padding:4px 8px;border-radius:5px;color:var(--secondary)}
 .format-toggle button[aria-pressed=true]{background:var(--active);color:var(--hl-color-action-text)}
 .details .content dl div{display:block;padding:8px 0;border-bottom:1px solid var(--edge)}
@@ -248,10 +252,15 @@ dialog textarea{width:100%;min-width:0;resize:vertical;border:1px solid var(--bo
 .find-split header{height:auto;padding:2px 8px;overflow:auto}
 .find-split header button{width:auto;white-space:nowrap}
 .find-split>div:last-child{overflow:auto}
-.find-split button:hover,.context-menu button:focus,.tree-row:hover{background:var(--hover)}
+.find-split button:hover,.tree-row:hover{background:var(--hover)}
 .find-split [aria-pressed=true],.tree-row button,.decoder summary{color:var(--hl-color-action-text)}
 .context-menu{max-height:calc(100dvh - 8px);overflow:auto;border-radius:8px}
-.context-menu button:focus{outline:1px solid var(--hl-color-action-text)}
+.app .context-menu button{text-align:left;border-radius:4px}
+.context-menu [role=separator]{height:1px;background:var(--border);margin:3px 6px}
+.app .context-menu button:enabled:hover,.app .context-menu button:focus-visible{background:var(--hover);color:var(--hl-color-action-text)}
+.app .context-menu button:enabled:active{background:var(--active)}
+.app .context-menu button:focus-visible{outline:1px solid var(--hl-color-action-text);outline-offset:-1px}
+.app .context-menu:has(button:enabled:focus-visible:not(:hover)) button:hover:not(:focus){background:transparent;color:inherit}
 .head button{position:relative;min-width:0;height:100%;text-align:left;white-space:nowrap;overflow:hidden}
 .col-resize{cursor:col-resize;position:absolute;right:0;top:0;height:100%;width:8px;border-right:1px solid var(--edge);touch-action:none}
 .col-resize:hover,.find-split [role=separator]:hover{background:var(--hl-color-action-text)}

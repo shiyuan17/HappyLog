@@ -189,10 +189,17 @@ impl Policy {
     }
 
     fn redact(&self, value: &mut Value, raw: bool, data: bool) -> bool {
-        self.redact_value(value, raw, data, false)
+        self.redact_value(value, raw, data, false, 0)
     }
 
-    fn redact_value(&self, value: &mut Value, raw: bool, data: bool, raw_list: bool) -> bool {
+    fn redact_value(
+        &self,
+        value: &mut Value,
+        raw: bool,
+        data: bool,
+        raw_list: bool,
+        depth: usize,
+    ) -> bool {
         let mut mutated = false;
         match value {
             Value::Object(fields) => {
@@ -283,10 +290,11 @@ impl Policy {
                         continue;
                     }
                     if key == "raw" {
-                        changed = self.redact(item, true, data);
+                        changed = self.redact_value(item, true, data, false, depth);
                         mutated |= changed;
                     } else {
-                        mutated |= self.redact(item, false, data || key == "fields");
+                        mutated |=
+                            self.redact_value(item, false, data || key == "fields", false, depth);
                     }
                 }
                 if changed {
@@ -295,17 +303,32 @@ impl Policy {
             }
             Value::Array(items) => {
                 for item in items {
-                    mutated |= self.redact(item, false, data);
+                    mutated |= self.redact_value(item, false, data, false, depth);
                 }
             }
             Value::String(text) => {
-                if raw
-                    && text.trim_start().starts_with(['{', '['])
-                    && let Ok(mut document) = serde_json::from_str::<Value>(text)
+                let payload = if depth >= 4 || !text.trim_end().ends_with(['}', ']']) {
+                    None
+                } else if text.trim_start().starts_with(['{', '[']) && (raw || data) {
+                    serde_json::from_str::<Value>(text)
+                        .ok()
+                        .map(|body| ("", body))
+                } else if raw || (!data && text.contains("\\\"")) {
+                    crate::parse::payload(text)
+                } else {
+                    None
+                };
+                if let Some((header, mut document)) = payload
+                    && (header.is_empty()
+                        || (!self.text.is_match(&format!("{header}{{}}"))
+                            && self.patterns.iter().all(|pattern| !pattern.is_match(text))))
                 {
-                    if self.redact(&mut document, false, true) {
+                    let safe = self.clean(header);
+                    if self.redact_value(&mut document, false, true, false, depth + 1)
+                        || safe != header
+                    {
                         mutated = true;
-                        *text = document.to_string()
+                        *text = format!("{safe}{document}")
                     }
                 } else if !self.patterns.is_empty()
                     || !text.is_ascii()
@@ -362,7 +385,10 @@ pub fn masked(mut value: Value) -> Value {
 }
 
 pub(crate) fn mask_raw_row(row: &mut Value) {
-    POLICY.read().unwrap().redact_value(row, false, false, true);
+    POLICY
+        .read()
+        .unwrap()
+        .redact_value(row, false, false, true, 0);
     row["fields"] = serde_json::json!({});
 }
 

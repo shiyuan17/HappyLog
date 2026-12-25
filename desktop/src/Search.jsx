@@ -452,7 +452,7 @@ function ConditionEditor({search,knownFields}){
           onChange={event=>change(key,event.target.value?[event.target.value]:[],350)}/>}
     </label>)}
     <details open={!!expression}><summary>{t('自定义条件表达式')}</summary>
-      <QueryInput value={expression} change={value=>update({expression:value},400)} choices={choices} result={result}/>
+      <QueryInput value={expression} change={value=>update({expression:value},400)} choices={choices} result={result} knownFields={knownFields} settled={!search.edits&&!progress&&!error}/>
     </details>
     {error&&<small>{error}</small>}
     <div><button type="button" onClick={reset}>{t('重置')}</button>
@@ -474,7 +474,7 @@ function readQuickFilters(){
   }catch{return quickDefaults}
 }
 function quickExpression(key,filters=readQuickFilters()){
-  if(key==='server')return 'status >= 500 AND status < 600'
+  if(key==='server')return '_http_status >= 500 AND _http_status < 600'
   const {levels,operator,value,unit}=filters[key]
   return levels?'level IN ('+levels.join(', ')+')':'kind = '+key+' AND duration '+operator+' '+value+unit
 }

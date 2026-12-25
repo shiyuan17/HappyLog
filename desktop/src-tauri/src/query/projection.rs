@@ -70,7 +70,8 @@ fn json<'a>(raw: &'a str, fields: &mut [Pair<'a>]) -> Option<usize> {
 }
 
 fn plain<'a>(raw: &'a str, fields: &mut [Pair<'a>]) -> Option<usize> {
-    if raw.contains(['\r', '\n'])
+    if parse::mixed_candidate(raw)
+        || raw.contains(['\r', '\n'])
         || raw.contains("sql=")
         || raw.contains("statement: ")
         || raw.contains("duration:")
@@ -258,7 +259,7 @@ fn project<'a>(
             values: [
                 Some(level),
                 Some(service),
-                get("status"),
+                get("status").or_else(|| get("StatusCode")),
                 get("kind"),
                 get("type"),
                 Some(trace),
@@ -312,7 +313,7 @@ pub(super) fn read(
                 values: [
                     Some(&event.level),
                     Some(&event.service),
-                    get("status"),
+                    crate::filter::status(&event).map(String::as_str),
                     get("kind"),
                     get("type"),
                     Some(&event.trace),

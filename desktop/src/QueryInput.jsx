@@ -22,7 +22,7 @@ export function useValues(token,field,prefix){
   return remote
 }
 
-export default function QueryInput({value,change,choices,result}){
+export default function QueryInput({value,change,choices,result,knownFields=[],settled}){
   const input=useRef(null)
   const caret=useRef(null)
   useLayoutEffect(()=>{
@@ -40,7 +40,7 @@ export default function QueryInput({value,change,choices,result}){
   const field=match?.[1]
   const needle=prefix.replace(/^"/,'').toLowerCase()
   const remote=useValues(result?.token,field,needle)
-  const fields=[...new Set([...builtins,...result?.knownFields??[],...Object.keys(choices)])]
+  const fields=[...new Set([...builtins,...knownFields,...Object.keys(choices)])]
   const items=field?[...new Set([...(remote||[]).map(([name])=>name),...choices[field]||[]])]:
     /(?:^|\b(?:AND|OR|NOT|by)\s+|[(,])\s*$/i.test(base)?[...fields,'NOT',...pipes]:
     /(?:^|\b(?:AND|OR|NOT)\s+|\()\S+\s+$/i.test(base)?operators:['AND','OR','NOT',...pipes]
@@ -78,7 +78,9 @@ export default function QueryInput({value,change,choices,result}){
     <input ref={input} aria-label="条件表达式" value={value} onChange={event=>{change(event.target.value);move(event.target.selectionStart);show(true);select(0)}}
       onSelect={event=>move(event.target.selectionStart)} onFocus={()=>show(true)} onBlur={event=>{if(event.relatedTarget?.type!=='submit')show(false)}} onKeyDown={key} autoComplete="off" placeholder="service = report AND level IN (WARN, ERROR)"/>
     {check?.ok===false?<div role="alert">{chars.slice(0,check.start)}<mark>{chars.slice(check.start,check.end).join('')||'▏'}</mark>{chars.slice(check.end)} · {check.message}</div>:
-      check?.ok&&value&&<small>{check.has_pipeline?'管道聚合 · 保留原记录':'语法正确'}</small>}
+      check?.ok&&value&&(settled&&result?.count===0&&result.missingFields?.length?
+        <small className="unknown-field">本次扫描未识别字段 {result.missingFields.join('、')}，请检查字段名或解析规则</small>:
+        <small>{check.has_pipeline?'管道聚合 · 保留原记录':'语法正确'}{settled&&result?.count!=null&&(result.count?' · 匹配 '+result.count+' 条':' · 当前条件无匹配记录')}</small>)}
     {open&&options.length>0&&<div role="listbox">{options.map((item,index)=><button type="button" role="option" key={item}
       ref={element=>{if(element&&selected===index)element.scrollIntoView({block:'nearest'})}} aria-selected={selected===index}
       onMouseDown={event=>event.preventDefault()} onClick={()=>insert(item)}>{item}</button>)}</div>}

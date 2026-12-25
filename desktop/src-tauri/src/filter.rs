@@ -2,6 +2,13 @@ use crate::{Event, Result};
 use regex::Regex;
 use std::sync::LazyLock;
 
+pub(crate) fn status(event: &Event) -> Option<&String> {
+    event
+        .fields
+        .get("status")
+        .or_else(|| event.fields.get("StatusCode"))
+}
+
 pub fn any_value(event: &Event, field: &str, mut matches: impl FnMut(&str) -> bool) -> bool {
     let value = match field {
         "" | "raw" => return matches(&event.raw),
@@ -12,9 +19,31 @@ pub fn any_value(event: &Event, field: &str, mut matches: impl FnMut(&str) -> bo
         "service" => &event.service,
         "trace" | "trace_id" => &event.trace,
         "duration" | "ms" => return event.ms.is_some_and(|ms| matches(&ms.to_string())),
+        "_http_status" => {
+            return event
+                .fields
+                .get("status")
+                .is_some_and(|value| matches(value));
+        }
         _ => {
-            if let Some(value) = event.fields.get(field) {
+            let exact = if field == "status" {
+                status(event)
+            } else {
+                event.fields.get(field)
+            };
+            if let Some(value) = exact {
                 return matches(value);
+            }
+            if !matches!(field, "status" | "kind" | "type") {
+                let mut candidates = event
+                    .fields
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(field));
+                if let Some((_, value)) = candidates.next()
+                    && candidates.next().is_none()
+                {
+                    return matches(value);
+                }
             }
             if field == "method" {
                 let method = crate::analysis::request_method(event);
@@ -93,6 +122,21 @@ impl Test {
     }
 }
 impl Expr {
+    pub fn referenced_fields(&self, fields: &mut Vec<String>) {
+        match self {
+            Self::All => {}
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.referenced_fields(fields);
+                right.referenced_fields(fields);
+            }
+            Self::Not(inner) => inner.referenced_fields(fields),
+            Self::Test(field, _) => {
+                if !fields.contains(field) {
+                    fields.push(field.clone());
+                }
+            }
+        }
+    }
     pub fn eval(&self, test: &impl Fn(&str, &Test) -> bool) -> bool {
         match self {
             Self::All => true,

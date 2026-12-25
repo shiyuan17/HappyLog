@@ -179,6 +179,7 @@ main>.tabs{container-type:inline-size;gap:14px}
 .query-editor mark{background:var(--red);color:var(--bg)}
 .query-editor [role=alert]{color:var(--red);padding:6px}
 .query-editor small{color:var(--hl-color-action-text)}
+.query-editor .unknown-field{color:var(--amber)}
 .facet-add,.chart-switch{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .facet-add input,.facet input,.metrics-chart input{border:1px solid var(--border);background:var(--panel);padding:5px 8px;border-radius:5px;font-size:12px;min-width:0}
 .facet-add .field-picker{flex:1}

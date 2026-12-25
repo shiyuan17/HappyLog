@@ -354,7 +354,7 @@ impl Segment {
                     set(&mut segment.faults, row)
                 }
                 segment.outcome.push(item.outcome);
-                if item.status.is_some() || !segment.status.is_empty() {
+                if item.status.is_some() || item.values[2].is_some() || !segment.status.is_empty() {
                     if segment.status.is_empty() {
                         segment.status.resize(row, 0)
                     }

@@ -28,6 +28,28 @@ function detect(raw,hint){
   return 'text'
 }
 
+export function jsonPayload(raw){
+  if(!/[}\]]\s*$/.test(raw))return null
+  const trimmed=raw.trimStart()
+  if(trimmed.startsWith('{')||trimmed.startsWith('[')){
+    try{return {header:'',body:raw,value:JSON.parse(raw)}}catch{}
+  }
+  const match=/(?:[:=]|\s)\s*(?=\{\s*["}]|\[\s*[\[{"\d\]tfn-])/.exec(raw)
+  if(!match)return null
+  const start=match.index+match[0].length
+  const body=raw.slice(start)
+  try{return {header:raw.slice(0,start),body,value:JSON.parse(body)}}catch{return null}
+}
+
+function decodeContainer(token){
+  if(token.length>262144||!/^"\s*[\[{]/.test(token))return null
+  try{
+    const text=JSON.parse(token)
+    const value=JSON.parse(text)
+    return {text,count:Object.keys(value).length,array:Array.isArray(value)}
+  }catch{return null}
+}
+
 function prettyJson(raw){
   try{JSON.parse(raw)}catch{return raw}
   let depth=0,previous='',display=''
@@ -43,6 +65,42 @@ function prettyJson(raw){
     previous=token
   }
   return display
+}
+
+export function formattedPayload({header,body},depth=0){
+  const display=prettyJson(body)
+  const expanded=depth>=3?display:display.replace(/"(?:\\.|[^"\\])*"/g,(token,index)=>{
+    const inner=decodeContainer(token)
+    if(!inner||display[index+token.length]===':')return token
+    const indent=display.slice(display.lastIndexOf('\n',index)+1,index).match(/^ */)[0]
+    return formattedPayload({header:'',body:inner.text},depth+1).replaceAll('\n','\n'+indent)
+  })
+  return header.trimEnd()+(header?'\n':'')+expanded
+}
+
+function PayloadBody({body,depth=0}){
+  const display=React.useMemo(()=>prettyJson(body),[body])
+  const parts=[]
+  let offset=0
+  if(depth<3)for(const match of display.matchAll(/"(?:\\.|[^"\\])*"/g)){
+    const inner=decodeContainer(match[0])
+    if(!inner||display[match.index+match[0].length]===':')continue
+    const start=display.lastIndexOf('\n',match.index)+1
+    const end=match.index+match[0].length
+    parts.push(<React.Fragment key={offset}>{markedSyntax(display.slice(offset,start),null,'json')}</React.Fragment>)
+    parts.push(<NestedBody key={end} inner={inner} label={display.slice(start,match.index)} depth={depth}/>)
+    offset=end+(display[end]===','?1:0)
+    if(display[offset]==='\n')offset++
+  }
+  return <>{parts}{markedSyntax(display.slice(offset),null,'json')}</>
+}
+
+function NestedBody({inner,label,depth}){
+  const [open,setOpen]=React.useState(depth===0&&inner.text.length<=16384&&inner.count<=100)
+  return <details className="embedded-json" open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>{jsonTokens(label.trimStart())}内嵌 JSON · {inner.array?'数组':'对象'} ({inner.count})</summary>
+    {open&&<PayloadBody body={inner.text} depth={depth+1}/>}
+  </details>
 }
 
 function prettyXml(raw){
@@ -200,10 +258,19 @@ export function ansiText(text,marks){
   return parts
 }
 
-export function FormattedPreview({raw,hint,marks,plain=false}){
+export function FormattedPreview({raw,hint,marks,plain=false,payload}){
   const text=String(raw??'')
   if(text.includes('\x1b['))return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
   if(plain)return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):<Paint text={text}/>}</pre>
+  if(payload&&!marks?.length&&(payload.header||/:\s*"\s*[\[{]/.test(text)))return <div className="formatted-preview" data-format="json">
+    {payload.header&&<div className="payload-header">{markedSyntax(payload.header.trimEnd(),null,'text')}</div>}
+    <PayloadBody body={payload.body}/>
+  </div>
+  if(payload&&marks?.length){
+    const display=payload.header.trimEnd()+(payload.header?'\n':'')+prettyJson(payload.body)
+    const mapped=mapMarks(text,display,marks)
+    return <pre className="formatted-preview" data-format="json">{markedSyntax(mapped===null?text:display,mapped??marks,'json')}</pre>
+  }
   const language=detect(text,hint)
   if(language==='markdown'&&!marks?.length)return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
   const display=language==='json'?prettyJson(text):language==='xml'?prettyXml(text):text

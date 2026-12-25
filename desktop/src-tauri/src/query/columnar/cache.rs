@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-const MAGIC: &[u8; 8] = b"HLIDX001";
+const MAGIC: &[u8; 8] = b"HLIDX002";
 const MAX_FRAME: usize = 16 << 20;
 static WRITER: Mutex<()> = Mutex::new(());
 

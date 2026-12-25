@@ -35,14 +35,19 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
   const items=actions??[
     ['仅看此值',target&&(()=>filter('include',key,target))],
     ['排除此值',target&&(()=>filter('exclude',key,target))],
-    ['设为时间起点',timed&&(()=>range(true))],['设为时间终点',timed&&(()=>range(false))],
+    ['设为时间起点',timed&&(()=>range(true)),true],['设为时间终点',timed&&(()=>range(false))],
     ['设为 Δt 基准行',timed&&!json&&baseline],['清除 Δt 基准',clear],
-    ...(field?[['复制单元格',value!=null&&(()=>copy(value))]]:[]),
+    ...(field?[['复制单元格',value!=null&&(()=>copy(value)),true]]:[]),
     ...(hide?[['隐藏此列',hide]]:[]),
-    ['复制整行',()=>copy(row.raw)],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),
+    ['复制整行',()=>copy(row.raw),!field],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),
     ['添加或移除书签',bookmark],...(extra?.(value)??[])
   ]
   return <div ref={ref} className="context-menu" role="menu" onKeyDown={navigate}>
-    {items.map(([label,action])=><button role="menuitem" key={label} disabled={!action} onClick={()=>{action();close()}}>{label}</button>)}
+    {items.map(([label,action,separator])=><React.Fragment key={label}>
+      {separator&&<div role="separator"/>}
+      <button role="menuitem" disabled={!action} onPointerMove={event=>{
+        if(action&&document.activeElement!==event.currentTarget)event.currentTarget.focus({preventScroll:true})
+      }} onClick={()=>{action();close()}}>{label}</button>
+    </React.Fragment>)}
   </div>
 }

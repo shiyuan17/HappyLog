@@ -179,7 +179,7 @@ fn persistent() {
             .unwrap()
             .path();
         let mut bytes = fs::read(&index).unwrap();
-        assert_eq!(&bytes[..8], b"HLIDX001");
+        assert_eq!(&bytes[..8], b"HLIDX002");
         let read = |start| u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap()) as usize;
         let frame = 32 + 16 * read(24);
         let payload =

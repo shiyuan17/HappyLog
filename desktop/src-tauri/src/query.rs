@@ -260,7 +260,7 @@ impl Output {
                     event.order,
                     level,
                     event.service,
-                    event.fields.get("status"),
+                    filter::status(&event),
                     event.fields.get("kind"),
                     event.fields.get("type"),
                     hit,
@@ -979,6 +979,9 @@ impl Job {
                 });
             }
         }
+        let mut referenced = Vec::new();
+        predicate.referenced_fields(&mut referenced);
+        let mut present = vec![false; referenced.len()];
         let condition = query.with_predicate(predicate.compile())?;
         let (scratch, quota) = crate::settings::cache_file()?;
         let scratch = Arc::new(scratch);
@@ -1038,6 +1041,7 @@ impl Job {
             }
             #[derive(Default)]
             struct Batch {
+                present: Vec<bool>,
                 rows: Vec<Row>,
                 levels: Vec<String>,
                 truncated: bool,
@@ -1087,6 +1091,12 @@ impl Job {
                         return;
                     }
                     let event = sources[index].parse(mark, end, raw, bad);
+                    if !referenced.is_empty() {
+                        batch.present.resize(referenced.len(), false);
+                        for (seen, field) in batch.present.iter_mut().zip(&referenced) {
+                            *seen = *seen || filter::any_value(&event, field, |_| true);
+                        }
+                    }
                     let hit = raw_hit
                         || pattern.as_ref().is_some_and(|regex| {
                             !query.field.is_empty()
@@ -1124,6 +1134,9 @@ impl Job {
             let mut write = |(index, batch): (usize, Batch)| -> Fallible<()> {
                 let writing = std::time::Instant::now();
                 parsed += batch.rows.len() as u64;
+                for (seen, found) in present.iter_mut().zip(batch.present) {
+                    *seen |= found;
+                }
                 let source = &sources[index];
                 if self.cancelled.load(Relaxed) {
                     return Err("已取消".into());
@@ -1205,7 +1218,7 @@ impl Job {
                             event.order,
                             event.level,
                             event.service,
-                            event.fields.get("status"),
+                            filter::status(&event),
                             event.fields.get("kind"),
                             event.fields.get("type"),
                             hit,
@@ -1359,6 +1372,16 @@ impl Job {
         let mut summary = json!({"reused":reuse,"count":count,"hits":hits,"errors":errors,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
         metrics::index_facets(&db)?;
         distributions(&db, &query.facet_fields, &mut summary)?;
+        if count == 0 && query.text.is_empty() && !referenced.is_empty() {
+            let missing = referenced
+                .iter()
+                .zip(present)
+                .filter_map(|(field, seen)| (!seen && field != "_http_status").then_some(field))
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                summary["missingFields"] = crate::privacy::public(json!(missing));
+            }
+        }
         if let Some(pipe) = pipeline.as_ref() {
             summary["statsTable"] = pipe.table(&db)?;
             db.execute_batch("DROP TABLE samples")?;

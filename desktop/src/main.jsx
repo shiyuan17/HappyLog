@@ -259,7 +259,7 @@ function App({settings,saveSettings}){
   const originalLayout=reading.layouts[preset]
   const jsonDefaults=profile.roots.slice(0,7)
   const availableJson=React.useMemo(()=>{
-    if(!json&&mode!==3)return []
+    if(!json&&mode!==3)return [...new Set(rows.slice(0,32).flatMap(row=>Object.keys(row.fields??{})))].slice(0,128)
     const windowKeys=jsonKeys(rows)
     return [...new Set([...profile.roots,...windowKeys.roots,...subset.flatMap(file=>profile.samples[file.id]?.paths??[]),...windowKeys.paths])]
   },[json,mode,rows,profile.samples,source])
@@ -1335,8 +1335,8 @@ function App({settings,saveSettings}){
         ...(row.trace?[['仅查看本次请求',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line]})],
           ...(tabs?[['在新标签页查看',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line],openTab:true})]]:[])]:[]),
         ...(tabs?[['在新标签页搜索',text&&(()=>fork('关联搜索',{...initial,text},ops.ids))]]:[]),
-        ...(row.stamp!=null?[...[30,60,300].map(seconds=>['查看前后 '+(seconds===30?'30 秒':seconds/60+' 分钟'),()=>search.submit({...applied,range:[row.stamp-seconds*1e6,row.stamp+seconds*1e6+1]})]),
-          ['设为故障时间',()=>{setBaselineRow(row);notify('故障时间已标记')}]]:[]),
+        ...(row.stamp!=null?[...[30,60,300].map(seconds=>['查看前后 '+(seconds===30?'30 秒':seconds/60+' 分钟'),()=>search.submit({...applied,range:[row.stamp-seconds*1e6,row.stamp+seconds*1e6+1]}),seconds===30]),
+          ['设为故障时间',()=>{setBaselineRow(row);notify('故障时间已标记')},true]]:[]),
         ['导出相关证据',()=>setBundle({scope:'selection',selected:[row.id,row.line],ids:[row.id],stamp:row.stamp})]
       ]
     }} actions={context.batch?[

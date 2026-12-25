@@ -5,7 +5,7 @@ import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinu
 import {SourceContext,copyToClipboard} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
-import {ansiText,FormattedPreview,formatHint} from './FormattedPreview'
+import {ansiText,FormattedPreview,formatHint,formattedPayload,jsonPayload} from './FormattedPreview'
 import JsonTree,{parseTree} from './JsonTree'
 import Decoder,{Stack} from './Decoder'
 import {useT} from './i18n'
@@ -40,6 +40,7 @@ function snippet(text,marks,limit=2000,syntax=limit===2000){
 }
 export function cellValue(row,field){
   if(field==='duration')return row.ms
+  if(field==='status')return row.fields.status??row.fields.StatusCode
   return ['level','time','trace','message','service','delta','_origin'].includes(field)?row[field]:row.fields[field]
 }
 function deltaText(row){
@@ -183,8 +184,9 @@ function FieldTree({fields,render}){
 export function Detail({r,file,files,close,filter,addColumn,children,size,expanded,setExpanded,actions,tab:preferred,setTab,query}) {
   const translate=useT()
   const structured=Object.keys(r.fields).length>0
-  const tabs=['fields','raw','context',...(r.trace?['trace']:[])]
-  const tab=tabs.includes(preferred)&&(preferred!=='fields'||structured)?preferred:structured?'fields':'raw'
+  const labels={raw:'原文',fields:'字段',context:'上下文',trace:'同请求'}
+  const tabs=['raw','fields','context',...(r.trace?['trace']:[])]
+  const tab=tabs.includes(preferred)&&(preferred!=='fields'||structured)?preferred:'raw'
   const [original,reveal]=useState(null)
   const [revealError,fail]=useState('')
   const visible=original||r
@@ -214,7 +216,7 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
       {actions}<button title={translate('复制原文')} aria-label={feedback('raw')||translate('复制原文')} onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}</button>
       <button title={translate(expanded?'还原':'放大查看')} onClick={()=>setExpanded(!expanded)}>{expanded?<IconMinimize/>:<IconMaximize/>}</button>
       <button className="icon" title={translate('关闭详情 (Esc)')} onClick={close}><IconX/></button></header>
-    <nav className="tabs">{tabs.map((key,index)=><button key={key} title={key==='trace'?translate('同请求'):undefined} aria-pressed={tab===key} onClick={()=>setTab(key)}>{translate(['字段','原文','上下文','同请求'][index])}</button>)}</nav>
+    <nav className="tabs">{tabs.map(key=><button key={key} title={key==='trace'?translate('同请求'):undefined} aria-pressed={tab===key} onClick={()=>setTab(key)}>{translate(labels[key])}</button>)}</nav>
     {children}
     <div className="content" tabIndex={0} key={keyOf(r)+tab}>
       {(tab==='raw'||tab==='fields')&&<button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>}
@@ -246,7 +248,11 @@ function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFor
   const [error,fail]=useState('')
   const [reading,setReading]=useState(false)
   const raw=more.text?visible.raw.slice(0,-suffix.length)+more.text:visible.raw
-  const tree=React.useMemo(()=>parseTree(raw),[raw])
+  const payload=React.useMemo(()=>jsonPayload(raw),[raw])
+  const tree=React.useMemo(()=>payload?.value??parseTree(raw),[raw,payload])
+  const [copied,setCopied]=useState(false)
+  const large=payload&&raw.length>65536
+  const showTree=tree&&(formatMode==='tree'||(formatMode==='auto'&&large&&!visible.marks?.length))
   async function readMore(){
     setReading(true);fail('')
     try{
@@ -263,11 +269,13 @@ function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFor
       <button aria-pressed={formatMode==='auto'} onClick={()=>setFormatMode('auto')}>自动格式化</button>
       {tree&&<button aria-pressed={formatMode==='tree'} onClick={()=>setFormatMode('tree')}>树形视图</button>}
       <button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button>
+      {payload&&<button onClick={async()=>setCopied(await copyToClipboard(formattedPayload(payload)))}>{copied?'已复制':'复制格式化内容'}</button>}
     </div>
     <div onMouseUp={selection} onKeyUp={selection}>
-      {formatMode==='tree'&&tree?<JsonTree value={tree} filter={original?null:filter} addColumn={addColumn}/>:
+      {showTree?<>{payload?.header&&<div className="payload-header">{payload.header}</div>}
+        <JsonTree value={tree} filter={original?null:filter} addColumn={addColumn} fields={payload?.header?visible.fields:null}/></>:
         <Stack text={raw} render={lineRender(visible.marks)}>
-          <FormattedPreview raw={raw} plain={formatMode==='raw'} hint={formatHint(file)} marks={visible.marks}/>
+          <FormattedPreview raw={raw} payload={payload} plain={formatMode==='raw'||!!large} hint={formatHint(file)} marks={visible.marks}/>
         </Stack>}
     </div>
     <Decoder value={selected}/>

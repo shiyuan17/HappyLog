@@ -42,7 +42,7 @@ export function jsonKeys(rows){
 
 export function jsonCell(row,key){
   const document=jsonDocument(row)
-  if(!document)return undefined
+  if(!document)return Object.hasOwn(row.fields??{},key)?row.fields[key]:undefined
   const value=Object.hasOwn(document,key)?document[key]:undefined
   if(value===null)return 'null'
   if(Array.isArray(value))return `[${value.length}]`
