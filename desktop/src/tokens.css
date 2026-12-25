@@ -111,8 +111,17 @@
 
   /* semantic: log level */
   --hl-color-log-trace: var(--hl-color-text-muted);
-  --hl-color-log-debug: #a78bfa;
-  --hl-color-log-info: #38bdf8;
+  --hl-color-log-debug: #b0bdd0;
+  --hl-color-log-info: #96bbff;
+  --hl-color-table-head: var(--hl-color-side);
+  --hl-log-info-bg: #1c3255;
+  --hl-chart-log-info: #5284da;
+  --hl-log-warn-bg: #392e1d;
+  --hl-chart-log-warn: #edb150;
+  --hl-log-error-bg: #40232e;
+  --hl-chart-log-error: #ff808f;
+  --hl-log-debug-bg: #222b38;
+  --hl-chart-log-debug: #8495b1;
   --hl-color-log-success: var(--hl-color-success);
   --hl-color-log-warn: var(--hl-color-warning);
   --hl-color-log-error: var(--hl-color-danger);
@@ -207,19 +216,20 @@
 :root[data-theme="light"], .app.light {
   color-scheme: light;
   --hl-color-canvas: #f6f8fc;
-  --hl-color-side: #eff3f8;
+  --hl-color-side: #f6f8fc;
+  --hl-color-table-head: #f7f9fc;
   --hl-color-panel: #fff;
   --hl-color-raised: #fff;
-  --hl-color-hover: #e8eef7;
-  --hl-color-hairline: #e9eef5;
-  --hl-color-edge: #e0e6ef;
-  --hl-color-border: #ced8e6;
-  --hl-color-text: #172033;
-  --hl-color-text-primary: #334155;
+  --hl-color-hover: #f0f5ff;
+  --hl-color-hairline: #edf0f5;
+  --hl-color-edge: #e3e8ef;
+  --hl-color-border: #dce3ee;
+  --hl-color-text: #17233a;
+  --hl-color-text-primary: #344156;
   --hl-color-text-secondary: #475569;
-  --hl-color-text-muted: #5f7087;
+  --hl-color-text-muted: #607087;
   --hl-color-text-faint: #79899e;
-  --hl-color-action: #2563eb;
+  --hl-color-action: #235fe9;
   --hl-color-action-hover: #1d4ed8;
   --hl-color-action-text: #1d55cf;
   --hl-color-action-subtle: #eaf2ff;
@@ -229,14 +239,24 @@
   --hl-color-danger: #c82332;
   --hl-color-info: #215eba;
   --hl-color-violet: #6d46c6;
-  --hl-color-selection: #eaf2ff;
+  --hl-color-selection: #e6eeff;
   --hl-color-wash: #f0f5ff;
   --hl-color-mark-solid: #edac40;
   --hl-color-mark-solid-text: #181922;
   --hl-color-mark-event: #ffe5a3;
   --hl-color-mark-event-text: #704000;
-  --hl-color-log-debug: #7235d6;
-  --hl-color-log-info: #0369a1;
+  --hl-color-log-debug: #53637b;
+  --hl-color-log-info: #205bc4;
+  --hl-color-log-warn: #905600;
+  --hl-color-log-error: #bb293e;
+  --hl-log-info-bg: #e8f0ff;
+  --hl-chart-log-info: #6799f8;
+  --hl-log-warn-bg: #fff4df;
+  --hl-chart-log-warn: #f6bd50;
+  --hl-log-error-bg: #ffedf0;
+  --hl-chart-log-error: #f16b75;
+  --hl-log-debug-bg: #eef1f6;
+  --hl-chart-log-debug: #aebacc;
   --hl-color-log-fatal: #9f1830;
   --hl-color-http-info: #215eba;
   --hl-color-http-success: #007e70;
@@ -264,6 +284,9 @@
   --hl-shadow-2: 0 8px 24px #26364a1f;
   --hl-shadow-3: 0 12px 36px #26364a29;
   --hl-overlay-backdrop: #17203055;
+}
+.app.workspace.light {
+  --hl-color-canvas: var(--hl-color-panel);
 }
 
 @media (prefers-reduced-motion: reduce) {

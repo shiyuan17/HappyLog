@@ -17,8 +17,8 @@ export const keyOf = r=>r.id+'-'+r.line
 const lines = r=>r.line===r.end?r.line:r.line+'–'+r.end
 const time = r=>r.time.match(/\d\d:\d\d:\d\d(?:[.,]\d+)?/)?.[0]||r.time||'—'
 function highlight(text){
-  return text.split(/(\b(?:INFO|WARN|ERROR|FATAL|DEBUG|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN|DELETE|GET|POST|PUT|PATCH)\b|\b\d+(?:\.\d+)?(?:ms|us|s)?\b)/g)
-    .map((part,i)=>i%2?<b className={/^\d/.test(part)?'num':part} key={i}>{part}</b>:part)
+  return text.split(/(\b(?:INFO|WARN|ERROR|FATAL|DEBUG|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN|DELETE|GET|POST|PUT|PATCH|2\d\d OK)\b)/g)
+    .map((part,index)=>index%2?<b className={part.startsWith('2')?'http-ok':part} key={index}>{part}</b>:part)
 }
 function marked(text,marks,syntax=false){
   if(text.includes('\x1b['))return ansiText(text,marks)
@@ -57,7 +57,7 @@ const markedIcon=<IconBookmarkFilled/>
 const TextCell=React.memo(function TextCell({field,left,value,marks}){
   const style=left==null?undefined:{left,position:'sticky'}
   if(field==='level')return <span data-field={field} style={style}><b className={'level '+value}><Paint text={value||'—'}/></b></span>
-  if(field==='status')return <span data-field={field} style={style}><b className={'code '+(value>=500?'ERROR':value>=400?'WARN':'')}>{marked(value||'—',marks)}</b></span>
+  if(field==='status')return <span data-field={field} style={style}><b className={'code '+(value>=500?'ERROR':value>=400?'WARN':value>=200&&value<300?'http-ok':'')}>{marked(value||'—',marks)}</b></span>
   const className=field==='service'||field==='trace'?field:'custom-field'
   return <span data-field={field} style={style} className={className}>{marked(String(value??'—'),marks)}</span>
 })
@@ -95,7 +95,7 @@ const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,su
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
       if(field==='request')return <span key={field} data-column="request" data-field={r.fields.path?'path':'message'} className="request-cell" style={cell.style}>
-        {r.fields.path?<><b data-field="method">{marked(r.fields.method||'—',r.fieldMarks?.method)}</b>{snippet(r.fields.path,r.fieldMarks?.path)}</>:snippet(r.message,r.messageMarks)}
+        {r.fields.path?<><b data-field="method" className={r.fields.method==='GET'?'GET':''}>{marked(r.fields.method||'—',r.fieldMarks?.method)}</b>{snippet(r.fields.path,r.fieldMarks?.path)}</>:snippet(r.message,r.messageMarks)}
       </span>
       if(field==='duration')return <span key={field} {...cell} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms!=null&&<i style={{width:Math.min(100,r.ms/15)+'%'}}/>}{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
       if(field==='delta')return <span key={field} {...cell} className="delta">{deltaText(r)}</span>
@@ -126,7 +126,7 @@ export function useDetailSize(sidebar,reading,patchReading,active,compact){
     return ()=>window.removeEventListener('resize',resize)
   },[])
   const width=viewport.width-(viewport.width>920?sidebar:0)
-  const vertical=width>1020
+  const vertical=width>=1020
   const axis=vertical?'detailWidth':'detailHeight'
   const min=vertical?320:160
   const max=Math.max(min,vertical?Math.min(800,width-430):Math.min(1600,available-36-5*(compact?32:42)))

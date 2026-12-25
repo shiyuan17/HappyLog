@@ -1,7 +1,7 @@
 import QueryInput,{StatsTable,useValues} from './QueryInput'
 import FieldPicker from './FieldPicker'
 import MetricsChart,{useMetrics} from './MetricsChart'
-import {IconChartLine,IconRefresh,IconCheck} from '@tabler/icons-react'
+import {IconAlertCircle,IconDatabase,IconBolt,IconHistory,IconChartLine,IconRefresh,IconCheck} from '@tabler/icons-react'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconSearch,IconFilter,IconPin,IconFileSearch,IconArrowBackUp,IconChevronUp,IconChevronDown,IconX,IconChartHistogram,IconMinus,IconClock,IconPencil,IconArrowLeft} from '@tabler/icons-react'
 import * as Popover from '@radix-ui/react-popover'
@@ -489,6 +489,22 @@ function quickExpression(key,filters=readQuickFilters()){
   const {levels,operator,value,unit}=filters[key]
   return levels?'level IN ('+levels.join(', ')+')':'kind = '+key+' AND duration '+operator+' '+value+unit
 }
+function applyQuick(search,expression){
+  search.submit(combined(search.draft,undefined,search.applied.quick===expression?'':expression))
+}
+export function QuickLinks({search,close,history}){
+  const t=useT()
+  const icons={errors:IconAlertCircle,sql:IconDatabase,http:IconBolt}
+  return <div className="navitems quick-links">
+    <small>{t('快捷筛选')}</small>
+    {Object.entries(quickTitles).map(([key,title])=>{
+      const Icon=icons[key]
+      return <button key={key} className={key} aria-pressed={!!search.applied.quick&&search.applied.quick===quickExpression(key)}
+        onClick={()=>{close();applyQuick(search,quickExpression(key))}}><Icon/>{t(title)}</button>
+    })}
+    <button onClick={history}><IconHistory/>{t('已存查询')}</button>
+  </div>
+}
 function QuickFilters({active,apply,pin}){
   const t=useT()
   const [filters,setFilters]=useState(readQuickFilters)
@@ -595,7 +611,7 @@ function SearchScope({field,knownFields,open,onOpenChange,change}){
     </Popover.Portal>
   </Popover.Root>
 }
-export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart,view,zone,openRules,sampleFields}){
+export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,setMode,chart,setChart,view,zone,openRules,sampleFields}){
   const t=useT()
   const [metrics,setMetrics]=useState(false)
   const [expanded,setExpanded]=useState(false)
@@ -668,12 +684,12 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   const advanced=panel==='advanced'
   const toggleQuick=expression=>{
     setPanel('')
-    submit(combined(draft,undefined,applied.quick===expression?'':expression))
+    applyQuick(search,expression)
   }
   const pinnedExpression=(Object.hasOwn(quickTitles,pinned)||pinned==='server')&&quickExpression(pinned)
   const hasBins=!!result?.bins?.length
   const [requested,setRequested]=useState(null)
-  const showChart=search.canGenerate?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0))
+  const showChart=!focused&&(search.canGenerate?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0)))
   const generate=()=>submit(applied,false,true)
   function toggleChart(){
     setChart(!showChart)
@@ -714,7 +730,10 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
           <Popover.Portal container={wrap.current}><TimeRange filtered={search.filtered} sourceLast={search.sourceLast} zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
-        <button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={toggleChart}><IconChartHistogram/><span>{t('图表')}</span></button>
+        {!focused&&<button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={toggleChart}><IconChartHistogram/><span>{t('图表')}</span></button>}
+        <div className="reading-tabs">
+          {['表格','原文','键值'].map((name,index)=><button key={name} type="button" aria-pressed={mode===index} onClick={()=>setMode(index)}>{t(name)}</button>)}
+        </div>
         {view}
       </div>
         {(chips.length>0||result?.errors.length>0)&&<div className="query-tags">
@@ -829,6 +848,13 @@ function Timeline({result,apply,search,expanded,openRules,generate}){
   const [hover,setHover]=useState(null)
 
   const peak=Math.max(1,...bins.map(bin=>Object.values(bin).reduce((sum,count)=>sum+count,0)))
+  const end=(origin||0)+bins.length*(width||0)
+  const sameDay=day(origin||0)===day(end)
+  const tick=stamp=>{
+    const label=dateTime(stamp)
+    const short=width>=60000000?5:width>=1000000?8:12
+    return <time title={label}>{sameDay?clock(stamp).slice(0,short):label.slice(5,11+short)}</time>
+  }
   function index(event){
     const box=event.currentTarget.getBoundingClientRect()
     return Math.min(bins.length-1,Math.max(0,Math.floor((event.clientX-box.left)*bins.length/box.width)))
@@ -860,8 +886,8 @@ function Timeline({result,apply,search,expanded,openRules,generate}){
         <p>合计 <b>{fmt(Object.values(bins[hover]).reduce((sum,count)=>sum+count,0))}</b></p>
       </section>}
     </div>}
-    <small style={{visibility:bins.length?undefined:'hidden'}}>{dateTime(origin||0)}
-      {[.25,.5,.75].map(fraction=><span key={fraction}>{dateTime((origin||0)+Math.floor(bins.length*(width||0)*fraction))}</span>)}
-      {dateTime(bins.length?origin+bins.length*width:0)}</small>
+    <small style={{visibility:bins.length?undefined:'hidden'}}>{tick(origin||0)}
+      {[.25,.5,.75].map(fraction=><span key={fraction}>{tick((origin||0)+Math.floor(bins.length*(width||0)*fraction))}</span>)}
+      {tick(end)}</small>
   </section>
 }

@@ -138,7 +138,10 @@ main{--col-time:124px;--col-level:84px;--col-service:minmax(90px,13%);--col-trac
 .event.selected{box-shadow:inset 3px 0 var(--hl-color-action-text);color:var(--text)}
 .event.table>span:not(:last-child){padding-right:10px}
 .event.table>span:first-child,.line{color:var(--secondary);font-size:12px}
-.event .trace,.num{color:var(--blue)}
+.event .trace{color:var(--hl-color-action-text)}
+.event.table [data-field=time],.event.stream .line{color:var(--muted)}
+.event.table .service{font-family:var(--hl-font-sans);font-weight:500}
+.event .msg{color:var(--text)}
 .duration{text-align:right}
 .event b{font-weight:500}
 .event .level{display:inline-flex;max-width:100%;font-size:11px;vertical-align:middle;border-radius:4px;padding:1px 6px;background:color-mix(in srgb,currentColor 10%,transparent)}
@@ -149,10 +152,11 @@ main{--col-time:124px;--col-level:84px;--col-service:minmax(90px,13%);--col-trac
 .WARN{color:var(--hl-color-log-warn)}
 .ERROR{color:var(--hl-color-log-error)}
 .FATAL{color:var(--hl-color-log-fatal)}
-.GET{color:var(--hl-color-action-text)}
+.GET,.http-ok{color:var(--hl-color-http-success)}
+.POST,.PUT,.PATCH{color:var(--hl-color-action-text)}
 .danger,.error-text,.event .msg svg,.source>strong{color:var(--red)}
 .warn{color:var(--amber)}
-.SELECT,.UPDATE,.FROM,.WHERE,.JOIN,.INSERT,.DELETE,.POST{color:var(--purple)}
+.SELECT,.UPDATE,.FROM,.WHERE,.JOIN,.INSERT,.DELETE{color:var(--purple)}
 .msg svg,.multi{vertical-align:middle;margin-right:8px}
 .multi{display:inline-block;font:11px/18px Inter,sans-serif;border:1px solid var(--border);padding:0 5px;border-radius:4px}
 .stream{display:grid;grid-template-columns:68px 1fr;gap:12px;padding:8px var(--pad);height:auto;min-height:var(--row);align-items:start}
