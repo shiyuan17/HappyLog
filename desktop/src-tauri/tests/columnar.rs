@@ -75,6 +75,9 @@ fn differential() {
             json!({"include":{"level":["INFO","ERROR"],"status":["502","201","403","408"]},"exclude":{"trace":["abc"]},"sort":"level","second":"trace"}),
             json!({"range":[-200000000000000i64,1712345678901000i64],"sort":"time","desc":true}),
             json!({"sort":"duration","desc":true,"second":"service","second_desc":true}),
+            json!({"sort":"service","desc":true}),
+            json!({"sort":"level","desc":true}),
+            json!({"sort":"trace","desc":true}),
             json!({"expression":"| stats count(), count(duration), avg(duration), p95(ms), max(status), sum(duration) by service | sort service asc"}),
             json!({"expression":"duration > 10s | stats count(), p50(ms)"}),
         ] {

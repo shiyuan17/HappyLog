@@ -106,7 +106,7 @@ impl ColumnarResult {
             labels
                 .into_iter()
                 .enumerate()
-                .map(|(id, name)| (name, id as u64))
+                .map(|(id, name)| (name, id as u64 + 1))
                 .collect::<HashMap<_, _>>()
         };
         let primary = ranks(&query.sort);
@@ -128,8 +128,15 @@ impl ColumnarResult {
                 let mut keys = Vec::with_capacity(selected.count);
                 let extract = |row: usize, name: &str, desc: bool, labels: &HashMap<&str, u64>| {
                     let number = match name {
-                        "time" => part.time(row).map(|time| time as u64 ^ (1 << 63)),
-                        "duration" => part.duration(row).map(|value| value.to_bits() ^ (1 << 63)),
+                        "time" => part
+                            .time(row)
+                            .map(|time| time.clamp(i64::MIN + 1, i64::MAX - 1) as u64 ^ (1 << 63)),
+                        "duration" => part.duration(row).map(|value| {
+                            let value = if value == 0.0 { 0.0 } else { value };
+                            let bits = value.to_bits();
+                            let mask = if (bits >> 63) != 0 { u64::MAX } else { 1 << 63 };
+                            bits ^ mask
+                        }),
                         "level" => part
                             .value(0, row)
                             .and_then(|level| {
@@ -137,7 +144,7 @@ impl ColumnarResult {
                                     .iter()
                                     .position(|&word| word == level)
                             })
-                            .map(|rank| rank as u64),
+                            .map(|rank| rank as u64 + 1),
                         "service" | "trace" => part
                             .value(field(name).unwrap(), row)
                             .map(|label| labels[label]),
