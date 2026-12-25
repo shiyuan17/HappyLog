@@ -68,6 +68,7 @@ test.beforeEach(async({page})=>{
 
 test('标签页保持独立来源、查询与换行，可重命名和关闭',async({page})=>{
   await button(page,'打开文件').click()
+  await menu(page,'view','自动选择预设')
   await page.locator('.search input').first().fill('ERROR')
   await page.locator('.search input').first().press('Enter')
   await expect.poll(()=>page.evaluate(()=>window.lastQuery?.text)).toBe('ERROR')
@@ -77,6 +78,7 @@ test('标签页保持独立来源、查询与换行，可重命名和关闭',asy
   await button(page,'新建标签页').click()
   await expect(page.locator('.welcome')).toBeVisible()
   await page.getByText('a.log',{exact:true}).click()
+  await expect(page.locator('.view-menu .menu-trigger')).toHaveText('原文')
   await menu(page,'view')
   await expect(page.getByRole('menuitemcheckbox',{name:'自动换行'})).toHaveAttribute('aria-checked','false')
   await page.getByTitle('标签页 1',{exact:true}).click()
@@ -137,6 +139,7 @@ test('最近记录可打开工作区和文件、移除、清空',async({page})=>
   await button(page,'移除 b.happylog').click()
   await expect(page.locator('.recent')).not.toContainText('b.happylog')
   await page.getByText('a.log',{exact:true}).click()
+  await menu(page,'view','自动选择预设')
   await expect(page.locator('.event').first()).toContainText('a.log')
   await button(page,'更多操作').click()
   await button(page,'管理工作区').click()
@@ -154,6 +157,7 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await page.getByLabel('实时最大行数').fill('90000')
   await button(page,'保存设置').click()
   await button(page,'Open File').click()
+  await menu(page,'view','Auto detect')
   const row=page.locator('.event').first()
   await expect(row).toHaveCSS('font-size','17px')
   await expect(row).toHaveCSS('font-family','Consolas')

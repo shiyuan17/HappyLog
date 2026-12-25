@@ -637,8 +637,9 @@ fn delete_rule_template(name: String) -> Result<(), String> {
 }
 
 fn import_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
-    let scanned = happylog::LogPaths::scan(paths);
-    app.state::<Store>().lock().unwrap().add_scanned(scanned)
+    SessionManager::import(&app.state::<Store>(), paths, || {
+        let _ = app.emit("happylog://first-batch", ());
+    })
 }
 
 #[tauri::command]
@@ -762,9 +763,25 @@ async fn view_window(
     start: usize,
     limit: usize,
     chronological: bool,
+    raw_list: Option<bool>,
     buffered: Option<bool>,
     reuse_epoch: Option<(u64, u64)>,
 ) -> Result<Value, String> {
+    if raw_list == Some(true) && !chronological {
+        let window = state.lock().unwrap().raw_window(&ids, start, limit);
+        if let Some(window) = window {
+            let (window, rows) = tauri::async_runtime::spawn_blocking(move || {
+                let rows = window.read();
+                (window, rows)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            if !state.lock().unwrap().current_raw_window(&window) {
+                return Err("读取窗口已更新".into());
+            }
+            return rows;
+        }
+    }
     if buffered == Some(true) {
         return state
             .lock()

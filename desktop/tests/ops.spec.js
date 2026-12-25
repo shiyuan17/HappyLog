@@ -1,3 +1,4 @@
+import {menu} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 
@@ -11,15 +12,16 @@ async function command(page,name){
   await input.fill(name)
   await input.press('Enter')
 }
-async function launch(page,live=false){
+async function launch(page,live=false,large=false){
   page.setDefaultTimeout(5000)
-  await page.addInitScript(live=>{
+  await page.addInitScript(({live,large})=>{
     const queries=new Map()
     const files=['gateway','database'].map((name,index)=>({id:index+1,name:'api.log',path:'/logs/'+name+'/api.log',
       encoding:'UTF-8',size:1200,count:index?2:1,done:true,rule:{format:'lines',fields:{}},
       live:live?{received:3,retained:3,unseen:0,evicted:0,nextLine:4,firstLine:1,revision:1}:null}))
     const rows=['504 timeout','SQL query','SQL finish'].map((raw,index)=>({id:index?2:1,line:index||1,end:index||1,raw,message:raw,
       level:index?'INFO':'ERROR',time:'2026-01-02T10:21:07Z',stamp:1767349267000000+index*1000,trace:'A002',service:index?'db':'api',fields:{}}))
+    if(large)files[1].size=3000000
     window.calls=[]
     const invoke=async(command,args={})=>{
       window.calls.push({command,...args})
@@ -28,7 +30,10 @@ async function launch(page,live=false){
       switch(command){
         case 'status':return {files,warnings:[]}
         case 'list_sessions':return {active:1,sessions:[{id:1,title:'test'}]}
-        case 'view_window':case 'view':return rows
+        case 'view_window':case 'view':
+          if(args.rawList)return rows.map(row=>({...row,message:undefined,partial:true,detailIndex:row.line-1}))
+          if(args.limit===1)return rows.filter(row=>row.id===args.ids[0]).slice(args.start,args.start+1)
+          return rows
         case 'search':queries.set(args.token,args.query);return
         case 'poll_query':return {summary:{count:list.length,firstStamp:list[0].stamp,lastStamp:list.at(-1).stamp,facets:{},bins:[],errors:[],
           ...(query.related?{instances:[{anchor:[1,1],count:3}],source_ids:[1,2]}:{})}}
@@ -47,12 +52,31 @@ async function launch(page,live=false){
       }
     }
     window.__TAURI__={core:{invoke:async(...args)=>structuredClone(await invoke(...args))}}
-  },live)
+  },{live,large})
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event').first()).toBeVisible()
 }
+test('默认原文不启动逐文件的表格采样',async({page})=>{
+  await launch(page)
+  await expect(page.locator('.view-menu .menu-trigger')).toHaveText('原文')
+  await expect(page.locator('.event').first()).toContainText('504 timeout')
+  const samples=()=>page.evaluate(()=>window.calls.filter(call=>call.command==='view_window'&&call.ids.length===1).length)
+  expect(await samples()).toBe(0)
+  await menu(page,'view','自动选择预设')
+  await expect.poll(samples).toBe(2)
+})
+
+test('原文按来源内的位置补齐当前记录详情',async({page})=>{
+  await launch(page,false,true)
+  await page.locator('.event').last().click()
+  await expect(page.locator('.details')).toBeVisible()
+  const requests=await page.evaluate(()=>window.calls.filter(call=>call.command==='view_window'&&call.limit===1))
+  expect(requests).toMatchObject([{ids:[2],start:1,chronological:false}])
+})
+
 test('多来源列、同请求证据预览和返回',async({page})=>{
   await launch(page)
+  await menu(page,'view','自动选择预设')
   await expect(page.locator('.event').first()).toContainText('gateway/api.log')
   await page.locator('.event').first().click({button:'right'})
   await page.getByRole('menuitem',{name:'仅查看本次请求'}).click()

@@ -11,6 +11,9 @@ export async function invokeWindow(command,args,prefetched=null){
       const data=await window.__TAURI__.core.invoke(name,prefetched&&name===command
         ?{...args,reuseEpoch:prefetched.pageEpoch}:args)
       if(prefetched&&data?.reuse===true)return prefetched
+      if(args.rawList&&Array.isArray(data)){
+        for(const row of data)if(row.detailIndex!=null)row.message=row.raw
+      }
       if(!query&&args.buffered&&Array.isArray(data?.rows))return data
       if(name==='query_page'&&data?.start==null&&args.hit==null&&Array.isArray(data?.rows)){
         data.start=args.start

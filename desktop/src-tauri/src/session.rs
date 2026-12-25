@@ -44,6 +44,50 @@ impl Default for SessionManager {
     }
 }
 impl SessionManager {
+    pub fn import(
+        store: &std::sync::Mutex<Self>,
+        paths: Vec<std::path::PathBuf>,
+        first_ready: impl FnOnce(),
+    ) -> Vec<u32> {
+        let instance = store.lock().unwrap().active().instance.clone();
+        let scanned = crate::LogPaths::scan(paths);
+        let mut warnings = scanned.warnings;
+        let rules = crate::presets::list_rule_templates().unwrap_or_else(|error| {
+            warnings.push(error);
+            vec![]
+        });
+        let mut pending = scanned.files.into_iter();
+        let mut first = Some(first_ready);
+        let mut added = Vec::new();
+        loop {
+            let limit = if first.is_some() { 16 } else { 96 };
+            let mut batch = crate::LogPaths {
+                files: pending.by_ref().take(limit).collect(),
+                warnings: std::mem::take(&mut warnings),
+                ..Default::default()
+            };
+            batch.prepare(&rules);
+            {
+                let mut manager = store.lock().unwrap();
+                let Some(session) = manager
+                    .sessions
+                    .iter_mut()
+                    .find(|session| std::sync::Arc::ptr_eq(&session.library.instance, &instance))
+                else {
+                    break;
+                };
+                added.extend(session.library.add_batch(batch, &rules));
+            }
+            if pending.len() == 0 {
+                break;
+            }
+            if let Some(notify) = first.take() {
+                notify();
+            }
+        }
+        added
+    }
+
     pub fn shutdown(&mut self) {
         self.sessions.clear()
     }

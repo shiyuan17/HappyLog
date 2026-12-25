@@ -521,6 +521,7 @@ impl Library {
         let item = Arc::new(Source::snapshot(id, name, rule, vec![])?);
         if let Some(id) = replace {
             let index = self.find(id)?;
+            self.raw_index.get_mut().unwrap().take();
             self.sources[index].ctl.cancel.store(true, Relaxed);
             self.sources[index] = item;
         } else {

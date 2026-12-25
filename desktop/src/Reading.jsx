@@ -39,12 +39,13 @@ export function profile(rows){
   return {json:json.count>0&&json.count>=valid.length*.8&&json.roots.length>0,roots:json.roots,paths:json.paths,http:valid.length>=5&&hits>=valid.length*.8,service:valid.some(row=>row.service),
     ip:valid.some(row=>row.fields?.ip),bytes:valid.some(row=>row.fields?.bytes!=null),duration:valid.some(row=>row.ms!=null)}
 }
-export function useProfile(files,revision,restore){
+export function useProfile(files,revision,restore,enabled){
   const [samples,setSamples]=useState({})
   const cache=useRef({})
   useEffect(()=>{cache.current=restore.current||{};setSamples(cache.current);restore.current=null},[revision])
   const ids=files.map(file=>file.id+':'+!!file.count+':'+(file.count>=64)+':'+!!file.done+':'+!!file.cancelled).join(',')
   useEffect(()=>{
+    if(!enabled)return
     let stale=false
     async function sample(){
       for(const file of files){
@@ -63,7 +64,7 @@ export function useProfile(files,revision,restore){
     }
     sample()
     return ()=>{stale=true}
-  },[ids,revision])
+  },[ids,revision,enabled])
   const available=files.map(file=>samples[file.id])
   const attributes=Object.fromEntries(['ip','bytes','service','duration'].map(key=>[key,available.some(data=>data?.[key])]))
   const roots=[...new Set(available.flatMap(sample=>sample?.roots??[]))]
@@ -117,7 +118,7 @@ export function ViewMenu({mode,preset,manual,choose,children}){
           <button type="button"><Symbol/>{translate(name)}<Dropdown.ItemIndicator className="push"><IconCheck/></Dropdown.ItemIndicator></button>
         </Dropdown.RadioItem>)}
       </Dropdown.RadioGroup>
-      <Dropdown.CheckboxItem checked={!manual} onCheckedChange={enabled=>choose(0,enabled?'auto':preset)} asChild>
+      <Dropdown.CheckboxItem checked={mode===0&&!manual} onCheckedChange={enabled=>choose(0,enabled?'auto':preset)} asChild>
         <button type="button">{translate('自动选择预设')}<span className="push auto-switch"/></button>
       </Dropdown.CheckboxItem>
       <hr/>

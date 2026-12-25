@@ -23,6 +23,8 @@ pub use metrics::MetricsPlan;
 mod live;
 mod parse;
 mod query;
+mod reading;
+pub use reading::RawWindow;
 mod waterfall;
 mod workspace;
 use encoding_rs::{Encoding, GB18030, UTF_8, UTF_16BE, UTF_16LE};
@@ -82,6 +84,26 @@ pub struct Source {
 }
 
 impl Source {
+    fn detect_encoding(head: &[u8]) -> &'static Encoding {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::LazyLock;
+        static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        static CACHE: Mutex<Vec<(u64, &'static Encoding)>> = Mutex::new(Vec::new());
+        let key = HASH.hash_one(head);
+        if let Some((_, encoding)) = CACHE.lock().unwrap().iter().find(|entry| entry.0 == key) {
+            return encoding;
+        }
+        let mut detector = chardetng::EncodingDetector::new();
+        detector.feed(head, true);
+        let guess = detector.guess(None, true);
+        let mut cache = CACHE.lock().unwrap();
+        if cache.len() == 2048 {
+            cache.clear();
+        }
+        cache.push((key, guess));
+        guess
+    }
+
     pub fn open(id: u32, path: PathBuf, rule: Rule) -> Result<Self> {
         Self::read(id, path, rule, None)
     }
@@ -99,15 +121,14 @@ impl Source {
         let mut head = vec![0; 65536];
         let n = f.read(&mut head).map_err(|e| e.to_string())?;
         let (guessed, bom) = Encoding::for_bom(&head[..n]).unwrap_or_else(|| {
-            if std::str::from_utf8(&head[..n])
-                .err()
-                .is_none_or(|error| error.error_len().is_none() && meta.len() > n as u64)
+            if !rule.encoding.is_empty()
+                || std::str::from_utf8(&head[..n])
+                    .err()
+                    .is_none_or(|error| error.error_len().is_none() && meta.len() > n as u64)
             {
                 return (UTF_8, 0);
             }
-            let mut detector = chardetng::EncodingDetector::new();
-            detector.feed(&head[..n], true);
-            let guess = detector.guess(None, true);
+            let guess = Self::detect_encoding(&head[..n]);
             (
                 if guess == encoding_rs::GBK {
                     GB18030
@@ -583,6 +604,8 @@ impl Source {
 }
 
 pub struct Library {
+    raw_index: Mutex<Option<Arc<reading::Index>>>,
+    instance: Arc<()>,
     track_recent: bool,
     workspace: Option<PathBuf>,
     streams: live::Streams,
@@ -615,6 +638,8 @@ impl Default for Library {
             });
         }
         Self {
+            raw_index: Mutex::default(),
+            instance: Arc::default(),
             track_recent: std::env::var_os("HAPPYLOG_CONFIG_DIR").is_some(),
             base: None,
             limits: Default::default(),
@@ -654,11 +679,29 @@ fn compressed(path: &Path) -> bool {
 }
 #[derive(Default)]
 pub struct LogPaths {
+    prepared: std::collections::HashMap<PathBuf, Result<Source>>,
     files: Vec<PathBuf>,
     warnings: Vec<String>,
 }
 
 impl LogPaths {
+    fn prepare(&mut self, rules: &[presets::RuleTemplate]) {
+        use rayon::prelude::*;
+        self.prepared = self
+            .files
+            .par_iter()
+            .filter_map(|path| {
+                let canonical = path.canonicalize().ok()?;
+                if compressed(&canonical) {
+                    return None;
+                }
+                let rule = presets::matching(rules, &canonical);
+                let source = Source::open(0, canonical.clone(), rule);
+                Some((canonical, source))
+            })
+            .collect();
+    }
+
     pub fn scan(paths: Vec<PathBuf>) -> Self {
         let mut result = Self::default();
         for path in paths {
@@ -706,13 +749,30 @@ impl Library {
         self.add_scanned(LogPaths::scan(paths))
     }
 
-    pub fn add_scanned(&mut self, paths: LogPaths) -> Vec<u32> {
-        self.warnings.extend(paths.warnings);
-        let mut added = Vec::new();
+    pub fn add_scanned(&mut self, mut paths: LogPaths) -> Vec<u32> {
         let templates = presets::list_rule_templates().unwrap_or_else(|error| {
             self.warnings.push(error);
             vec![]
         });
+        if paths.files.len() <= 1 {
+            return self.add_batch(paths, &templates);
+        }
+        self.warnings.append(&mut paths.warnings);
+        let mut added = Vec::new();
+        for files in paths.files.chunks(96) {
+            let mut batch = LogPaths {
+                files: files.to_vec(),
+                ..Default::default()
+            };
+            batch.prepare(&templates);
+            added.extend(self.add_batch(batch, &templates));
+        }
+        added
+    }
+
+    fn add_batch(&mut self, mut paths: LogPaths, templates: &[presets::RuleTemplate]) -> Vec<u32> {
+        self.warnings.extend(paths.warnings);
+        let mut added = Vec::new();
         let mut recent = vec![];
         for path in paths.files {
             let canonical = match path.canonicalize() {
@@ -740,6 +800,16 @@ impl Library {
                 added.extend(existing);
                 continue;
             }
+            if let Some(prepared) = paths.prepared.remove(&canonical) {
+                match prepared {
+                    Ok(source) => {
+                        added.push(self.register(source));
+                        recent.push(path);
+                    }
+                    Err(error) => self.warnings.push(format!("{} · {error}", path.display())),
+                }
+                continue;
+            }
             let entries = if compressed(&canonical) {
                 match archive::expand(&canonical, &mut self.warnings) {
                     Ok(items) => items.into_iter().map(Some).collect(),
@@ -756,7 +826,7 @@ impl Library {
                 let logical = item
                     .as_ref()
                     .map_or(canonical.as_path(), |entry| Path::new(&entry.logical));
-                let rule = presets::matching(&templates, logical);
+                let rule = presets::matching(templates, logical);
                 let origin = item
                     .as_ref()
                     .map_or(canonical.as_path(), |entry| entry.file.path())
@@ -778,11 +848,15 @@ impl Library {
         added
     }
     fn insert(&mut self, path: PathBuf, rule: Rule, item: Option<archive::Managed>) -> Result<u32> {
+        let source = Source::read(0, path, rule, item)?;
+        Ok(self.register(source))
+    }
+    fn register(&mut self, mut source: Source) -> u32 {
         self.serial += 1;
-        let source = Source::read(self.serial, path, rule, item)?;
+        source.id = self.serial;
         self.sources.push(Arc::new(source));
         self.launch(self.sources.len() - 1);
-        Ok(self.serial)
+        self.serial
     }
     pub fn add_paste(&mut self, title: Option<String>, content: String) -> Result<u32> {
         if content.trim().is_empty() {
@@ -836,6 +910,7 @@ impl Library {
         let old = &self.sources[n];
         if matches!(action, "remove" | "reload") {
             self.base = None;
+            self.raw_index.get_mut().unwrap().take();
         }
         match action {
             "remove" => {
@@ -866,6 +941,7 @@ impl Library {
         Ok(())
     }
     pub fn status(&mut self) -> Value {
+        self.check_reading_sources();
         json!({"files":self.live_status(),"warnings":std::mem::take(&mut self.warnings)})
     }
 

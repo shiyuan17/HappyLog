@@ -189,6 +189,10 @@ impl Policy {
     }
 
     fn redact(&self, value: &mut Value, raw: bool, data: bool) -> bool {
+        self.redact_value(value, raw, data, false)
+    }
+
+    fn redact_value(&self, value: &mut Value, raw: bool, data: bool, raw_list: bool) -> bool {
         let mut mutated = false;
         match value {
             Value::Object(fields) => {
@@ -258,6 +262,10 @@ impl Policy {
                             }
                         }
                     }
+                }
+                if raw_list {
+                    fields.remove("fields");
+                    fields.remove("message");
                 }
                 let mut changed = false;
                 for (key, item) in fields.iter_mut() {
@@ -351,6 +359,11 @@ fn mask_columns(raw: &str, aliases: &std::collections::HashSet<String>) -> Optio
 pub fn masked(mut value: Value) -> Value {
     POLICY.read().unwrap().redact(&mut value, false, false);
     value
+}
+
+pub(crate) fn mask_raw_row(row: &mut Value) {
+    POLICY.read().unwrap().redact_value(row, false, false, true);
+    row["fields"] = serde_json::json!({});
 }
 
 pub(crate) fn mask_rows(rows: &mut [Value]) {
