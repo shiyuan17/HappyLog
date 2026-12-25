@@ -1,5 +1,9 @@
 import React from 'react'
 import {Paint} from './Highlights'
+import {jsonTokens} from './JsonDisplay'
+import {copyToClipboard} from './Tools'
+import {useT} from './i18n'
+import {parseXml,prettyXml,xmlMarkup} from './xmlPreview'
 
 const jsonHint=new Set(['json','jsonl','ndjson','array'])
 const sqlWords=/\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b/gi
@@ -21,7 +25,7 @@ function detect(raw,hint){
   if((text.startsWith('{')&&text.endsWith('}'))||(text.startsWith('[')&&text.endsWith(']'))){
     try{JSON.parse(text);return 'json'}catch{}
   }
-  if(/^<\/?[\w:-]+(?:\s|>)/.test(text))return 'xml'
+  if(text.startsWith('<')&&text.endsWith('>'))return 'xml'
   if(/^#{1,6}\s+\S|^```[\w-]*\s*$[\s\S]*^```\s*$/m.test(text))return 'markdown'
   if(sqlWords.test(text)){sqlWords.lastIndex=0;return 'sql'}
   sqlWords.lastIndex=0
@@ -41,12 +45,17 @@ export function jsonPayload(raw){
   try{return {header:raw.slice(0,start),body,value:JSON.parse(body)}}catch{return null}
 }
 
-function decodeContainer(token){
-  if(token.length>262144||!/^"\s*[\[{]/.test(token))return null
+const embeddedStart=/"(?:\s|\\[nrt]|\\u00(?:20|09|0a|0d))*(?:[\[{<]|\\u00(?:3c|5b|7b))/i
+
+function decodeContainer(token,includeXml=false){
+  if(token.search(embeddedStart)!==0)return null
   try{
     const text=JSON.parse(token)
-    const value=JSON.parse(text)
-    return {text,count:Object.keys(value).length,array:Array.isArray(value)}
+    if(token.length<=262144&&/^\s*[\[{]/.test(text)){
+      const value=JSON.parse(text)
+      return {text,count:Object.keys(value).length,array:Array.isArray(value)}
+    }
+    return includeXml?parseXml(text):null
   }catch{return null}
 }
 
@@ -75,7 +84,7 @@ export function formattedPayload({header,body},depth=0){
   const display=indentJson(body)
   const expanded=depth>=3?display:display.replace(/"(?:\\.|[^"\\])*"/g,(token,index)=>{
     const inner=decodeContainer(token)
-    if(!inner||display[index+token.length]===':')return token
+    if(!inner||/^\s*:/.test(display.slice(index+token.length)))return token
     const indent=display.slice(display.lastIndexOf('\n',index)+1,index).match(/^ */)[0]
     return formattedPayload({header:'',body:inner.text},depth+1).replaceAll('\n','\n'+indent)
   })
@@ -102,7 +111,7 @@ const PayloadBody=React.memo(function PayloadBody({body,depth=0}){
   const [limit,setLimit]=React.useState(1)
   const pages=React.useMemo(()=>{
     const display=indentJson(body)
-    return depth?embeddedPages(display):[display]
+    return depth||display.includes('<')||/\\u003c/i.test(display)?embeddedPages(display):[display]
   },[body,depth])
   return <>
     {pages.slice(0,limit).map((display,index)=><PayloadPage key={index} display={display} depth={depth}/>)}
@@ -112,17 +121,24 @@ const PayloadBody=React.memo(function PayloadBody({body,depth=0}){
 
 const PayloadPage=React.memo(function PayloadPage({display,depth}){
   const parts=[]
-  let offset=0,previews=0
+  let offset=0,previews=0,xmlCount=0
   if(depth<3)for(const match of display.matchAll(/"(?:\\.|[^"\\])*"/g)){
     const end=match.index+match[0].length
-    if(display[end]===':')continue
-    const inner=decodeContainer(match[0])
+    if(/^\s*:/.test(display.slice(end)))continue
+    const inner=decodeContainer(match[0],true)
     if(!inner)continue
     const start=display.lastIndexOf('\n',match.index)+1
-    const eager=previews<eagerPreviewLimit&&inner.text.length<=1024&&inner.count<=32
-    if(eager)previews++
+    if(start<offset)continue
     parts.push(<React.Fragment key={offset}>{markedSyntax(display.slice(offset,start),null,'json')}</React.Fragment>)
-    parts.push(<NestedBody key={end} inner={inner} label={display.slice(start,match.index)} depth={depth} eager={eager}/>)
+    const label=display.slice(start,match.index)
+    if(inner.root){
+      parts.push(<EmbeddedXml key={end} xml={inner} label={jsonTokens(label.trimStart())} initiallyOpen={depth===0&&xmlCount===0}/>)
+      xmlCount++
+    }else{
+      const eager=previews<eagerPreviewLimit&&inner.text.length<=1024&&inner.count<=32
+      if(eager)previews++
+      parts.push(<NestedBody key={end} inner={inner} label={label} depth={depth} eager={eager}/>)
+    }
     offset=end+(display[end]===','?1:0)
     if(display[offset]==='\n')offset++
   }
@@ -139,30 +155,50 @@ function NestedBody({inner,label,depth,eager}){
   </details>
 }
 
-function prettyXml(raw){
-  return raw.replace(/>\s*</g,'><').replace(/(>)(<)(\/?)/g,'$1\n$2$3').split('\n').reduce((lines,line)=>{
-    const value=line.trim()
-    if(!value)return lines
-    if(/^<\//.test(value))lines.level=Math.max(0,lines.level-1)
-    lines.push('  '.repeat(lines.level)+value)
-    if(/^<[^!?/][^>]*>$/.test(value)&&!value.endsWith('/>'))lines.level=Math.min(64,lines.level+1)
-    return lines
-  },Object.assign([],{level:0})).join('\n')
+export function EmbeddedXml({xml,label,initiallyOpen=false}){
+  const t=useT()
+  const [open,setOpen]=React.useState(initiallyOpen)
+  const [mounted,mount]=React.useState(initiallyOpen)
+  return <details className="embedded-xml" open={open} onToggle={event=>{setOpen(event.currentTarget.open);if(event.currentTarget.open)mount(true)}}>
+    <summary>{label}{t('内嵌 XML')} · {xml.root.nodeName}</summary>
+    {mounted&&<XmlBody xml={xml}/>}
+  </details>
 }
 
-import {jsonTokens} from './JsonDisplay'
+function XmlBody({xml}){
+  const t=useT()
+  const [limit,setLimit]=React.useState(1)
+  const [copied,setCopied]=React.useState(null)
+  const display=React.useMemo(()=>prettyXml(xml),[xml])
+  const pages=React.useMemo(()=>embeddedPages(display),[display])
+  return <>
+    <button className="xml-copy" onClick={async()=>setCopied(await copyToClipboard(display))}>{t(copied==null?'复制 XML':copied?'已复制':'复制失败')}</button>
+    <pre className="formatted-preview" data-format="xml">{pages.slice(0,limit).map((page,index)=><Paint key={index} text={page} render={part=>syntaxParts(part,'xml')}/>)}</pre>
+    {limit<pages.length&&<button className="btn" onClick={()=>setLimit(limit+1)}>{t('加载更多')} ({pages.length-limit})</button>}
+  </>
+}
+
 function syntaxParts(text,language){
   if(language==='json')return jsonTokens(text)
-  const pattern=/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|<!--[\s\S]*?-->|\/\/[^\n]*|\b\d+(?:\.\d+)?\b|\b(?:true|false|null|undefined)\b|\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b)/gi
+  const pattern=language==='xml'
+    ? xmlMarkup
+    : /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|<!--[\s\S]*?-->|\/\/[^\n]*|\b\d+(?:\.\d+)?\b|\b(?:true|false|null|undefined)\b|\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b)/gi
   const parts=[]
   let previous=0
   for(const match of text.matchAll(pattern)){
     const value=match[0]
     const index=match.index
     if(index>previous)parts.push(text.slice(previous,index))
+    previous=index+value.length
+    if(language==='xml'){
+      const special=/^<[!?]/.test(value)
+      const content=special?value:value.split(/("[^"]*"|'[^']*')/).map((part,i)=>
+        i%2?<span className="syntax-attribute" key={i}>{part}</span>:part)
+      parts.push(<span className={special?'syntax-comment':'syntax-tag'} key={index}>{content}</span>)
+      continue
+    }
     const type=/^['"]/.test(value)?'string':/^\d/.test(value)?'number':/^<!--|^\/\//.test(value)?'comment':/^(true|false|null|undefined)$/i.test(value)?'literal':language==='sql'?'keyword':'string'
     parts.push(<span className={'syntax-'+type} key={index}>{value}</span>)
-    previous=index+value.length
   }
   if(previous<text.length)parts.push(text.slice(previous))
   return parts
@@ -298,7 +334,7 @@ export function FormattedPreview({raw,hint,marks,plain=false,payload}){
   const text=String(raw??'')
   if(text.includes('\x1b['))return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
   if(plain)return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):<Paint text={text}/>}</pre>
-  if(payload&&!marks?.length&&(payload.header||/:\s*"\s*[\[{]/.test(text)))return <div className="formatted-preview" data-format="json">
+  if(payload&&!marks?.length&&(payload.header||embeddedStart.test(text)))return <div className="formatted-preview" data-format="json">
     {payload.header&&<div className="payload-header">{markedSyntax(payload.header.trimEnd(),null,'text')}</div>}
     <PayloadBody body={payload.body}/>
   </div>
@@ -309,7 +345,8 @@ export function FormattedPreview({raw,hint,marks,plain=false,payload}){
   }
   const language=detect(text,hint)
   if(language==='markdown'&&!marks?.length)return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
-  const display=language==='json'?prettyJson(text):language==='xml'?prettyXml(text):text
+  const xml=language==='xml'&&parseXml(text)
+  const display=language==='json'?prettyJson(text):xml?prettyXml(xml):text
   const mapped=mapMarks(text,display,marks)
   return <pre className="formatted-preview" data-format={language}>{mapped===null?markedSyntax(text,marks,language):markedSyntax(display,mapped,language)}</pre>
 }

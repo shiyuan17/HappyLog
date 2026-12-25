@@ -1,6 +1,9 @@
 import {createContext,useContext} from 'react'
 
 const english={
+  "内嵌 XML": "Embedded XML",
+  "复制 XML": "Copy XML",
+  "加载更多": "Load more",
   "表格 · JSON": "Table · JSON",
   "JSON 字段设置": "JSON columns",
   "快捷条件 · 点击立即生效": "Quick filters · Apply immediately",

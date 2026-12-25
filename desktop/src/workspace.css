@@ -36,9 +36,14 @@ main{position:relative;min-width:0}
 .details .content>button{color:var(--hl-color-action-text);font-size:12px}
 .format-toggle{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
 .payload-header{font:13px/1.65 var(--mono);overflow-wrap:anywhere;border-bottom:1px solid var(--border);padding-bottom:6px;margin-bottom:6px}
-.embedded-json{border-left:1px solid var(--border);margin-left:1em;padding-left:1em}
-.embedded-json summary{cursor:pointer;color:var(--hl-color-action-text);white-space:pre-wrap;overflow-wrap:anywhere}
-.embedded-json summary:hover{background:var(--hover)}
+:is(.embedded-json,.embedded-xml){border-left:1px solid var(--border);margin-left:1em;padding-left:1em}
+:is(.embedded-json,.embedded-xml) summary{cursor:pointer;color:var(--hl-color-action-text);white-space:pre-wrap;overflow-wrap:anywhere}
+:is(.embedded-json,.embedded-xml) summary:hover{background:var(--hover)}
+.embedded-xml .formatted-preview{margin-top:6px}
+.embedded-xml .xml-copy{font-size:12px;color:var(--secondary)}
+.embedded-xml .xml-copy:hover{color:var(--hl-color-action-text)}
+.syntax-tag{color:var(--hl-color-action-text)}
+.syntax-attribute{color:var(--purple)}
 .format-toggle button{padding:4px 8px;border-radius:5px;color:var(--secondary)}
 .format-toggle button[aria-pressed=true]{background:var(--active);color:var(--hl-color-action-text)}
 .details .content dl div{display:block;padding:8px 0;border-bottom:1px solid var(--edge)}

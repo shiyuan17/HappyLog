@@ -200,6 +200,95 @@ test('内嵌 JSON 首次按需挂载，折叠保留节点和分页，切换记�
   await expect(numbers).toHaveCount(0)
 })
 
+async function openXmlLogs(page,samples){
+  await page.addInitScript(samples=>{
+    const rows=samples.map((raw,index)=>({id:1,line:index+1,end:index+1,raw,level:'INFO',message:'',time:'',fields:{}}))
+    const file={id:1,name:'mixed.log',path:'mixed.log',count:rows.length,encoding:'UTF-8',cached:true,done:true}
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='view'||command==='view_window')return rows.slice(args.start,args.start+(args.limit??64))
+      if(command==='poll_query')return {summary:{count:rows.length}}
+      if(command==='query_page'||command==='query_window')return {rows}
+    }}}
+  },samples)
+  await page.goto(server.resolvedUrls.local[0])
+  await page.locator('.event').first().click()
+  return page.locator('.details')
+}
+
+test('混合响应内嵌 XML：保留文本、属性和外层 JSON，可单独复制',async({page})=>{
+  const report='<REPORT NAME="测试 > A &amp; B"><ITEM_0><TEXT>  中文\n第二行 </TEXT><EMPTY/></ITEM_0><NOTE>前<b/> 后</NOTE><!-- >< --><X><![CDATA[><\n]]></X><script>ignore()</script></REPORT>'
+  const raw='2026-12-24 15:39:04,517 INFO ID:49 Time:66 Res:'+JSON.stringify({StatusCode:200,Data:report,ErrorCode:null})
+  const details=await openXmlLogs(page,[raw,report])
+  const xml=details.locator('.embedded-xml')
+  await expect(details.locator('.payload-header')).toContainText('Time:66 Res:')
+  await expect(xml.locator('summary')).toHaveText('"Data": 内嵌 XML · REPORT')
+  await expect(xml.locator('pre')).toBeVisible()
+  const expected=`<REPORT NAME="测试 > A &amp; B">
+  <ITEM_0>
+    <TEXT>  中文
+第二行 </TEXT>
+    <EMPTY/>
+  </ITEM_0>
+  <NOTE>前<b/> 后</NOTE>
+  <!-- >< -->
+  <X><![CDATA[><
+]]></X>
+  <script>ignore()</script>
+</REPORT>`
+  expect(await xml.locator('pre').textContent()).toBe(expected)
+  await expect(xml.locator('.syntax-attribute')).toHaveText('"测试 > A &amp; B"')
+  await expect(details.locator('script')).toHaveCount(0)
+  await xml.getByText('复制 XML').click()
+  expect(await page.evaluate(()=>window.copied)).toBe(expected)
+  await details.getByText('复制格式化内容').click()
+  expect(JSON.parse((await page.evaluate(()=>window.copied)).split('Res:')[1])).toEqual({StatusCode:200,Data:report,ErrorCode:null})
+  await details.getByText('原始文本').click()
+  expect(await details.locator('.formatted-preview').textContent()).toBe(raw)
+  await details.getByText('树形视图').click()
+  await xml.locator('summary').press('Enter')
+  await expect(xml.locator('pre')).toBeVisible()
+  await page.locator('.event').nth(1).click()
+  expect(await details.locator('pre[data-format=xml]').textContent()).toBe(expected)
+})
+
+test('大响应的 XML 分页显示，复制包含尚未加载的末尾节点',async({page})=>{
+  const items=Array.from({length:700},(_,i)=>`<ITEM id="${i}">${'位置'.repeat(42)}</ITEM>`)
+  const report='<REPORT>'+items.join('')+'</REPORT>'
+  const details=await openXmlLogs(page,['INFO Res:'+JSON.stringify({StatusCode:200,Data:report})])
+  const xml=details.locator('.json-tree .embedded-xml')
+  const pre=xml.locator('pre')
+  await expect(pre).toBeVisible()
+  await expect(pre).toContainText(items[198])
+  await expect(pre).not.toContainText(items[199])
+  await xml.getByRole('button',{name:/加载更多/}).click()
+  await expect(pre).toContainText(items[398])
+  await xml.locator('summary').click()
+  await expect(pre).toBeHidden()
+  await xml.locator('summary').click()
+  await expect(pre).toContainText(items[398])
+  await xml.getByText('复制 XML').click()
+  expect(await page.evaluate(()=>window.copied)).toContain(items.at(-1)+'\n</REPORT>')
+})
+
+test('纯 JSON、转义标签、数组和嵌套字符串支持 XML，非完整文档保留原值',async({page})=>{
+  const valid='<?xml version="1.0"?><r:root xmlns:r="urn:test"><节点/></r:root>'
+  const invalid=['<a><b></a>','<REPORT>','<a/><b/>','x < y','<?xml version="1.0"?><!DOCTYPE a><a/>']
+  const raw=JSON.stringify({Data:'\n'+valid}).replaceAll('<','\\u003C')
+  const details=await openXmlLogs(page,[raw,JSON.stringify(['<ok/>',JSON.stringify({value:valid})]),JSON.stringify(invalid)])
+  await expect(details.locator('.embedded-xml summary')).toContainText('r:root')
+  await expect(details.locator('.embedded-xml pre')).toContainText('<节点/>')
+  await page.locator('.event').nth(1).click()
+  await expect(details.locator('.embedded-xml summary')).toHaveCount(2)
+  const nested=details.locator('.embedded-json .embedded-xml')
+  await nested.locator('summary').click()
+  await expect(nested.locator('pre')).toBeVisible()
+  await page.locator('.event').nth(2).click()
+  await expect(details.locator('.embedded-xml')).toHaveCount(0)
+  expect(JSON.parse(await details.locator('.formatted-preview').textContent())).toEqual(invalid)
+})
+
 test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{
   await page.addInitScript(()=>{
     const row={id:1,line:1,end:1,raw:'{"level":"INFO","service":"api","message":"hello"}',level:'INFO',service:'api',message:'hello',time:'',fields:{service:'api',message:'hello'}}

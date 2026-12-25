@@ -1,6 +1,8 @@
 import React,{useState} from 'react'
 import {copyToClipboard} from './Tools'
 import {Paint} from './Highlights'
+import {EmbeddedXml} from './FormattedPreview'
+import {parseXml} from './xmlPreview'
 
 function element(node,depth=0){
   if(depth>64)throw Error()
@@ -8,7 +10,8 @@ function element(node,depth=0){
   for(const attr of node.attributes)values['@'+attr.name]=attr.value
   for(const child of node.children){
     const key=child.nodeName,value=element(child,depth+1)
-    if(Object.hasOwn(values,key))values[key]=[...[values[key]].flat(),value]
+    if(Array.isArray(values[key]))values[key].push(value)
+    else if(Object.hasOwn(values,key))values[key]=[values[key],value]
     else values[key]=value
   }
   const text=Array.from(node.childNodes).filter(item=>[3,4].includes(item.nodeType)).map(item=>item.textContent).join('').trim()
@@ -19,10 +22,8 @@ function element(node,depth=0){
 export function parseTree(raw){
   try{
     if(/^\s*[\[{]/.test(raw))return JSON.parse(raw)
-    if(!/^\s*</.test(raw)||/<!DOCTYPE/i.test(raw))return null
-    const doc=new DOMParser().parseFromString(raw,'application/xml')
-    if(doc.querySelector('parsererror'))return null
-    return {[doc.documentElement.nodeName]:element(doc.documentElement)}
+    const xml=parseXml(raw)
+    return xml?{[xml.root.nodeName]:element(xml.root)}:null
   }catch{return null}
 }
 function Node({name,value,path,depth,max,filter,addColumn,query,fields}){
@@ -30,6 +31,7 @@ function Node({name,value,path,depth,max,filter,addColumn,query,fields}){
   const [limit,show]=useState(100)
   const [nested,parse]=useState(false)
   const [copied,setCopied]=useState(false)
+  const xml=React.useMemo(()=>parseXml(value),[value])
   const inner=typeof value==='string'&&/^\s*[\[{]/.test(value)&&parseTree(value)
   const shown=nested?inner:value
   const object=shown!==null&&typeof shown==='object'
@@ -39,7 +41,9 @@ function Node({name,value,path,depth,max,filter,addColumn,query,fields}){
   const searchable=field&&(!fields||Object.hasOwn(fields,field))
   return <li>
     <div className="tree-row" tabIndex={0}>
-      {object?<button aria-expanded={open} onClick={()=>toggle(!open)}>{open?'▾':'▸'} {name} ({entries.length})</button>:<span><span className="json-key">{name}</span>: <Paint text={JSON.stringify(value)}/></span>}
+      {object?<button aria-expanded={open} onClick={()=>toggle(!open)}>{open?'▾':'▸'} {name} ({entries.length})</button>
+        :xml?<EmbeddedXml xml={xml} label={<span className="json-key">{name}: </span>} initiallyOpen={depth===1&&xml.text.length>16384}/>
+        :<span><span className="json-key">{name}</span>: <Paint text={JSON.stringify(value)}/></span>}
       {inner&&<button onClick={()=>{parse(!nested);toggle(true)}}>{nested?'查看原字符串':'解析内嵌 JSON'}</button>}
       {filter&&<span className="node-actions">
         <button title={path} onClick={async()=>setCopied(await copyToClipboard(path)&&'path')}>{copied==='path'?'已复制':'复制路径'}</button>
