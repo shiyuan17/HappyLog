@@ -4,18 +4,22 @@ import {
   IconDatabase,IconChevronDown,IconChevronLeft,IconChevronRight,IconChevronUp,IconFileText,IconBraces,IconBrandWindows,
   IconArrowDown,IconArrowUp,IconPlus,IconFolderOpen,IconMoon,IconSun,IconSearch,IconFilter,IconClock,IconTable,
   IconTerminal2,IconLineHeight,IconColumns,IconDownload,IconX,IconPlayerPause,IconActivityHeartbeat,IconCheck,
-  IconFocus2,IconHistory,IconAlertCircle,IconBolt,IconStar,IconSettings2,IconRoute
+  IconFocus2,IconHistory,IconAlertCircle,IconBolt,IconStar,IconSettings2,IconRoute,IconLayersSubtract
 } from '@tabler/icons-react';
 import {demo,demoFiles,time,date,duration,formatNumber as fmt,raw,liveRow,readText} from './data';
 import {Bookmark,Button,Choice,Clusters,Inspector,Level,Modal,Timeline} from './Panels';
 import mark from './mark.svg';
 import './workbench.css';
+import {Dedup,previewRows} from './Dedup';
 
 const layouts={A:'日志工作区',B:'专注阅读',C:'异常排查'};
 const startLayout=location.hash.slice(1)||new URLSearchParams(location.search).get('variant');
 const defaultLayout=Object.hasOwn(layouts,startLayout)?startLayout:'A';
-const showSwitcher=import.meta.env.DEV||import.meta.env.MODE==='prototype';
+const preview=startLayout==='dedup';
+const showSwitcher=!preview&&(import.meta.env.DEV||import.meta.env.MODE==='prototype');
 const navigation=[['日志浏览',IconListDetails],['异常聚类',IconStack2],['调用分析',IconChartBar],['我的书签',IconBookmark]];
+if(preview)navigation.push(['日志去重',IconLayersSubtract]);
+const example=preview?previewRows(demo):demo;
 const quick=[['错误与异常',IconAlertCircle,row=>row.level==='ERROR'],['慢 SQL',IconDatabase,row=>row.kind==='sql'&&row.ms>=500],['慢接口',IconBolt,row=>row.kind==='http'&&row.ms>=1000]];
 const views=[['表格',IconTable],['原文',IconTerminal2],['键值',IconListDetails]];
 const labels={ts:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',status:'状态码',file:'来源',route:'请求',ms:'耗时'};
@@ -47,19 +51,19 @@ function Statistics({rows,kind}){
 
 export function Workbench(){
   const [variant,layout]=useState(defaultLayout);
-  const [mode,section]=useState(variant==='C'?1:0),[kind,analyze]=useState('sql');
+  const [mode,section]=useState(preview?4:variant==='C'?1:0),[kind,analyze]=useState('sql');
   const [view,display]=useState(variant==='B'?1:0);
   const [dark,theme]=useState(variant==='B'),[compact,density]=useState(false);
   const [collapsed,collapse]=useState(false),[drawer,expand]=useState(false);
   const [visible,show]=useState(columns),[dialog,modal]=useState(''),[pop,popup]=useState('');
-  const [rows,load]=useState(demo),[extra,append]=useState([]),[live,follow]=useState(false);
+  const [rows,load]=useState(example),[extra,append]=useState([]),[live,follow]=useState(false);
   const [selected,select]=useState(variant==='B'?demo[1]:null),[tab,setTab]=useState(variant==='B'?'同请求':'详情');
   const [marks,markRows]=useState([1,7,18]),[notes,annotate]=useState({});
   const [query,apply]=useState(empty),[page,paginate]=useState(0),[sort,order]=useState(defaultSort);
   const [history,remember]=useState([]),[saved,save]=useState([]),[cluster,group]=useState(null);
   const [notice,toast]=useState(''),[drag,drop]=useState(false);
   const search=useRef(),input=useRef(),timer=useRef(),sequence=useRef(0),list=useRef();
-  const demoMode=rows===demo;
+  const demoMode=rows===example;
   function notify(message){toast(message);clearTimeout(timer.current);timer.current=setTimeout(()=>toast(''),2200)}
   function close(){popup('');modal('');expand(false)}
   function inspect(row,name='详情'){select(row);setTab(name);follow(false);close()}
@@ -69,7 +73,7 @@ export function Workbench(){
   function navigate(next){
     reset();close();group(null);section(next);follow(false);
     order(next===2?{key:'ms',desc:true}:defaultSort);
-    apply(next===3?empty:{...query,quick:null,levels:next===1?[]:query.levels});
+    apply(next===3?empty:{...query,quick:next===4||mode===4&&next===0?query.quick:null,levels:next===1?[]:query.levels});
     if(next===2)display(0);
   }
   function cycle(direction){
@@ -192,10 +196,10 @@ export function Workbench(){
         return;
       }
       if(command&&event.key==='k'){event.preventDefault();search.current.focus();return}
-      if(command&&event.key==='g'&&mode!==1){event.preventDefault();modal('跳转到记录');return}
+      if(command&&event.key==='g'&&mode!==1&&mode!==4){event.preventDefault();modal('跳转到记录');return}
       if(event.target.closest('input,textarea,select,[contenteditable]'))return;
       if(showSwitcher&&['ArrowLeft','ArrowRight'].includes(event.key))cycle(event.key==='ArrowLeft'?-1:1);
-      if(mode===1)return;
+      if(mode===1||mode===4)return;
       if(event.key==='F8'){event.preventDefault();nextError(event.shiftKey?-1:1)}
       if(['ArrowUp','ArrowDown'].includes(event.key)){
         event.preventDefault();const delta=event.key==='ArrowUp'?-1:1;
@@ -212,8 +216,11 @@ export function Workbench(){
   const toggleLevel=level=>change({levels:toggle(query.levels,level)});
   const launch=()=>input.current.click();
   const brand=<div className="brand"><img src={mark} alt=""/>HappyLog</div>;
-  const nav=navigation.map(([label,Icon],index)=><button key={label} className={mode===index?'chosen':''} onClick={()=>navigate(index)}>
-    <Icon/>{label}{index===3&&<small>{marks.length}</small>}</button>);
+  const nav=(preview?[0,4,1,2,3]:[0,1,2,3]).map(index=>{
+    const [label,Icon]=navigation[index];
+    return <button key={label} className={mode===index?'chosen':''} onClick={()=>navigate(index)}>
+    <Icon/>{label}{index===3&&<small>{marks.length}</small>}</button>;
+  });
   const settings=<><Button label="键盘快捷键" icon={IconKeyboard} onClick={()=>modal('键盘快捷键')}/><Button label={dark?'浅色模式':'深色模式'} icon={dark?IconSun:IconMoon} onClick={()=>theme(!dark)}/></>;
   const sidebar=<aside className={'sidebar '+(drawer?'expanded':'')}>
     <header>{brand}<Button label="收起侧栏" icon={IconLayoutSidebar} onClick={()=>{if(drawer)expand(false);else collapse(true)}}/></header>
@@ -318,8 +325,8 @@ export function Workbench(){
         <h1>{title}</h1>
         <div className="actions">
           {demoMode?<button className={'live '+(live?'chosen':'')} aria-label="实时跟随" title="模拟日志流" onClick={()=>{if(!live){navigate(0);apply(empty)}follow(!live)}}>
-            {live?<IconPlayerPause/>:<IconActivityHeartbeat/>}<span>{live?'暂停跟随':'实时跟随'}</span></button>:<button onClick={()=>replace(demo)}>返回示例</button>}
-          <em/><button className="outline" aria-label="导出" disabled={!filtered.length} onClick={()=>modal('导出日志')}><IconDownload/><span>导出</span></button>
+            {live?<IconPlayerPause/>:<IconActivityHeartbeat/>}<span>{live?'暂停跟随':'实时跟随'}</span></button>:<button onClick={()=>replace(example)}>返回示例</button>}
+          <em/>{mode===4?<button className="outline" onClick={()=>navigate(0)}><IconListDetails/>原始列表</button>:<button className="outline" aria-label="导出" disabled={!filtered.length} onClick={()=>modal('导出日志')}><IconDownload/><span>导出</span></button>}
           <button className="primary" aria-label="打开日志" onClick={launch}><IconFolderOpen/><span>打开日志</span></button>
         </div>
       </header>
@@ -329,14 +336,14 @@ export function Workbench(){
           {chips.length>0&&<div className="chips">{chips.map(([label,remove])=><button key={label} onClick={remove}>{label}<IconX/></button>)}<button onClick={clear}>清空</button></div>}
           {mode===0&&range&&variant!=='B'&&<Timeline rows={filtered} counts={counts} selected={query.levels} toggle={toggleLevel} domain={range} choose={value=>change({range:value})}/>}
           {mode===2&&<><nav className="calls">{[['sql','SQL 分析',IconDatabase],['http','接口分析',IconRoute]].map(([key,name,Icon])=><button className={kind===key?'chosen':''} key={key} onClick={()=>{analyze(key);reset()}}><Icon/>{name}</button>)}</nav><Statistics rows={filtered} kind={kind}/></>}
-          {mode===1?<Clusters rows={filtered} inspect={inspect} open={members=>{navigate(0);group(new Set(members.map(row=>row.id)))}}/>:<>{controls}{table}</>}
+          {mode===4?<Dedup rows={filtered} inspect={inspect} clear={clear} domain={range} choose={range=>change({range})}/>:mode===1?<Clusters rows={filtered} inspect={inspect} open={members=>{navigate(0);group(new Set(members.map(row=>row.id)))}}/>:<>{controls}{table}</>}
         </div>
         {detail}
       </div>
       <footer className="status">
         <span className="state"><i/>{live?'跟随中':'就绪'}</span><em/><span>{files.length-query.hidden.length} 个来源</span>
         {demoMode&&<small>示例数据</small>}{range&&<time>{date(range[0])}　{time(range[0],false)} – {time(range[1],false)}</time>}
-        {mode!==1&&<div className="paging">
+        {mode!==1&&mode!==4&&<div className="paging">
           <button onClick={()=>modal('跳转到记录')}>{filtered.length?fmt(current*pageSize+1):0}–{fmt(current*pageSize+items.length)} / {fmt(filtered.length)}</button>
           <Button label="上一页" icon={IconChevronLeft} disabled={!current} onClick={()=>turn(-1)}/>
           <Button label="下一页" icon={IconChevronRight} disabled={current===pages-1} onClick={()=>turn(1)}/>

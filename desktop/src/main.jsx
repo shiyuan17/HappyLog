@@ -38,6 +38,7 @@ const Providers=lazy(()=>import('./Providers'))
 const AiAssistant=lazy(()=>import('./AiAssistant'))
 const Compare=lazy(()=>import('./Compare'))
 const Clusters=lazy(()=>import('./Clusters'))
+const Dedup=lazy(()=>import('./Dedup'))
 const Rules=lazy(()=>import('./Rules'))
 const Scenarios=lazy(()=>import('./Scenarios'))
 const Timeline=lazy(()=>import('./Timeline'))
@@ -1082,7 +1083,7 @@ function App({settings,saveSettings}){
     ['粘贴日志',showPaste,'Ctrl/⌘+V','Ctrl+V'],['新建标签页',newTab],['切换主题',toggleTheme],
     ['切换中英文',()=>saveSettings({language:settings.language==='zh-CN'?'en-US':'zh-CN'}).catch(reason=>warn(String(reason))),'','语言 简体中文'],
     ['扩展日志源',panel('providers'),'','docker kubernetes k8s ssh 系统日志'],['AI 排障助手',panel('ai'),'','ollama openai'],
-    ['排障模板',panel('scenarios')],['并排阅读',panel('parallel')],['复现标记',panel('markers')],['来源分组',panel('groups')],['日志对比',panel('compare')],['调用分析',()=>setAnalysis('')],['异常聚类',panel('clusters')],['高亮规则',panel('highlights')],
+    ['排障模板',panel('scenarios')],['并排阅读',panel('parallel')],['复现标记',panel('markers')],['来源分组',panel('groups')],['日志对比',panel('compare')],['调用分析',()=>setAnalysis('')],['日志去重',panel('dedup')],['异常聚类',panel('clusters')],['高亮规则',panel('highlights')],
     ['导出与存储',prepareExport],['全局设置',panel('settings')],['快捷键帮助',panel('shortcuts'),'?'],['清空查询',()=>{search.setEdits(null);search.clear()}],
     ['最近打开',panel('recent')],['重命名标签页',()=>setRename(tabs?.sessions.find(item=>item.id===tabs.active))],
     ['关闭标签页',()=>tabs&&session('close_session',{id:tabs.active})]
@@ -1173,6 +1174,7 @@ function App({settings,saveSettings}){
           tabbar={tabbar} focused={focus} exit={focusReading}
           analysis={<>
             <button disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}><IconChartBar/>{t('调用分析')}</button>
+            <button disabled={!!search.progress||unavailable} onClick={panel('dedup')}><IconCopy/>{t('日志去重')}</button>
             <button disabled={!!search.progress||unavailable} onClick={panel('clusters')}><IconFiles/>{t('异常聚类')}</button>
             <button onClick={panel('compare')}><IconColumns/>{t('对比')}</button>
             <button onClick={panel('timeline')}><IconHistory/>{t('故障时间线')}</button>
@@ -1360,7 +1362,8 @@ function App({settings,saveSettings}){
       </form>
     </Panel>}
     {tool==='compare'&&<Compare files={files} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={locateRecord}/>}
-    {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
+    {tool==='clusters'&&<Clusters query={applied} files={subset} close={closeTool}/>}
+    {tool==='dedup'&&<Dedup query={applied} files={subset} close={closeTool}/>}
     {tool==='workspace'&&<Panel title={t('管理工作区')} close={()=>setTool('')}>
       {recent.length>0&&<RecentList {...recentProps}/>}
       <div className="workspace-actions">

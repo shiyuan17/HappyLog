@@ -1,17 +1,30 @@
 use crate::{Event, Library, Result, masked};
 use regex::Regex;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::LazyLock,
 };
 
-pub fn init(db: &Connection) -> rusqlite::Result<()> {
+pub fn init(db: &Connection, settings: &Settings) -> rusqlite::Result<()> {
     db.execute_batch(
-        "CREATE TABLE patterns(service TEXT,label TEXT);
+        "CREATE TABLE patterns(service TEXT,label TEXT,signature TEXT,level TEXT);
     CREATE TABLE members(pattern,source,line,offset,stamp,trace);",
-    )
+    )?;
+    if settings.dedup().is_some() {
+        db.execute_batch(
+            "CREATE UNIQUE INDEX by_message ON patterns(service,level,signature,label)",
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dedup {
+    Template,
+    Message,
 }
 
 #[derive(serde::Deserialize)]
@@ -29,17 +42,25 @@ pub enum Settings {
         normalize: Option<bool>,
         scope: Option<Scope>,
         similarity: Option<f64>,
+        dedup: Option<Dedup>,
     },
 }
 impl Settings {
+    fn dedup(&self) -> Option<&Dedup> {
+        match self {
+            Self::Options { dedup, .. } => dedup.as_ref(),
+            Self::Legacy(_) => None,
+        }
+    }
     pub fn all(&self) -> bool {
-        matches!(
-            self,
-            Self::Options {
-                scope: Some(Scope::All),
-                ..
-            }
-        )
+        self.dedup().is_some()
+            || matches!(
+                self,
+                Self::Options {
+                    scope: Some(Scope::All),
+                    ..
+                }
+            )
     }
     fn threshold(&self) -> Option<f64> {
         match self {
@@ -54,6 +75,102 @@ impl Settings {
             } => Some(value.clamp(0., 1.)),
             _ => Some(0.5),
         }
+    }
+}
+
+static VOLATILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?ix)
+        \b((?:trace(?:[_-]?id)?|request[_-]?id|span(?:[_-]?id)?)\s*[:=]\s*["']?)[a-z0-9_.-]+\b
+        | ((?:\b(?:duration|elapsed|took)(?:_?ms)?\b|耗时)\s*[:=]?\s*)\d+(?:\.\d+)?(?:ms|s|us|µs|ns|毫秒|秒)?\b
+        | (\bcost\b\s*[:=]?\s*)\d+(?:\.\d+)?(?:ms|s|us|µs|ns|毫秒|秒)\b"#,
+    )
+    .unwrap()
+});
+
+fn without_timestamp<'a>(event: &Event, message: &'a str) -> &'a str {
+    if event.time.is_empty() || event.order.is_none() {
+        return message;
+    }
+    let trimmed = message.trim_start();
+    let rest = if let Some(bracketed) = trimmed.strip_prefix('[') {
+        bracketed
+            .strip_prefix(&event.time)
+            .and_then(|suffix| suffix.strip_prefix(']'))
+    } else {
+        trimmed
+            .strip_prefix(&event.time)
+            .filter(|suffix| suffix.starts_with(char::is_whitespace))
+    };
+    rest.map(str::trim_start)
+        .filter(|suffix| !suffix.is_empty())
+        .unwrap_or(message)
+}
+
+impl Dedup {
+    fn label(&self, event: &Event) -> (String, String) {
+        let mut label = String::new();
+        let mut boundaries = Vec::new();
+        let mut message = if event.raw.contains('\n')
+            && event.raw.lines().next() == Some(event.message.as_str())
+        {
+            event.raw.as_str()
+        } else {
+            event.message.as_str()
+        };
+        if matches!(self, Self::Template) {
+            message = without_timestamp(event, message);
+            let mut start = 0;
+            for captures in VOLATILE.captures_iter(message) {
+                let prefix = captures.iter().skip(1).flatten().next().unwrap();
+                label.push_str(&message[start..prefix.end()]);
+                boundaries.push(label.len());
+                label.push_str("<*>");
+                start = captures.get(0).unwrap().end();
+            }
+            message = &message[start..];
+        }
+        label.push_str(message);
+        for (name, value) in &event.fields {
+            if matches!(
+                name.to_ascii_lowercase().as_str(),
+                "kind"
+                    | "method"
+                    | "route"
+                    | "status"
+                    | "statuscode"
+                    | "status_code"
+                    | "error.code"
+                    | "errorcode"
+                    | "error_code"
+                    | "code"
+                    | "error.type"
+                    | "exception.type"
+                    | "exceptiontype"
+                    | "exception_type"
+            ) || (name.eq_ignore_ascii_case("path") && !event.fields.contains_key("route"))
+            {
+                boundaries.push(label.len());
+                label.push_str(&format!(" · {name}={value}"));
+            }
+        }
+        (label, format!("{boundaries:?}"))
+    }
+
+    fn pattern(&self, db: &Connection, event: &Event) -> rusqlite::Result<i64> {
+        let (label, signature) = self.label(event);
+        let key = params![event.service, event.level, signature, label];
+        if let Some(id) = db
+            .prepare_cached(
+                "SELECT rowid FROM patterns WHERE service=? AND level=? AND signature=? AND label=?",
+            )?
+            .query_row(key, |row| row.get(0))
+            .optional()?
+        {
+            return Ok(id);
+        }
+        db.prepare_cached("INSERT INTO patterns(service,level,signature,label) VALUES(?,?,?,?)")?
+            .insert(key)
     }
 }
 
@@ -122,10 +239,32 @@ impl Drain {
         event: &Event,
         settings: &Settings,
     ) -> rusqlite::Result<()> {
+        let id = if let Some(mode) = settings.dedup() {
+            mode.pattern(db, event)?
+        } else {
+            self.cluster(db, event, settings)?
+        };
+        db.prepare_cached("INSERT INTO members VALUES(?,?,?,?,?,nullif(?,''))")?
+            .execute(params![
+                id,
+                index,
+                event.line,
+                event.offset,
+                event.order,
+                event.trace
+            ])?;
+        Ok(())
+    }
+    fn cluster(
+        &mut self,
+        db: &Connection,
+        event: &Event,
+        settings: &Settings,
+    ) -> rusqlite::Result<i64> {
         let threshold = settings.threshold();
         let (label, signature) = normalized(event, threshold.is_some());
         let insert_pattern = |label: &str| {
-            db.prepare_cached("INSERT INTO patterns VALUES(?,?)")?
+            db.prepare_cached("INSERT INTO patterns(service,label) VALUES(?,?)")?
                 .insert(params![event.service, label])
         };
         let id = if let Some(threshold) = threshold {
@@ -179,16 +318,7 @@ impl Drain {
                 }
             }
         };
-        db.prepare_cached("INSERT INTO members VALUES(?,?,?,?,?,nullif(?,''))")?
-            .execute(params![
-                id,
-                index,
-                event.line,
-                event.offset,
-                event.order,
-                event.trace
-            ])?;
-        Ok(())
+        Ok(id)
     }
 }
 pub fn finish(db: &Connection) -> rusqlite::Result<usize> {
@@ -240,9 +370,19 @@ impl Library {
                 });
                 return Ok(Value::Array(trend.collect()));
             }
-            let mut statement=db.prepare("SELECT pattern,service,label,total,first,last,traces,(SELECT min(rowid)-1 FROM ranked WHERE ranked.pattern=groups.pattern)
+            let mut statement=db.prepare("SELECT pattern,service,label,total,first,last,traces,(SELECT min(rowid)-1 FROM ranked WHERE ranked.pattern=groups.pattern),level
                 FROM groups JOIN patterns ON patterns.rowid=pattern WHERE groups.rowid>? ORDER BY groups.rowid LIMIT 32")?;
-            let rows=statement.query_map([start],|row|Ok(json!({"id":row.get::<_,usize>(0)?,"service":row.get::<_,String>(1)?,"message":row.get::<_,String>(2)?,"total":row.get::<_,usize>(3)?,"first":row.get::<_,Option<i64>>(4)?,"last":row.get::<_,Option<i64>>(5)?,"traces":row.get::<_,usize>(6)?,"start":row.get::<_,usize>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let rows = statement
+                .query_map([start], |row| {
+                    Ok(json!({
+                        "id":row.get::<_,usize>(0)?, "service":row.get::<_,String>(1)?,
+                        "message":row.get::<_,String>(2)?, "total":row.get::<_,usize>(3)?,
+                        "first":row.get::<_,Option<i64>>(4)?, "last":row.get::<_,Option<i64>>(5)?,
+                        "traces":row.get::<_,usize>(6)?, "start":row.get::<_,usize>(7)?,
+                        "level":row.get::<_,Option<String>>(8)?
+                    }))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!(rows))
         })();
         page.map(masked).map_err(|error| error.to_string())

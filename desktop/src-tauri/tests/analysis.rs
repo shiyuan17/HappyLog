@@ -353,6 +353,120 @@ fn exact_clusters_deduplicate_within_service() {
 }
 
 #[test]
+fn dedup_groups_filtered_messages_across_pages_without_losing_members() {
+    let mut library = Library::default();
+    let mut logs = (0..70)
+        .map(|index| {
+            format!(
+                "2026-01-02T10:21:06.{index:03}Z INFO sync trace=A{index} took={index}ms status=200"
+            )
+        })
+        .collect::<Vec<_>>();
+    logs.push("INFO ignored".into());
+    logs.push("INFO sync failed".into());
+    library.add_paste(None, logs.join("\n")).unwrap();
+    let (report, rows) = run(
+        &mut library,
+        1,
+        json!({"text":"sync","cluster":{"dedup":"template"}}),
+    );
+    assert_eq!(report["count"], 71);
+    assert_eq!(report["groups"], 2);
+    assert_eq!(report["repeated"], 1);
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    assert_eq!(groups[0]["total"], 70);
+    assert_eq!(groups[0]["level"], "INFO");
+    assert_eq!(groups[0]["traces"], 70);
+    assert_eq!(groups[1]["start"], 70);
+    assert!(rows[0]["raw"].as_str().unwrap().contains("trace=A69"));
+    let tail = library.query_page(1, 64, None).unwrap();
+    assert!(
+        tail["rows"][5]["raw"]
+            .as_str()
+            .unwrap()
+            .contains("trace=A0 ")
+    );
+    assert_eq!(tail["rows"][6]["raw"], "INFO sync failed");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dedup.json");
+    assert_eq!(library.export_analysis(1, &path, "json").unwrap(), 2);
+    let exported: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(exported["rows"][0]["level"], "INFO");
+    assert_eq!(exported["rows"][0]["total"], 70);
+    let (exact, _) = run(
+        &mut library,
+        2,
+        json!({"text":"sync","cluster":{"dedup":"message"}}),
+    );
+    assert_eq!(exact["groups"], 71);
+    assert_eq!(exact["repeated"], 0);
+}
+
+#[test]
+fn repeated_groups_are_a_contiguous_prefix_across_pages() {
+    let mut library = Library::default();
+    let logs = (0..40)
+        .map(|index| format!("INFO job {index}"))
+        .collect::<Vec<_>>();
+    library.add_paste(None, logs.join("\n")).unwrap();
+    library.add_paste(None, logs[..33].join("\n")).unwrap();
+    let (report, _) = run(&mut library, 1, json!({"cluster":{"dedup":"template"}}));
+    assert_eq!(report["groups"], 40);
+    assert_eq!(report["repeated"], 33);
+    let page = library.cluster_page(1, 32, None).unwrap();
+    assert_eq!(page[0]["total"], 2);
+    assert_eq!(page[0]["start"], 64);
+    assert_eq!(page[1]["total"], 1);
+}
+
+#[test]
+fn dedup_keeps_amounts_stacks_and_literal_placeholders_distinct() {
+    let mut library = Library::default();
+    let logs = [
+        "[2026-01-02T10:21:06Z] ERROR payment trace=A cost=20\n    at pay",
+        "[2026-01-02T10:21:07Z] ERROR payment trace=B cost=20\n    at pay",
+        "[2026-01-02T10:21:08Z] ERROR payment trace=C cost=30\n    at pay",
+        "[2026-01-02T10:21:09Z] ERROR payment trace=D cost=20\n    at refund",
+        "[2026-01-02T10:21:10Z] ERROR payment trace=<*> cost=20\n    at pay",
+    ];
+    library.add_paste(None, logs.join("\n")).unwrap();
+    let (report, _) = run(&mut library, 1, json!({"cluster":{"dedup":"template"}}));
+    assert_eq!(report["count"], 5);
+    assert_eq!(report["groups"], 4);
+    assert_eq!(library.cluster_page(1, 0, None).unwrap()[0]["total"], 2);
+}
+
+#[test]
+fn dedup_preserves_diagnostic_and_business_differences() {
+    let mut library = Library::default();
+    let original = json!({"service":"api","level":"WARN","message":"同步失败 requestId=r1 订单 42","status":500,"method":"GET","path":"/orders","errorCode":"E1","exceptionType":"Timeout"});
+    let mut logs = vec![original.to_string(), original.to_string()];
+    for (key, value) in [
+        ("message", json!("同步失败 requestId=r2 订单 42")),
+        ("message", json!("同步成功 requestId=r1 订单 42")),
+        ("message", json!("同步失败 requestId=r1 订单 43")),
+        ("service", json!("db")),
+        ("level", json!("ERROR")),
+        ("status", json!(503)),
+        ("method", json!("POST")),
+        ("path", json!("/refunds")),
+        ("errorCode", json!("E2")),
+        ("exceptionType", json!("Rejected")),
+    ] {
+        let mut changed = original.clone();
+        changed[key] = value;
+        logs.push(changed.to_string());
+    }
+    library.add_paste(None, logs.join("\n")).unwrap();
+    for (token, mode, expected) in [(1, "template", 3), (2, "message", 2)] {
+        let (report, _) = run(&mut library, token, json!({"cluster":{"dedup":mode}}));
+        assert_eq!(report["groups"], 13 - expected);
+        let groups = library.cluster_page(token, 0, None).unwrap();
+        assert_eq!(groups[0]["total"], expected);
+    }
+}
+
+#[test]
 fn drain_scope_and_threshold() {
     let mut library = Library::default();
     library.add_paste(None,"ERROR download red failed 42ms\nERROR download blue failed 1.2s\nINFO ready\nERROR BadRequestException status=400\nERROR BadRequestException status=500".into()).unwrap();

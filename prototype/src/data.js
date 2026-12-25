@@ -114,7 +114,11 @@ export function readText(name,text) {
     const ms=num&&(num[2]||obj.duration_ms!=null)?+num[1]*({us:.001,s:1000}[num[2]]||1):null;
     const route=obj.route??message.match(/(?:GET|POST|DELETE|PUT|PATCH) \/\S+/)?.[0];
     const level=String(obj.level||raw.match(/\b(INFO|WARN|ERROR|DEBUG)\b/i)?.[0]||'UNKNOWN').toUpperCase();
+    const diagnostics=['method','statusCode','status_code','code','errorCode','error_code','exceptionType','exception_type']
+      .filter(key=>obj[key]!=null).map(key=>`${key}=${obj[key]}`);
+    if(!obj.route&&obj.path)diagnostics.push(`path=${obj.path}`);
     return [{file:name,raw,line:i+1,id:name+'/'+i,ts:isNaN(t)?null:t,level,service:obj.service||name.split('.')[0],
+      ...(diagnostics.length?{diagnostics}:{}),
       trace:obj.trace_id||obj.traceId||raw.match(/trace_?id[=: ]+([\w-]+)/i)?.[1],message,ms,route,status:obj.status,
       kind:route?'http':obj.sql||/\b(SELECT|UPDATE|INSERT INTO|DELETE FROM)\b/i.test(message)?'sql':obj.kind}];
   });
