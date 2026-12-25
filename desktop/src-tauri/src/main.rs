@@ -18,6 +18,8 @@ use std::{
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
 #[cfg(windows)]
+mod windows_picker;
+#[cfg(windows)]
 mod windows_startup;
 
 type Store = Mutex<SessionManager>;
@@ -643,15 +645,40 @@ fn import_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
 }
 
 #[tauri::command]
-async fn choose_folder(app: AppHandle) -> Result<Vec<u32>, String> {
-    let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("打开日志文件夹（含子文件夹）")
-        .pick_folder()
-        .await
-    else {
-        return Ok(vec![]);
+async fn choose_folder(window: tauri::WebviewWindow) -> Result<Vec<u32>, String> {
+    choose_logs(window, true).await
+}
+
+#[tauri::command]
+async fn choose(window: tauri::WebviewWindow) -> Result<Vec<u32>, String> {
+    choose_logs(window, false).await
+}
+
+async fn choose_logs(window: tauri::WebviewWindow, folder: bool) -> Result<Vec<u32>, String> {
+    #[cfg(windows)]
+    let paths = windows_picker::pick(&window, folder).await?;
+    #[cfg(not(windows))]
+    let paths = {
+        let picker = rfd::AsyncFileDialog::new().set_parent(&window);
+        let files = if folder {
+            picker
+                .set_title("打开日志文件夹（含子文件夹）")
+                .pick_folder()
+                .await
+                .map(|file| vec![file])
+        } else {
+            picker.set_title("打开日志").pick_files().await
+        };
+        files
+            .into_iter()
+            .flatten()
+            .map(|file| file.path().to_owned())
+            .collect::<Vec<_>>()
     };
-    tauri::async_runtime::spawn_blocking(move || import_paths(&app, vec![folder.path().to_owned()]))
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    tauri::async_runtime::spawn_blocking(move || import_paths(window.app_handle(), paths))
         .await
         .map_err(|error| error.to_string())
 }
@@ -688,20 +715,6 @@ async fn workspace(
     Ok(Some(
         serde_json::json!({"name": path.file_name().unwrap_or_default().to_string_lossy()}),
     ))
-}
-#[tauri::command]
-async fn choose(app: AppHandle) -> Result<Vec<u32>, String> {
-    let Some(files) = rfd::AsyncFileDialog::new()
-        .set_title("打开日志")
-        .pick_files()
-        .await
-    else {
-        return Ok(vec![]);
-    };
-    let paths = files.iter().map(|file| file.path().to_owned()).collect();
-    tauri::async_runtime::spawn_blocking(move || import_paths(&app, paths))
-        .await
-        .map_err(|error| error.to_string())
 }
 #[tauri::command]
 fn sample(app: AppHandle, state: State<Store>) -> Result<Vec<u32>, String> {

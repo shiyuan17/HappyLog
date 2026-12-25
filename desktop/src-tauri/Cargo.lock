@@ -1801,6 +1801,8 @@ dependencies = [
  "tempfile",
  "ureq",
  "url",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "zip",
  "zstd",
