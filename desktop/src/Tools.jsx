@@ -1,7 +1,8 @@
 import {useT,parseTime} from './i18n'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {IconX,IconCopy,IconCheck,IconGripVertical,IconPin,IconPinnedFilled,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
-import {FormattedPreview,formatHint} from './FormattedPreview'
+import {FormattedPreview} from './FormattedPreview'
+import {formatHint} from './previewModel'
 
 export function useDialog(close){
   const ref=useRef(null)

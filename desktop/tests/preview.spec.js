@@ -1,10 +1,30 @@
 import {} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
+import {previewDocument,formattedPayload} from '../src/previewModel.js'
 
 let server
 test.beforeAll(async()=>{server=await preview({preview:{host:'127.0.0.1',port:0}})})
 test.afterAll(async()=>{await server.close()})
+
+test('预览模型按 UTF-8 字节、深度和完整性回退，复制不改 XML 和数字',()=>{
+  for(const raw of ['界'.repeat(350000),'['.repeat(65)+']'.repeat(65)]){
+    expect(previewDocument(raw)).toMatchObject({kind:'text',fallbackReason:'size',display:raw})
+  }
+  for(const raw of ['<a><b></a>','<!DOCTYPE r><r/>','SELECT * FROM t WHERE a=\'unfinished']){
+    expect(previewDocument(raw)).toMatchObject({kind:'text',display:raw})
+  }
+  for(const text of ['a &amp; b',' x  y ','<![CDATA[><]]>','前<i/>后','  ','甲\n乙']){
+    const xml='<r><item>'+text+'</item></r>'
+    const formatted=previewDocument(xml).display
+    expect(formatted).toContain('<item>'+text+'</item>')
+    expect(previewDocument(formatted).display).toBe(formatted)
+    const model=previewDocument('INFO Res:  {"n":9007199254740993,"data":'+JSON.stringify(xml)+'}')
+    const copied=formattedPayload(model.payload)
+    expect(copied).toContain('9007199254740993')
+    expect(JSON.parse(copied.split('Res:')[1]).data).toBe(xml)
+  }
+})
 
 test('快捷筛选编辑只保存参数，重新打开后按需查询',async({page})=>{
   await page.setViewportSize({width:440,height:540})
@@ -200,10 +220,10 @@ test('内嵌 JSON 首次按需挂载，折叠保留节点和分页，切换记�
   await expect(numbers).toHaveCount(0)
 })
 
-async function openXmlLogs(page,samples){
-  await page.addInitScript(samples=>{
-    const rows=samples.map((raw,index)=>({id:1,line:index+1,end:index+1,raw,level:'INFO',message:'',time:'',fields:{}}))
-    const file={id:1,name:'mixed.log',path:'mixed.log',count:rows.length,encoding:'UTF-8',cached:true,done:true}
+async function openPreviewLogs(page,samples,format='',fields={}){
+  await page.addInitScript(({samples,format,fields})=>{
+    const rows=samples.map((raw,index)=>({id:1,line:index+1,end:index+1,raw,level:'INFO',message:'',time:'',fields}))
+    const file={id:1,name:'mixed.log',path:'mixed.log',rule:{format},count:rows.length,encoding:'UTF-8',cached:true,done:true}
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
     window.__TAURI__={core:{invoke:async(command,args)=>{
       if(command==='status')return {files:[file],warnings:[]}
@@ -211,7 +231,7 @@ async function openXmlLogs(page,samples){
       if(command==='poll_query')return {summary:{count:rows.length}}
       if(command==='query_page'||command==='query_window')return {rows}
     }}}
-  },samples)
+  },{samples,format,fields})
   await page.goto(server.resolvedUrls.local[0])
   await page.locator('.event').first().click()
   return page.locator('.details')
@@ -220,7 +240,7 @@ async function openXmlLogs(page,samples){
 test('混合响应内嵌 XML：保留文本、属性和外层 JSON，可单独复制',async({page})=>{
   const report='<REPORT NAME="测试 > A &amp; B"><ITEM_0><TEXT>  中文\n第二行 </TEXT><EMPTY/></ITEM_0><NOTE>前<b/> 后</NOTE><!-- >< --><X><![CDATA[><\n]]></X><script>ignore()</script></REPORT>'
   const raw='2026-12-24 15:39:04,517 INFO ID:49 Time:66 Res:'+JSON.stringify({StatusCode:200,Data:report,ErrorCode:null})
-  const details=await openXmlLogs(page,[raw,report])
+  const details=await openPreviewLogs(page,[raw,report])
   const xml=details.locator('.embedded-xml')
   await expect(details.locator('.payload-header')).toContainText('Time:66 Res:')
   await expect(xml.locator('summary')).toHaveText('"Data": 内嵌 XML · REPORT')
@@ -256,7 +276,7 @@ test('混合响应内嵌 XML：保留文本、属性和外层 JSON，可单独�
 test('大响应的 XML 分页显示，复制包含尚未加载的末尾节点',async({page})=>{
   const items=Array.from({length:700},(_,i)=>`<ITEM id="${i}">${'位置'.repeat(42)}</ITEM>`)
   const report='<REPORT>'+items.join('')+'</REPORT>'
-  const details=await openXmlLogs(page,['INFO Res:'+JSON.stringify({StatusCode:200,Data:report})])
+  const details=await openPreviewLogs(page,['INFO Res:'+JSON.stringify({StatusCode:200,Data:report})])
   const xml=details.locator('.json-tree .embedded-xml')
   const pre=xml.locator('pre')
   await expect(pre).toBeVisible()
@@ -276,7 +296,7 @@ test('纯 JSON、转义标签、数组和嵌套字符串支持 XML，非完整�
   const valid='<?xml version="1.0"?><r:root xmlns:r="urn:test"><节点/></r:root>'
   const invalid=['<a><b></a>','<REPORT>','<a/><b/>','x < y','<?xml version="1.0"?><!DOCTYPE a><a/>']
   const raw=JSON.stringify({Data:'\n'+valid}).replaceAll('<','\\u003C')
-  const details=await openXmlLogs(page,[raw,JSON.stringify(['<ok/>',JSON.stringify({value:valid})]),JSON.stringify(invalid)])
+  const details=await openPreviewLogs(page,[raw,JSON.stringify(['<ok/>',JSON.stringify({value:valid})]),JSON.stringify(invalid)])
   await expect(details.locator('.embedded-xml summary')).toContainText('r:root')
   await expect(details.locator('.embedded-xml pre')).toContainText('<节点/>')
   await page.locator('.event').nth(1).click()
@@ -287,6 +307,91 @@ test('纯 JSON、转义标签、数组和嵌套字符串支持 XML，非完整�
   await page.locator('.event').nth(2).click()
   await expect(details.locator('.embedded-xml')).toHaveCount(0)
   expect(JSON.parse(await details.locator('.formatted-preview').textContent())).toEqual(invalid)
+})
+
+test('XML 字段搜索和复制区分同名节点，预览字段不参与筛选',async({page})=>{
+  const details=await openPreviewLogs(page,[JSON.stringify({Data:'<REPORT><ITEM a="one"/><ITEM a="two"/></REPORT>'})])
+  await details.getByRole('button',{name:'XML 字段'}).click()
+  const tree=details.locator('.json-tree')
+  await tree.getByRole('searchbox').fill('two')
+  await expect(tree).toContainText('@a: "two"')
+  await expect(tree).not.toContainText('one')
+  await expect(tree.getByText('加入表格')).toHaveCount(0)
+  const path=tree.getByTitle('$.REPORT.ITEM[1].@a')
+  await path.locator('../..').hover()
+  await path.click()
+  expect(await page.evaluate(()=>window.copied)).toBe('$.REPORT.ITEM[1].@a')
+})
+
+test('SQL 折叠不拆引号、注释，键值重复保留并标记',async({page})=>{
+  const raw="INFO sql=SELECT 'from; where' FROM tasks WHERE id=:id; -- ok;\nSELECT 2"
+  const details=await openPreviewLogs(page,[raw,'level=ERROR count=12 msg="a b" count=13','request not found'])
+  await expect(details.locator('summary')).toHaveText(['SQL 1','SQL 2'])
+  expect(await details.locator('pre').first().textContent()).toBe("SELECT 'from; where'\nFROM tasks\nWHERE id=:id;")
+  await details.getByText('SQL 2').click()
+  await expect(details.locator('.syntax-comment')).toHaveText('-- ok;')
+  await details.getByText('原始文本').click()
+  expect(await details.locator('pre').textContent()).toBe(raw)
+  await page.locator('.event').nth(1).click()
+  await expect(details.locator('.json-key')).toHaveText(['level','count','msg','count'])
+  await expect(details).toContainText('重复键 · count')
+  await page.locator('.event').nth(2).click()
+  await expect(details.locator('pre[data-format=text]')).toHaveText('request not found')
+})
+
+for(const [format,delimiter] of [['csv',','],['tsv','\t']]){
+  test(format+' 正确处理引号、换行、空列和错误定位',async({page})=>{
+    const raw=['"a'+delimiter+'b"','"a""b"','"a\nb"',''].join(delimiter)+'\nc'
+    const invalid='c'+delimiter+'"a'
+    const details=await openPreviewLogs(page,[raw,invalid],format)
+    await expect(details.locator('tbody tr').first().locator('td')).toHaveText(['a'+delimiter+'b','a"b','a\nb',''])
+    await expect(details.locator('tr.danger th')).toHaveText('3')
+    await page.locator('.event').nth(1).click()
+    await expect(details).toContainText('引号异常 · 1:2')
+    expect(await details.locator('pre').textContent()).toBe(invalid)
+  })
+}
+
+test('Markdown 表格、嵌套任务和代码块按文本预览',async({page})=>{
+  const details=await openPreviewLogs(page,['|Name|Count|\n|---|---|\n|<img src="x">|2|\n- list\n  - [x] done\n```sql\nSELECT 1\n```'])
+  await expect(details.locator('td')).toHaveText(['<img src="x">','2'])
+  await expect(details.locator('img')).toHaveCount(0)
+  await expect(details.getByRole('checkbox')).toBeChecked()
+  await expect(details.locator('.code-language')).toHaveText('sql')
+  await expect(details.locator('.syntax-keyword')).toHaveText('SELECT')
+})
+
+test('解码结果显式复制、二次预览且不更改字段',async({page})=>{
+  const decoded='{"id":9007199254740993}'
+  const data=encodeURIComponent(decoded)
+  const details=await openPreviewLogs(page,['encoded'],'',{data})
+  await details.locator('.tabs').getByText('字段').click()
+  await details.getByText('解码 URL').click()
+  await details.getByText('复制解码结果').click()
+  expect(await page.evaluate(()=>window.copied)).toBe(decoded)
+  await details.getByText('继续格式化').click()
+  await expect(details.locator('.json-number')).toHaveText('9007199254740993')
+  await details.getByTitle('复制字段 data').click()
+  expect(await page.evaluate(()=>window.copied)).toBe(data)
+})
+
+test('切换记录取消积压解析，后台失败保留原文',async({page})=>{
+  await page.addInitScript(()=>{
+    window.terminated=0
+    window.Worker=class {
+      postMessage(){window.started=true}
+      terminate(){window.terminated++}
+    }
+  })
+  const raw=JSON.stringify({name:'old'.repeat(10000)})
+  const details=await openPreviewLogs(page,[raw,'next'])
+  await expect.poll(()=>page.evaluate(()=>window.started)).toBe(true)
+  await page.locator('.event').nth(1).click()
+  await expect(details.locator('pre')).toHaveText('next')
+  await expect.poll(()=>page.evaluate(()=>window.terminated)).toBeGreaterThan(0)
+  await page.evaluate(()=>{window.Worker=undefined})
+  await page.locator('.event').first().click()
+  await expect(details.locator('pre')).toHaveText(raw)
 })
 
 test('格式化 JSON 并在连续字段筛选时保持详情',async({page})=>{

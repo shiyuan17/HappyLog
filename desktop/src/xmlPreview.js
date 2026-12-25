@@ -1,17 +1,56 @@
+import {SaxesParser} from 'saxes'
+
+export const maxInput=1048576
+export const maxOutput=4194304
+
+export function overLimit(text,limit){
+  return text.length>limit||text.length>limit/3&&new TextEncoder().encode(text).length>limit
+}
+
 export function parseXml(raw){
-  if(typeof raw!=='string'||raw.length>1048576||!/^\s*</.test(raw)||!/>\s*$/.test(raw)||/<!DOCTYPE/i.test(raw))return null
+  if(typeof raw!=='string'||overLimit(raw,maxInput)||!/^\s*</.test(raw)||!/>\s*$/.test(raw)||/<!DOCTYPE/i.test(raw))return null
   const text=raw.trim()
+  const stack=[],elements=[],tree=Object.create(null)
+  const parser=new SaxesParser({xmlns:true})
+  let name
+  parser.on('opentag',tag=>{
+    if(stack.length>=64||elements.length>=50000)throw Error()
+    name??=tag.name
+    const values=Object.create(null)
+    for(const attribute of Object.values(tag.attributes))values['@'+attribute.name]=attribute.value
+    const node={name:tag.name,values,text:'',block:false,preserve:values['@xml:space']==='preserve'}
+    if(stack.length)stack.at(-1).block=true
+    stack.push(node)
+    elements.push(node)
+  })
+  parser.on('text',value=>{if(stack.length)stack.at(-1).text+=value})
+  parser.on('cdata',value=>{
+    stack.at(-1).preserve=true
+    stack.at(-1).text+=value
+  })
+  parser.on('closetag',()=>{
+    const node=stack.pop()
+    const {name:key,values}=node
+    if(node.text.trim())node.block=false
+    node.block&&=!node.preserve
+    const structured=Object.keys(values).length>0
+    if(structured&&node.text.trim())values['#text']=node.text
+    const value=structured?values:node.text
+    const parent=stack.at(-1)?.values??tree
+    if(Array.isArray(parent[key]))parent[key].push(value)
+    else if(Object.hasOwn(parent,key))parent[key]=[parent[key],value]
+    else parent[key]=value
+  })
   try{
-    const doc=new DOMParser().parseFromString(text,'application/xml')
-    if(!doc.documentElement||doc.querySelector('parsererror'))return null
-    return {text,root:doc.documentElement}
+    parser.write(text).close()
+    const display=prettyXml(text,elements)
+    return overLimit(display,maxOutput)?null:{name,tree,display}
   }catch{return null}
 }
 
 export const xmlMarkup=/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?![!?])(?:[^<>"']|"[^"]*"|'[^']*')+>/g
 
-export function prettyXml({text,root}){
-  const elements=root.ownerDocument.querySelectorAll('*')
+function prettyXml(text,elements){
   const blocks=[true]
   let next=0,offset=0,display=''
   for(const match of text.matchAll(xmlMarkup)){
@@ -27,12 +66,10 @@ export function prettyXml({text,root}){
       const node=elements[next++]
       if(!node)return text
       if(!token.endsWith('/>')){
-        if(blocks.length>64)return text
-        blocks.push(indent&&node.childElementCount>0&&node.getAttribute('xml:space')!=='preserve'&&
-          !Array.from(node.childNodes).some(child=>child.nodeType===4||child.nodeType===3&&child.data.trim()))
+        blocks.push(indent&&node.block)
       }
     }
-    if(display.length>4000000)return text
+    if(display.length>maxOutput)return text
   }
   return display+text.slice(offset)
 }

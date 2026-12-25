@@ -3,102 +3,18 @@ import {Paint} from './Highlights'
 import {jsonTokens} from './JsonDisplay'
 import {copyToClipboard} from './Tools'
 import {useT} from './i18n'
-import {parseXml,prettyXml,xmlMarkup} from './xmlPreview'
+import {xmlMarkup} from './xmlPreview'
+import JsonTree from './JsonTree'
+import {decodeContainer,embeddedStart,indentJson,formatName,pageLines,kvPattern,sqlPattern,sqlKeyword} from './previewModel'
+import {usePreview} from './usePreview'
 
-const jsonHint=new Set(['json','jsonl','ndjson','array'])
-const sqlWords=/\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b/gi
-
-function formatName(hint){
-  const value=String(hint||'').toLowerCase().replace(/^\./,'')
-  if(jsonHint.has(value))return 'json'
-  if(value==='xml')return 'xml'
-  if(value==='markdown'||value==='md')return 'markdown'
-  if(value==='sql')return 'sql'
-  return ''
-}
-
-function detect(raw,hint){
-  const explicit=formatName(hint)
-  if(explicit)return explicit
-  const text=raw.trim()
-  if(!text)return 'text'
-  if((text.startsWith('{')&&text.endsWith('}'))||(text.startsWith('[')&&text.endsWith(']'))){
-    try{JSON.parse(text);return 'json'}catch{}
-  }
-  if(text.startsWith('<')&&text.endsWith('>'))return 'xml'
-  if(/^#{1,6}\s+\S|^```[\w-]*\s*$[\s\S]*^```\s*$/m.test(text))return 'markdown'
-  if(sqlWords.test(text)){sqlWords.lastIndex=0;return 'sql'}
-  sqlWords.lastIndex=0
-  return 'text'
-}
-
-export function jsonPayload(raw){
-  if(!/[}\]]\s*$/.test(raw))return null
-  const trimmed=raw.trimStart()
-  if(trimmed.startsWith('{')||trimmed.startsWith('[')){
-    try{return {header:'',body:raw,value:JSON.parse(raw)}}catch{}
-  }
-  const match=/(?:[:=]|\s)\s*(?=\{\s*["}]|\[\s*[\[{"\d\]tfn-])/.exec(raw)
-  if(!match)return null
-  const start=match.index+match[0].length
-  const body=raw.slice(start)
-  try{return {header:raw.slice(0,start),body,value:JSON.parse(body)}}catch{return null}
-}
-
-const embeddedStart=/"(?:\s|\\[nrt]|\\u00(?:20|09|0a|0d))*(?:[\[{<]|\\u00(?:3c|5b|7b))/i
-
-function decodeContainer(token,includeXml=false){
-  if(token.search(embeddedStart)!==0)return null
-  try{
-    const text=JSON.parse(token)
-    if(token.length<=262144&&/^\s*[\[{]/.test(text)){
-      const value=JSON.parse(text)
-      return {text,count:Object.keys(value).length,array:Array.isArray(value)}
-    }
-    return includeXml?parseXml(text):null
-  }catch{return null}
-}
-
-function prettyJson(raw){
-  try{JSON.parse(raw)}catch{return raw}
-  return indentJson(raw)
-}
-
-function indentJson(raw){
-  let depth=0,previous='',display=''
-  const indent=()=>'\n'+'  '.repeat(depth)
-  for(const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/g)){
-    const closing=token==='}'||token===']'
-    const opened=previous==='{'||previous==='['
-    if(closing)depth--
-    if((closing!==opened)||previous===',')display+=indent()
-    if(token==='{'||token==='[')depth++
-    if(depth>64||display.length>4000000)return raw
-    display+=token===':'?': ':token
-    previous=token
-  }
-  return display
-}
-
-export function formattedPayload({header,body},depth=0){
-  const display=indentJson(body)
-  const expanded=depth>=3?display:display.replace(/"(?:\\.|[^"\\])*"/g,(token,index)=>{
-    const inner=decodeContainer(token)
-    if(!inner||/^\s*:/.test(display.slice(index+token.length)))return token
-    const indent=display.slice(display.lastIndexOf('\n',index)+1,index).match(/^ */)[0]
-    return formattedPayload({header:'',body:inner.text},depth+1).replaceAll('\n','\n'+indent)
-  })
-  return header.trimEnd()+(header?'\n':'')+expanded
-}
-
-const embeddedPageLines=200
 const eagerPreviewLimit=8
 
 function embeddedPages(display){
   const pages=[]
   let start=0,lines=0
   for(let index=display.indexOf('\n');index!==-1;index=display.indexOf('\n',index+1)){
-    if(++lines<embeddedPageLines)continue
+    if(++lines<pageLines)continue
     pages.push(display.slice(start,index+1))
     start=index+1
     lines=0
@@ -110,12 +26,11 @@ function embeddedPages(display){
 const PayloadBody=React.memo(function PayloadBody({body,depth=0}){
   const [limit,setLimit]=React.useState(1)
   const pages=React.useMemo(()=>{
-    const display=indentJson(body)
-    return depth||display.includes('<')||/\\u003c/i.test(display)?embeddedPages(display):[display]
+    return embeddedPages(depth?indentJson(body)??body:body)
   },[body,depth])
   return <>
     {pages.slice(0,limit).map((display,index)=><PayloadPage key={index} display={display} depth={depth}/>)}
-    {limit<pages.length&&<button className="btn" onClick={()=>setLimit(limit+1)}>加载更多（剩余 {pages.length-limit} 页）</button>}
+    <More remaining={pages.length-limit} load={()=>setLimit(limit+1)}/>
   </>
 })
 
@@ -131,8 +46,9 @@ const PayloadPage=React.memo(function PayloadPage({display,depth}){
     if(start<offset)continue
     parts.push(<React.Fragment key={offset}>{markedSyntax(display.slice(offset,start),null,'json')}</React.Fragment>)
     const label=display.slice(start,match.index)
-    if(inner.root){
-      parts.push(<EmbeddedXml key={end} xml={inner} label={jsonTokens(label.trimStart())} initiallyOpen={depth===0&&xmlCount===0}/>)
+    if(inner.xml){
+      const tail=display.slice(end).match(/^,?\n?/)[0]
+      parts.push(<XmlCandidate key={end} text={inner.text} label={label} fallback={label+match[0]+tail} initiallyOpen={depth===0&&xmlCount===0}/>)
       xmlCount++
     }else{
       const eager=previews<eagerPreviewLimit&&inner.text.length<=1024&&inner.count<=32
@@ -155,31 +71,60 @@ function NestedBody({inner,label,depth,eager}){
   </details>
 }
 
+function XmlCandidate({text,label,fallback,initiallyOpen}){
+  const xml=usePreview(text,'xml')
+  return xml?.kind==='xml'?<EmbeddedXml xml={xml} label={jsonTokens(label.trimStart())} initiallyOpen={initiallyOpen}/>:markedSyntax(fallback,null,'json')
+}
+
 export function EmbeddedXml({xml,label,initiallyOpen=false}){
-  const t=useT()
-  const [open,setOpen]=React.useState(initiallyOpen)
+  const translate=useT()
   const [mounted,mount]=React.useState(initiallyOpen)
-  return <details className="embedded-xml" open={open} onToggle={event=>{setOpen(event.currentTarget.open);if(event.currentTarget.open)mount(true)}}>
-    <summary>{label}{t('内嵌 XML')} · {xml.root.nodeName}</summary>
+  return <details className="embedded-xml" open={initiallyOpen} onToggle={event=>{if(event.currentTarget.open)mount(true)}}>
+    <summary>{label}{translate('内嵌 XML')} · {xml.name}</summary>
     {mounted&&<XmlBody xml={xml}/>}
   </details>
 }
 
 function XmlBody({xml}){
-  const t=useT()
-  const [limit,setLimit]=React.useState(1)
+  const translate=useT()
   const [copied,setCopied]=React.useState(null)
-  const display=React.useMemo(()=>prettyXml(xml),[xml])
-  const pages=React.useMemo(()=>embeddedPages(display),[display])
+  const [tree,showTree]=React.useState(false)
   return <>
-    <button className="xml-copy" onClick={async()=>setCopied(await copyToClipboard(display))}>{t(copied==null?'复制 XML':copied?'已复制':'复制失败')}</button>
-    <pre className="formatted-preview" data-format="xml">{pages.slice(0,limit).map((page,index)=><Paint key={index} text={page} render={part=>syntaxParts(part,'xml')}/>)}</pre>
-    {limit<pages.length&&<button className="btn" onClick={()=>setLimit(limit+1)}>{t('加载更多')} ({pages.length-limit})</button>}
+    <button className="xml-copy" aria-pressed={tree} onClick={()=>showTree(!tree)}>{translate(tree?'查看 XML 文本':'XML 字段')}</button>
+    <button className="xml-copy" onClick={async()=>setCopied(await copyToClipboard(xml.display))}>{translate(copied==null?'复制 XML':copied?'已复制':'复制失败')}</button>
+    {tree?<JsonTree value={xml.tree} readOnly/>:<PagedText display={xml.display} language="xml"/>}
   </>
 }
 
 function syntaxParts(text,language){
   if(language==='json')return jsonTokens(text)
+  if(language==='logfmt'){
+    const parts=[]
+    let offset=0
+    for(const match of text.matchAll(kvPattern)){
+      const [,space,name,value]=match
+      const tone=/^\d+(?:\.\d+)?(?:ms|s)?$/.test(value)?'number':/^(true|false|null)$/i.test(value)?'literal':'string'
+      const level=/^level$/i.test(name)&&/^(info|warn|error|debug|fatal|trace)$/i.test(value)
+      parts.push(text.slice(offset,match.index)+space,<span className="json-key" key={'key'+match.index}>{name}</span>,'=',
+        <span key={match.index} className={level?value.toUpperCase():'syntax-'+tone}>{value}</span>)
+      offset=match.index+match[0].length
+    }
+    return [...parts,text.slice(offset)]
+  }
+  if(language==='sql'){
+    const parts=[]
+    let offset=0,table=false
+    for(const {index,0:token} of text.matchAll(sqlPattern)){
+      const type=/^(--|\/\*)/.test(token)?'comment':/^['"`]/.test(token)?'string':sqlKeyword.test(token)?'keyword'
+        :/^[?@$:]/.test(token)?'literal':/^\d/.test(token)?'number':table?'tag':''
+      if(type){
+        parts.push(text.slice(offset,index),<span className={'syntax-'+type} key={index}>{token}</span>)
+        offset=index+token.length
+      }
+      if(type!=='comment')table=/^(from|into|join|update)$/i.test(token)
+    }
+    return [...parts,text.slice(offset)]
+  }
   const pattern=language==='xml'
     ? xmlMarkup
     : /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|<!--[\s\S]*?-->|\/\/[^\n]*|\b\d+(?:\.\d+)?\b|\b(?:true|false|null|undefined)\b|\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|UPDATE|DELETE|INTO|VALUES|SET|AND|OR|NOT|NULL|AS)\b)/gi
@@ -192,12 +137,12 @@ function syntaxParts(text,language){
     previous=index+value.length
     if(language==='xml'){
       const special=/^<[!?]/.test(value)
-      const content=special?value:value.split(/("[^"]*"|'[^']*')/).map((part,i)=>
-        i%2?<span className="syntax-attribute" key={i}>{part}</span>:part)
+      const content=special?value:value.split(/("[^"]*"|'[^']*')/).map((part,position)=>
+        position%2?<span className="syntax-attribute" key={position}>{part}</span>:part)
       parts.push(<span className={special?'syntax-comment':'syntax-tag'} key={index}>{content}</span>)
       continue
     }
-    const type=/^['"]/.test(value)?'string':/^\d/.test(value)?'number':/^<!--|^\/\//.test(value)?'comment':/^(true|false|null|undefined)$/i.test(value)?'literal':language==='sql'?'keyword':'string'
+    const type=/^['"]/.test(value)?'string':/^\d/.test(value)?'number':/^<!--|^\/\//.test(value)?'comment':/^(true|false|null|undefined)$/i.test(value)?'literal':'string'
     parts.push(<span className={'syntax-'+type} key={index}>{value}</span>)
   }
   if(previous<text.length)parts.push(text.slice(previous))
@@ -266,22 +211,50 @@ function inlineParts(text){
 }
 
 function MarkdownPreview({text}){
-  const lines=text.split(/\r?\n/)
+  const [limit,setLimit]=React.useState(pageLines)
+  const lines=React.useMemo(()=>text.split(/\r?\n/),[text])
+  const cells=line=>line.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(cell=>cell.trim().replaceAll('\\|','|'))
   const blocks=[]
   let code=[]
   let language=''
   let inCode=false
-  lines.forEach((line,index)=>{
+  let skip=0
+  const renderCode=key=><React.Fragment key={key}>
+    {language&&<small className="code-language">{language}</small>}
+    <pre className="markdown-code"><code>{syntaxParts(code.join('\n'),formatName(language)||'text')}</code></pre>
+  </React.Fragment>
+  lines.slice(0,limit).forEach((line,index)=>{
+    if(index<skip)return
     const fence=line.match(/^```\s*([\w-]*)\s*$/)
     if(fence){
-      if(inCode){blocks.push(<pre className="markdown-code" key={'code-'+index}><code>{syntaxParts(code.join('\n'),formatName(language)||'text')}</code></pre>);code=[];language='';inCode=false}
+      if(inCode){blocks.push(renderCode('code-'+index));code=[];language='';inCode=false}
       else {language=fence[1];inCode=true}
       return
     }
     if(inCode){code.push(line);return}
+    if(line.includes('|')&&lines[index+1]?.includes('|')){
+      const columns=cells(line),separator=cells(lines[index+1])
+      if(columns.length===separator.length&&separator.every(cell=>/^:?-{3,}:?$/.test(cell))){
+        skip=index+2
+        const rows=[]
+        while(skip<limit&&lines[skip]?.includes('|'))rows.push(cells(lines[skip++]))
+        blocks.push(<div className="preview-table" key={index}><table>
+          <thead><tr>{columns.map((cell,column)=><th key={column}>{inlineMarkdown(cell)}</th>)}</tr></thead>
+          <tbody>{rows.map((row,position)=><tr key={position}>{row.map((cell,column)=><td key={column}>{inlineMarkdown(cell)}</td>)}</tr>)}</tbody>
+        </table></div>)
+        return
+      }
+    }
     const heading=line.match(/^(#{1,6})\s+(.*)$/)
     if(heading){const Tag='h'+heading[1].length;blocks.push(<Tag key={index}>{inlineMarkdown(heading[2])}</Tag>);return}
-    if(/^\s*[-*+]\s+/.test(line)){blocks.push(<div className="markdown-item" key={index}>{inlineMarkdown(line.replace(/^\s*[-*+]\s+/,''))}</div>);return}
+    const item=line.match(/^(\s*)[-*+]\s+(?:\[([ xX])\]\s+)?(.*)$/)
+    if(item){
+      const task=item[2]!=null
+      blocks.push(<div className={'markdown-item'+(task?' markdown-task':'')} key={index} style={{marginLeft:Math.min(item[1].length,12)+'ch'}}>
+        {task&&<input type="checkbox" disabled checked={item[2]!==' '}/>}{inlineMarkdown(item[3])}
+      </div>)
+      return
+    }
     if(/^>\s?/.test(line)){
       const quote=line.replace(/^>\s?/,'')
       blocks.push(<blockquote key={index}>{inlineMarkdown(quote)}</blockquote>)
@@ -290,12 +263,8 @@ function MarkdownPreview({text}){
     if(!line.trim()){blocks.push(<br key={index}/>);return}
     blocks.push(<p key={index}>{inlineMarkdown(line)}</p>)
   })
-  if(inCode)blocks.push(<pre className="markdown-code" key="code-end"><code>{syntaxParts(code.join('\n'),formatName(language)||'text')}</code></pre>)
-  return <div className="markdown-preview">{blocks}</div>
-}
-
-export function formatHint(file){
-  return file?.rule?.format||file?.name?.split('.').pop()||''
+  if(inCode)blocks.push(renderCode('code-end'))
+  return <div className="markdown-preview">{blocks}<More remaining={lines.length-limit} load={()=>setLimit(limit+pageLines)}/></div>
 }
 
 export function ansiText(text,marks){
@@ -330,23 +299,75 @@ export function ansiText(text,marks){
   return parts
 }
 
-export function FormattedPreview({raw,hint,marks,plain=false,payload}){
-  const text=String(raw??'')
-  if(text.includes('\x1b['))return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
-  if(plain)return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):<Paint text={text}/>}</pre>
-  if(payload&&!marks?.length&&(payload.header||embeddedStart.test(text)))return <div className="formatted-preview" data-format="json">
-    {payload.header&&<div className="payload-header">{markedSyntax(payload.header.trimEnd(),null,'text')}</div>}
-    <PayloadBody body={payload.body}/>
+function More({remaining,load}){
+  const translate=useT()
+  return remaining>0&&<button className="btn" onClick={load}>{translate('加载更多')} ({remaining})</button>
+}
+
+function PagedText({display,language,marks}){
+  const [limit,setLimit]=React.useState(1)
+  const pages=React.useMemo(()=>marks?.length?[display]:embeddedPages(display),[display,marks])
+  return <>
+    <pre className="formatted-preview" data-format={language}>{pages.slice(0,limit).map((part,index)=>
+      <React.Fragment key={index}>{markedSyntax(part,marks,language)}</React.Fragment>)}</pre>
+    <More remaining={pages.length-limit} load={()=>setLimit(limit+1)}/>
+  </>
+}
+
+function TablePreview({model,issue}){
+  const translate=useT()
+  const [limit,setLimit]=React.useState(pageLines)
+  const {rows,issues,error,kind,display}=model
+  if(error)return <>
+    <small className="danger">{translate('引号异常')} · {error.line}:{error.column}</small>
+    <PagedText display={display} language="text"/>
+  </>
+  const columns=Math.max(...rows.map(row=>row.values.length))
+  return <div className="formatted-preview" data-format={kind}>
+    {(issues.length>0||issue)&&<small className="danger">{translate('请核对列数和分隔符')} {issues.slice(0,10).join(', ')}</small>}
+    <div className="preview-table"><table>
+      <thead><tr><th>#</th>{Array.from({length:columns},(_,index)=><th key={index}>{index+1}</th>)}</tr></thead>
+      <tbody>{rows.slice(0,limit).map(({line,values})=>
+        <tr className={values.length!==rows[0].values.length?'danger':''} key={line}>
+          <th>{line}</th>{values.map((value,index)=><td key={index}><Paint text={value}/></td>)}
+        </tr>)}</tbody>
+    </table></div>
+    <More remaining={rows.length-limit} load={()=>setLimit(limit+pageLines)}/>
   </div>
-  if(payload&&marks?.length){
-    const display=payload.header.trimEnd()+(payload.header?'\n':'')+indentJson(payload.body)
-    const mapped=mapMarks(text,display,marks)
-    return <pre className="formatted-preview" data-format="json">{markedSyntax(mapped===null?text:display,mapped??marks,'json')}</pre>
+}
+
+function Statements({model}){
+  const [limit,setLimit]=React.useState(pageLines)
+  return <div className="formatted-preview" data-format="sql">
+    {model.prefix&&<div className="payload-header">{markedSyntax(model.prefix,null,'text')}</div>}
+    {model.statements.slice(0,limit).map((statement,index)=>
+      <details key={index} open={index===0}><summary>SQL {index+1}</summary>
+        <PagedText display={statement} language="sql"/>
+      </details>)}
+    <More remaining={model.statements.length-limit} load={()=>setLimit(limit+pageLines)}/>
+  </div>
+}
+
+export function FormattedPreview({raw,hint,marks,plain=false,model,issue}){
+  const text=String(raw??'')
+  const parsed=usePreview(plain||model?null:text,hint)
+  const preview=model??parsed
+  const translate=useT()
+  if(text.includes('\x1b[')&&preview?.fallbackReason!=='size')return <pre className="formatted-preview" data-format="ansi">{ansiText(text,marks)}</pre>
+  if(plain||!preview||preview.fallbackReason==='size'||preview.fallbackReason==='worker')return <pre className="formatted-preview" data-format="text">{marks?.length?markedSyntax(text,marks,'text'):<Paint text={text}/>}</pre>
+  const {kind,display,payload}=preview
+  if(!marks?.length){
+    if(payload&&(payload.header||embeddedStart.test(text)))return <div className="formatted-preview" data-format="json">
+      {payload.header&&<div className="payload-header">{markedSyntax(payload.header.trimEnd(),null,'text')}</div>}
+      <PayloadBody body={payload.header?display.slice(payload.header.trimEnd().length+1):display}/>
+    </div>
+    if(kind==='markdown')return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
+    if(kind==='csv'||kind==='tsv')return <TablePreview model={preview} issue={issue}/>
+    if(kind==='sql'&&preview.statements.length>1)return <Statements model={preview}/>
   }
-  const language=detect(text,hint)
-  if(language==='markdown'&&!marks?.length)return <div className="formatted-preview" data-format="markdown"><MarkdownPreview text={text}/></div>
-  const xml=language==='xml'&&parseXml(text)
-  const display=language==='json'?prettyJson(text):xml?prettyXml(xml):text
   const mapped=mapMarks(text,display,marks)
-  return <pre className="formatted-preview" data-format={language}>{mapped===null?markedSyntax(text,marks,language):markedSyntax(display,mapped,language)}</pre>
+  return <>
+    {!!preview.duplicates?.length&&<small className="danger">{translate('重复键')} · {preview.duplicates.slice(0,10).join(', ')}</small>}
+    <PagedText language={kind} display={mapped===null?text:display} marks={mapped??marks}/>
+  </>
 }

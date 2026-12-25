@@ -1,7 +1,8 @@
 import React,{useEffect,useRef,useState,useLayoutEffect} from 'react'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 import {Panel,copyToClipboard} from './Tools'
-import {FormattedPreview,formatHint,jsonPayload} from './FormattedPreview'
+import {FormattedPreview} from './FormattedPreview'
+import {formatHint} from './previewModel'
 import {Stack} from './Decoder'
 import {useT} from './i18n'
 import {dateLabel} from './Ops'
@@ -113,7 +114,6 @@ function Lane({lane,files,origins,anchor,pick,linked}){
 function RecordDetail({row,name,file}){
   const translate=useT()
   const [message,notify]=useState('')
-  const payload=React.useMemo(()=>jsonPayload(row.raw),[row.raw])
   return <details className="lane-detail" open>
     <summary>{translate('选中记录详情')} · {name} #{row.line}{row.end>row.line&&'–'+row.end}</summary>
     <div className="ops-inline">
@@ -123,7 +123,7 @@ function RecordDetail({row,name,file}){
       {message&&<small role="status">{message}</small>}
     </div>
     <Stack text={row.raw} render={line=>line}>
-      <FormattedPreview raw={row.raw} payload={payload} hint={formatHint(file)}/>
+      <FormattedPreview raw={row.raw} hint={formatHint(file)}/>
     </Stack>
   </details>
 }

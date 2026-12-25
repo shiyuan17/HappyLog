@@ -5,8 +5,10 @@ import {IconCopy,IconCheck,IconX,IconAlertTriangle,IconCirclePlus,IconCircleMinu
 import {SourceContext,copyToClipboard} from './Tools'
 import {Related} from './Analysis'
 import {clock,day} from './Search'
-import {ansiText,FormattedPreview,formatHint,formattedPayload,jsonPayload} from './FormattedPreview'
-import JsonTree,{parseTree} from './JsonTree'
+import {ansiText,FormattedPreview} from './FormattedPreview'
+import {formatHint,formattedPayload,treeThreshold} from './previewModel'
+import {usePreview} from './usePreview'
+import JsonTree from './JsonTree'
 import Decoder,{Stack} from './Decoder'
 import {useT} from './i18n'
 import {Paint} from './Highlights'
@@ -254,10 +256,10 @@ function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFor
   const [error,fail]=useState('')
   const [reading,setReading]=useState(false)
   const raw=more.text?visible.raw.slice(0,-suffix.length)+more.text:visible.raw
-  const payload=React.useMemo(()=>jsonPayload(raw),[raw])
-  const tree=React.useMemo(()=>payload?.value??parseTree(raw),[raw,payload])
-  const [copied,setCopied]=useState(false)
-  const large=payload&&raw.length>65536
+  const preview=usePreview(raw,formatHint(file))
+  const {payload,tree,kind}=preview??{}
+  const [copied,setCopied]=useState(null)
+  const large=payload&&raw.length>treeThreshold
   const showTree=tree&&(formatMode==='tree'||(formatMode==='auto'&&large&&!visible.marks?.length))
   async function readMore(){
     setReading(true);fail('')
@@ -282,13 +284,15 @@ function RawDetail({row,visible,original,file,filter,addColumn,formatMode,setFor
       <button aria-pressed={formatMode==='auto'} onClick={()=>setFormatMode('auto')}>自动格式化</button>
       {tree&&<button aria-pressed={formatMode==='tree'} onClick={()=>setFormatMode('tree')}>树形视图</button>}
       <button aria-pressed={formatMode==='raw'} onClick={()=>setFormatMode('raw')}>原始文本</button>
-      {payload&&<button onClick={async()=>setCopied(await copyToClipboard(formattedPayload(payload)))}>{copied?'已复制':'复制格式化内容'}</button>}
+      {(payload||kind==='xml'||kind==='sql')&&<button title={original?'复制格式化原值':'复制当前显示版本的格式化内容'}
+        onClick={async()=>setCopied(await copyToClipboard(payload?formattedPayload(payload):preview.display))}>
+        {copied==null?'复制格式化内容':copied?'已复制':'复制失败'}</button>}
     </div>
     <div onMouseUp={selection} onKeyUp={selection} onContextMenu={contextMenu}>
       {showTree?<>{payload?.header&&<div className="payload-header">{payload.header}</div>}
         <JsonTree value={tree} filter={original?null:filter} addColumn={addColumn} fields={payload?.header?visible.fields:null}/></>:
         <Stack text={raw} render={lineRender(visible.marks)}>
-          <FormattedPreview raw={raw} payload={payload} plain={formatMode==='raw'||!!large} hint={formatHint(file)} marks={visible.marks}/>
+          <FormattedPreview raw={raw} model={preview} issue={visible.issue} plain={!preview||formatMode==='raw'||!!large} marks={visible.marks}/>
         </Stack>}
     </div>
     <Decoder value={selected}/>

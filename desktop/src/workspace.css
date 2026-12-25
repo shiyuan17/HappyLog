@@ -40,7 +40,17 @@ main{position:relative;min-width:0}
 :is(.embedded-json,.embedded-xml) summary{cursor:pointer;color:var(--hl-color-action-text);white-space:pre-wrap;overflow-wrap:anywhere}
 :is(.embedded-json,.embedded-xml) summary:hover{background:var(--hover)}
 .embedded-xml .formatted-preview{margin-top:6px}
-.embedded-xml .xml-copy{font-size:12px;color:var(--secondary)}
+.embedded-xml .xml-copy,.decoder button{font-size:12px;color:var(--secondary);margin-right:10px}
+.decoder>small{display:block;color:var(--muted)}
+.preview-table{max-width:100%;overflow:auto;margin:4px 0 10px}
+.preview-table table{border-collapse:collapse;white-space:pre-wrap}
+.preview-table :is(th,td){border:1px solid var(--border);padding:4px 8px;vertical-align:top;text-align:left;min-width:5em;max-width:32ch;overflow-wrap:anywhere}
+.preview-table th{background:var(--side);font-weight:550}
+.preview-table tr>:first-child{min-width:2em}
+.formatted-preview[data-format=sql] summary{cursor:pointer;color:var(--hl-color-action-text)}
+.formatted-preview .json-tree{white-space:normal}
+.markdown-preview .markdown-task input{vertical-align:middle;margin-right:6px}
+.markdown-preview .code-language{color:var(--muted);font:12px var(--mono)}
 .embedded-xml .xml-copy:hover{color:var(--hl-color-action-text)}
 .syntax-tag{color:var(--hl-color-action-text)}
 .syntax-attribute{color:var(--purple)}
@@ -94,6 +104,7 @@ dialog.tools.column-panel[open]{display:flex;flex-direction:column;align-items:s
 .markdown-preview p{margin:0 0 8px}
 .markdown-preview .markdown-item{padding-left:18px;position:relative}
 .markdown-preview .markdown-item::before{content:'•';position:absolute;left:5px;color:var(--hl-color-action-text)}
+.markdown-preview .markdown-task::before{content:none}
 .markdown-preview blockquote{margin:0 0 8px;padding-left:12px;border-left:2px solid var(--hl-color-action-text);color:var(--secondary)}
 .markdown-preview .markdown-code{margin:0 0 8px;padding:8px;background:var(--bg);border:1px solid var(--edge);border-radius:6px}
 .context-toolbar{padding:6px 12px;border-bottom:1px solid var(--edge);flex-wrap:wrap}
