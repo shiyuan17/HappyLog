@@ -514,8 +514,20 @@ impl Library {
             {
                 rows = groups.clone()
             } else if result.summary["groups"].is_number() {
-                let mut stmt=result.db.prepare("SELECT service,label,total,first,last,traces FROM groups JOIN patterns ON patterns.rowid=pattern ORDER BY groups.rowid")?;
-                for row in stmt.query_map([],|row|Ok(json!({"service":row.get::<_,String>(0)?,"message":row.get::<_,String>(1)?,"total":row.get::<_,u64>(2)?,"first":row.get::<_,Option<i64>>(3)?,"last":row.get::<_,Option<i64>>(4)?,"traces":row.get::<_,usize>(5)?})))?{rows.push(row?)}
+                let mut stmt=result.db.prepare("SELECT service,label,total,first,last,traces,level FROM groups JOIN patterns ON patterns.rowid=pattern ORDER BY groups.rowid")?;
+                for item in stmt.query_map([], |row| {
+                    let mut entry = json!({
+                        "service":row.get::<_,String>(0)?, "message":row.get::<_,String>(1)?,
+                        "total":row.get::<_,u64>(2)?, "first":row.get::<_,Option<i64>>(3)?,
+                        "last":row.get::<_,Option<i64>>(4)?, "traces":row.get::<_,usize>(5)?
+                    });
+                    if let Some(level) = row.get::<_, Option<String>>(6)? {
+                        entry["level"] = json!(level);
+                    }
+                    Ok(entry)
+                })? {
+                    rows.push(item?)
+                }
             } else {
                 for start in (0..result.summary["count"].as_u64().unwrap_or_default() as usize)
                     .step_by(crate::PAGE)
@@ -577,7 +589,7 @@ impl Library {
                 ),
             ));
             let db = rusqlite::Connection::open("")?;
-            clusters::init(&db)?;
+            clusters::init(&db, &clusters::Settings::Legacy(true))?;
             db.execute_batch("BEGIN")?;
             let mut drain = clusters::Drain::default();
             let mut levels = std::collections::BTreeMap::new();

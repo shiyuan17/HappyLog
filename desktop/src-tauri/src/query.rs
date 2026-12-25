@@ -1012,8 +1012,8 @@ impl Job {
 
         let mut leaders = Vec::<(f64, u32, u64)>::new();
         let mut errors = vec![];
-        if query.cluster.is_some() {
-            crate::clusters::init(&db)?
+        if let Some(settings) = &query.cluster {
+            crate::clusters::init(&db, settings)?
         }
         let mut insert = BatchInsert::new(&db)?;
         let included = query.include.remove("level");
@@ -1313,9 +1313,19 @@ impl Job {
             read = total;
         }
         insert.finish()?;
-        if query.cluster.is_some() {
+        if let Some(settings) = &query.cluster {
             let groups = crate::clusters::finish(&db)?;
-            let summary = json!({"count":count,"groups":groups,"errors":errors});
+            let mut summary = json!({"count":count,"groups":groups,"errors":errors});
+            if matches!(
+                settings,
+                crate::clusters::Settings::Options { dedup: Some(_), .. }
+            ) {
+                let repeated: usize =
+                    db.query_row("SELECT count(*) FROM groups WHERE total>1", [], |row| {
+                        row.get(0)
+                    })?;
+                summary["repeated"] = json!(repeated);
+            }
             return Ok(Output {
                 columns: None,
                 _scratch: Some(scratch),

@@ -569,6 +569,49 @@ test('聚类使用后端整数时段，失败时不读取旧成员并可重试�
   expect(await page.evaluate(()=>window.pages.every(Number.isSafeInteger))).toBe(true)
 })
 
+test('日志去重显示折叠比例、保留成员并可切换为完全相同',async({page})=>{
+  await page.addInitScript(()=>{
+    const files=[{id:1,name:'sync.log',size:200,count:2,done:true,encoding:'UTF-8'}]
+    const rows=['sync trace=A','sync trace=B'].map((raw,index)=>({id:1,line:index+1,end:index+1,level:'INFO',fields:{},message:raw,time:'',raw}))
+    const modes=new Map()
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files,warnings:[]}
+      if(command==='view')return rows
+      if(command==='search')modes.set(args.token,args.query.cluster?.dedup)
+      const template=modes.get(args?.token)==='template'
+      if(command==='poll_query')return {summary:{groups:template?1:2,repeated:template?1:0,count:2,errors:[]}}
+      if(command==='cluster_page')return template?
+        [{id:1,level:'INFO',service:'sync',message:'sync trace=<*>',total:2,traces:2,start:0}]:
+        rows.map((row,index)=>({id:row.line,message:row.message,total:1,traces:1,start:index}))
+      if(command==='query_page')return {rows:rows.slice(args.start)}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'analysis','日志去重')
+  const panel=page.getByRole('dialog',{name:'日志去重'})
+  await expect(panel.locator('.dd-summary')).toContainText('已折叠 1 条 50.0%')
+  await expect(panel.locator('.dd-items button')).toHaveCount(1)
+  await panel.locator('.dd-events summary').last().click()
+  await expect(panel.locator('.dd-events pre').last()).toHaveText('sync trace=B')
+  await expect(panel.locator('.dd-events pre').last()).toBeVisible()
+  await panel.getByRole('button',{name:'消息完全相同'}).click()
+  await expect(panel.locator('.dd-summary')).toContainText('已折叠 0 条 0.0%')
+  await expect(panel.locator('.dd-items button')).toHaveCount(2)
+  await expect(panel.locator('.dd-events summary')).toHaveCount(1)
+  await panel.getByLabel('仅看重复').check()
+  await expect(panel.getByText('没有重复的消息')).toBeVisible()
+  await panel.getByLabel('仅看重复').uncheck()
+  await page.setViewportSize({width:390,height:800})
+  await panel.locator('.dd-items button').last().click()
+  await expect(panel.locator('.dd-events pre')).toHaveText('sync trace=B')
+  await expect(panel.locator('.dd-events pre')).toBeVisible()
+  expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true)
+  await panel.getByText('全部分组',{exact:true}).click()
+  await expect(panel.locator('.dd-list')).toBeVisible()
+  await panel.getByTitle('关闭').click()
+  await expect(page.locator('.event')).toHaveCount(2)
+})
+
 test('聚类样本回查、排除、恢复及窄窗口定位',async({page})=>{
   await page.addInitScript(()=>{
     const files=[{id:1,name:'service.log',size:3000000,count:2,done:true,encoding:'UTF-8'}]
