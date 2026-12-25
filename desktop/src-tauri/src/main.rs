@@ -636,67 +636,23 @@ fn delete_rule_template(name: String) -> Result<(), String> {
     presets::delete_rule_template(&name)
 }
 
-#[derive(Default)]
-struct Imports(Mutex<Option<(u64, happylog::ImportReview)>>);
-
-fn import_paths(app: AppHandle, paths: Vec<PathBuf>, review: bool) -> Value {
-    if review && happylog::ImportReview::required(&paths) {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Relaxed);
-        let result = happylog::ImportReview::scan(paths);
-        let preview = serde_json::json!({"review":id,"preview":result.preview});
-        *app.state::<Imports>().0.lock().unwrap() = Some((id, result));
-        return preview;
-    }
+fn import_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
     let scanned = happylog::LogPaths::scan(paths);
-    serde_json::json!(app.state::<Store>().lock().unwrap().add_scanned(scanned))
+    app.state::<Store>().lock().unwrap().add_scanned(scanned)
 }
 
 #[tauri::command]
-async fn finish_import(app: AppHandle, review: u64, indices: Vec<usize>) -> Result<Value, String> {
-    let (_, result) = app
-        .state::<Imports>()
-        .0
-        .lock()
-        .unwrap()
-        .take_if(|(id, _)| *id == review)
-        .ok_or("预检已更新，请重新选择文件")?;
-    if indices.is_empty() {
-        return Ok(Value::Null);
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let paths = result.select(indices.into_iter().collect());
-        let store = app.state::<Store>();
-        let mut manager = store.lock().unwrap();
-        let ids = manager.add_scanned(paths);
-        let status = manager.status();
-        let opened = status["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|file| ids.iter().any(|id| file["id"] == *id))
-            .map(|file| &file["name"])
-            .collect::<Vec<_>>();
-        serde_json::json!({"opened":opened,"warnings":status["warnings"]})
-    })
-    .await
-    .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-async fn choose_folder(app: AppHandle, review: Option<bool>) -> Result<Value, String> {
+async fn choose_folder(app: AppHandle) -> Result<Vec<u32>, String> {
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title("打开日志文件夹（含子文件夹）")
         .pick_folder()
         .await
     else {
-        return Ok(Value::Null);
+        return Ok(vec![]);
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        import_paths(app, vec![folder.path().to_owned()], review.unwrap_or(false))
-    })
-    .await
-    .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || import_paths(&app, vec![folder.path().to_owned()]))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -733,16 +689,16 @@ async fn workspace(
     ))
 }
 #[tauri::command]
-async fn choose(app: AppHandle, review: Option<bool>) -> Result<Value, String> {
+async fn choose(app: AppHandle) -> Result<Vec<u32>, String> {
     let Some(files) = rfd::AsyncFileDialog::new()
         .set_title("打开日志")
         .pick_files()
         .await
     else {
-        return Ok(Value::Null);
+        return Ok(vec![]);
     };
     let paths = files.iter().map(|file| file.path().to_owned()).collect();
-    tauri::async_runtime::spawn_blocking(move || import_paths(app, paths, review.unwrap_or(false)))
+    tauri::async_runtime::spawn_blocking(move || import_paths(&app, paths))
         .await
         .map_err(|error| error.to_string())
 }
@@ -926,7 +882,6 @@ fn main() {
         .manage(MetricTasks::default())
         .manage(Comparisons::default())
         .manage(Packs::default())
-        .manage(Imports::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drag) = event {
                 let state = match drag {
@@ -941,11 +896,8 @@ fn main() {
                     let app = window.app_handle().clone();
                     let paths = paths.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        let result = import_paths(app.clone(), paths, true);
-                        let _ = app.emit(
-                            "happylog://drag",
-                            serde_json::json!({"state":"done","result":result}),
-                        );
+                        import_paths(&app, paths);
+                        let _ = app.emit("happylog://drag", serde_json::json!({"state":"done"}));
                     });
                 }
             }
@@ -997,7 +949,6 @@ fn main() {
             delete_rule_template,
             choose,
             choose_folder,
-            finish_import,
             sample,
             status,
             change,
@@ -1075,7 +1026,6 @@ fn main() {
         delete_rule_template,
         choose,
         choose_folder,
-        finish_import,
         sample,
         status,
         change,

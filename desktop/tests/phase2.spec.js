@@ -21,7 +21,7 @@ test.beforeEach(async({page})=>{
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
     const invoke=async(command,args)=>{
       window.calls.push({command,args})
-      if(command==='status')return {files:[file],warnings:[]}
+      if(command==='status')return {files:window.testFiles??[file],warnings:[]}
       if(command==='search')window.query=args.query
       if(command==='poll_query'&&window.partialTest&&!window.sentReady){
         window.sentReady=true
@@ -403,6 +403,7 @@ test('滚动缓存预读并校验版本，跨窗读取落后时只提交最后�
   await expect(list).toHaveAttribute('aria-busy','false')
   await scroll(230)
   await page.waitForFunction(()=>window.finishScroll)
+  expect(await page.evaluate(()=>window.bufferReads.at(-1).limit)).toBe(64)
   await scroll(350)
   await page.waitForTimeout(60)
   await scroll(90)
@@ -412,6 +413,45 @@ test('滚动缓存预读并校验版本，跨窗读取落后时只提交最后�
   await expect(list.locator('[data-key="1-91"]')).toBeInViewport()
   expect(await page.evaluate(()=>window.bufferReads.some(read=>read.start>=300))).toBe(false)
 })
+
+for(const sources of [1,20]){
+  test(`${sources===1?'索引中':'多来源'}连续拖动时只读取在途窗口和最终落点`,async({page})=>{
+    const list=page.locator('.virtual-list')
+    await page.evaluate(async sources=>{
+      const core=window.__TAURI__.core
+      const invoke=core.invoke
+      const [file]=(await invoke('status')).files
+      window.testFiles=Array.from({length:sources},(_,index)=>({
+        ...file,id:index+1,name:`${index}.log`,path:`/${index}.log`,done:sources>1,
+        count:Math.floor(25673/sources)+Number(index<25673%sources)
+      }))
+      window.reads=[]
+      core.invoke=async(command,args)=>{
+        if(command!=='view_window')return invoke(command,args)
+        if(args.start>0){
+          window.reads.push(args.start)
+          if(window.reads.length===1)await new Promise(resolve=>{window.releaseWindow=resolve})
+        }
+        const rows=await invoke(command,{...args,start:0})
+        return rows.map((row,index)=>({...row,line:args.start+index+1}))
+      }
+    },sources)
+    await expect(list).toHaveAttribute('aria-rowcount','25673')
+    await list.evaluate(node=>{node.scrollTop=5000*32})
+    await page.waitForFunction(()=>!!window.releaseWindow)
+    await list.evaluate(async node=>{
+      for(const index of [10000,18000,13000,25673]){
+        node.scrollTop=index*32
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+      }
+    })
+    await page.evaluate(()=>window.releaseWindow())
+    await expect(list).toHaveAttribute('aria-busy','false')
+    await expect(list.locator('[data-key="1-25673"]')).toBeInViewport()
+    await expect(page.locator('footer .window-status')).toHaveCount(0)
+    expect(await page.evaluate(()=>window.reads)).toEqual([5000-16,25673-64])
+  })
+}
 
 test('换行列表在读取下一窗时快速回顶，不留下空白占位',async({page})=>{
   await workspaceMenu(page,'view','自动换行')

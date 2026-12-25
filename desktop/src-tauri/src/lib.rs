@@ -11,8 +11,6 @@ mod export;
 pub use export::{Bookmark, ExportPlan, ExportRequest, ExportStatus, ReportRequest};
 pub use export::{Evidence, EvidenceRequest};
 mod archive;
-mod preflight;
-pub use preflight::ImportReview;
 pub mod presets;
 pub mod privacy;
 pub use privacy::{PrivacyConfig, masked, privacy_config, strip_ansi};
@@ -656,7 +654,6 @@ fn compressed(path: &Path) -> bool {
 }
 #[derive(Default)]
 pub struct LogPaths {
-    members: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
     files: Vec<PathBuf>,
     warnings: Vec<String>,
 }
@@ -744,12 +741,7 @@ impl Library {
                 continue;
             }
             let entries = if compressed(&canonical) {
-                match archive::expand(
-                    &canonical,
-                    &mut self.warnings,
-                    None,
-                    paths.members.get(&path),
-                ) {
+                match archive::expand(&canonical, &mut self.warnings) {
                     Ok(items) => items.into_iter().map(Some).collect(),
                     Err(error) => {
                         self.warnings.push(format!("{} · {error}", path.display()));

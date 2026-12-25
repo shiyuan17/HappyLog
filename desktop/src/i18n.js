@@ -54,7 +54,7 @@ const english={
   "重命名标签页": "Rename Tab",
   "标签页": "Tab",
   "排障模板":"Troubleshooting templates","并排阅读":"Side-by-side reading","复现标记":"Reproduction markers","从现在开始标记":"Mark from now",
-  "滚动时间":"Rolling window","不滚动":"Fixed range","导入预检":"Import review","来源分组":"Source groups","来源":"Source",
+  "滚动时间":"Rolling window","不滚动":"Fixed range","来源分组":"Source groups","来源":"Source",
   "系统启动失败":"Startup failure","登录异常":"Login failure","接口超时":"API timeout","数据库异常":"Database errors","服务通信异常":"Service connectivity","版本升级验证":"Upgrade verification",
   "脱敏证据包":"Redacted evidence","筛选日志":"Filter logs","在结果中查找":"Find in results",
   "HTTP 请求失败率":"HTTP request failure rate","错误事件占比":"Error event share","结果未知":"Unknown","统计说明":"Definitions",

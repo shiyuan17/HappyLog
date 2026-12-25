@@ -16,7 +16,6 @@
 .ops-alert{padding:3px 10px;color:var(--danger);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
 .app .live-bar{flex-wrap:wrap;height:auto;min-height:30px}
 .app .live-bar select{font-size:12px;min-width:0}
-.ops-item input[type=checkbox]{flex:0 0 auto;width:auto}
 .tools.ops-parallel{width:96vw;max-width:96vw;height:88vh;max-height:90vh;padding:0 12px 12px;display:flex;flex-direction:column}
 .ops-lanes{display:flex;flex:1;min-height:0;overflow:auto;gap:10px}
 .ops-lane{flex:1 0 275px;min-width:0;display:flex;flex-direction:column;overflow:hidden}

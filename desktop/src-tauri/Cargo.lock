@@ -1784,7 +1784,6 @@ dependencies = [
  "flate2",
  "glob",
  "happylog-probe",
- "libc",
  "memchr",
  "notify",
  "quick-xml 0.38.4",

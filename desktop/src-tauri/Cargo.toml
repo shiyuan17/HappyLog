@@ -43,9 +43,6 @@ rfd = {version="0.16", optional=true, features= ["common-controls-v6"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [build-dependencies]
 tauri-build = {version="2", optional=true, features = [] }
 

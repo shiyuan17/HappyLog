@@ -19,7 +19,7 @@ import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
 import './search.css'
 import './workspace.css'
-import VirtualList,{invokeWindow,createWindowBuffer} from './VirtualList'
+import VirtualList,{invokeWindow,createWindowBuffer,createWindowQueue} from './VirtualList'
 import {useSelection,SelectionBar} from './Selection'
 import {summaryDefaults} from './JsonDisplay'
 import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
@@ -30,7 +30,6 @@ import {Ops,OutcomeSummary,describeSources,SourceGroups} from './Ops'
 import {copyToClipboard} from './Tools'
 import './ops.css'
 import Parallel from './Parallel'
-import Preflight from './Preflight'
 import Markers,{useRolling,rollingRange} from './Markers'
 
 import './phase4.css'
@@ -174,6 +173,7 @@ function App({settings,saveSettings}){
   const [loading,setLoading]=useState(false)
   const scrolling=useRef(false)
   const scrollRequest=useRef(null)
+  const [queueWindow]=useState(createWindowQueue)
   const [scrollVersion,requestScroll]=React.useReducer(value=>value+1,0)
   const resizeColumn=useRef(null)
   const draggingColumn=useRef(null)
@@ -210,7 +210,6 @@ function App({settings,saveSettings}){
   const [workspaceName,setWorkspaceName]=useState('未命名工作区')
   const [baseline,setBaseline]=useState('')
   const [choosing,setChoosing]=useState(false)
-  const [review,setReview]=useState(null)
   const [imports,setImports]=useState(0)
   const [metadata,setMetadata]=useState({})
   const [group,setGroup]=useState(null)
@@ -282,7 +281,6 @@ function App({settings,saveSettings}){
       const state=payload?.state??payload
       setDragging(state==='enter'||state==='over')
       if(state==='drop')setImports(count=>count+1)
-      if(payload?.result?.review)setReview(payload.result)
       if(state==='done')setImports(count=>Math.max(0,count-1))
     })
     const closing=appWindow?.onCloseRequested?.(event=>{
@@ -637,6 +635,8 @@ function App({settings,saveSettings}){
       ?createWindowBuffer('query_window',{token:result.token,hit:null,columns:JSON.parse(listColumns)},count)
       :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological},count)
   },[bufferScope])
+  const preloadWindow=React.useMemo(()=>buffer&&((start,size,direction)=>
+    queueWindow(()=>buffer(start,size,direction,{warm:true}),true)),[buffer,queueWindow])
   useEffect(()=>{
     if(follow)setStart(Math.max(0,Math.floor((count-1)/PAGE)*PAGE))
     else if(start>=count&&start>0)setStart(0)
@@ -693,14 +693,20 @@ function App({settings,saveSettings}){
     if(restore&&restore.start<count&&restore.start!==start){setStart(restore.start);return}
     const hit=jumping&&applied.locate&&result?.hits?search.hit:null
     const scroll=scrollRequest.current
-    const buffered=scroll?.start===start&&scroll.scope===bufferScope&&hit==null
+    const isScroll=scroll?.start===start&&hit==null
+    const buffered=isScroll&&scroll.scope===bufferScope
     const limit=buffered?scroll.size:PAGE
     const args=result&&{token:result.token,start,limit,hit,columns:JSON.parse(listColumns)}
-    const request=buffered&&buffer?buffer(start,limit,scroll.direction,scroll.fast):result
-      ?invokeWindow('query_window',args)
-      :invokeWindow('view_window',{ids:subset.map(f=>f.id),start,limit,chronological})
+    const isCurrent=()=>!stale&&scrollRequest.current===scroll
+    function read(){
+      if(!isCurrent())return null
+      if(buffered&&buffer)return buffer(start,limit,scroll.direction,scroll)
+      return result?invokeWindow('query_window',args)
+        :invokeWindow('view_window',{ids:subset.map(file=>file.id),start,limit,chronological})
+    }
+    const request=isScroll?queueWindow(read):read()
     request.then(data=>{
-      if(stale||!data)return
+      if(!isCurrent()||!data)return
       scrollRequest.current=null
       setLoading(false)
       const next=result?queryRows(data):data
@@ -727,7 +733,11 @@ function App({settings,saveSettings}){
       if(result&&data.focus!=null){
         setStart(data.start);pick(next[data.focus],true,data.start+data.focus)
       }
-    }).catch(err=>{if(!stale){setLoading(false);setRows([]);warn(String(err))}})
+    }).catch(err=>{
+      if(!isCurrent())return
+      scrollRequest.current=null
+      setLoading(false);setRows([]);warn(String(err))
+    })
     return ()=>{stale=true}
   },[signature,start,revision,search.hit,jumping,unavailable,listColumns,scrollVersion])
   const lastSelection=useRef(null)
@@ -754,7 +764,7 @@ function App({settings,saveSettings}){
   }
   async function open(command){
     if(command==='choose_folder')setChoosing(true)
-    try{const response=await invoke(command,{review:true});if(response?.review)setReview(response);else await refresh()}catch(e){warn(String(e))}
+    try{await invoke(command);await refresh()}catch(e){warn(String(e))}
     finally{if(command==='choose_folder')setChoosing(false)}
   }
   async function change(f,action,rule){
@@ -1149,7 +1159,7 @@ function App({settings,saveSettings}){
                 onLostPointerCapture={()=>{resizeColumn.current=null}}/>
             </button>)}
         </div></div>}
-        <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading,buffer}} header={mode===0?tableHeader:null}
+        <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading}} onPreload={preloadWindow} header={mode===0?tableHeader:null}
           layoutKey={JSON.stringify([mode,wrap,compact,preset,summaryLayout])} dynamic={wrap||mode!==0}
           deferred={rows.length-visibleRows.length} expandPage={expandPage}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
@@ -1195,7 +1205,6 @@ function App({settings,saveSettings}){
           preview={preview&&<button title={t('跳至末尾预览')} onClick={showTail}>{t('跳至末尾预览')}</button>}/>
       </main>
     </>}
-    {review&&tool!=='settings'&&<Preflight key={review.review} {...review} settings={settings} configure={panel('settings')} close={()=>setReview(null)} refresh={refresh}/>}
     {tool==='parallel'&&<Parallel files={files} origins={origins} close={closeTool}/>}
     <Suspense fallback={null}>
     {tool==='scenarios'&&<Scenarios saved={saved} canParse={subset.length===1&&!subset[0].live} close={closeTool} apply={async config=>{

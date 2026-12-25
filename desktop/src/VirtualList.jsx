@@ -29,18 +29,39 @@ export async function invokeWindow(command,args,prefetched=null){
   throw Error('无法读取记录窗口')
 }
 
+export function createWindowQueue(){
+  let busy=false,queued=null
+  async function run(job){
+    busy=true
+    try{job.resolve(await job.read())}
+    catch(reason){job.reject(reason)}
+    finally{
+      busy=false
+      const next=queued
+      queued=null
+      if(next)run(next)
+    }
+  }
+  return (read,warm=false)=>new Promise((resolve,reject)=>{
+    const job={read,resolve,reject}
+    if(!busy)return run(job)
+    if(warm)return resolve()
+    queued?.resolve(null)
+    queued=job
+  })
+}
+
 export function createWindowBuffer(command,base,count){
   const pages=[]
-  let pending=null,queued=null
   const covers=(page,start,size)=>page.start<=start&&page.start+page.limit>=Math.min(count,start+size)
-  async function load(job){
-    const {start,size,direction,fast,warm}=job
+  return async function load(start,size,direction,{fast,warm}){
     const cached=pages.find(page=>covers(page,start,size))
     if(warm&&cached)return
-    const limit=Math.min(256,Math.max(size,fast?256:Math.ceil(size/64)*128))
+    const exact=cached||fast||size+31>256
+    const limit=exact?size:Math.min(256,Math.ceil(size/64)*128)
     const back=direction<0?Math.max(0,limit-size-31):0
-    const begin=cached?start:Math.max(0,Math.floor((start-back)/32)*32)
-    const args={...base,start:begin,limit:cached?size:limit,buffered:true}
+    const begin=exact?start:Math.max(0,Math.floor((start-back)/32)*32)
+    const args={...base,start:begin,limit,buffered:true}
     const data=await invokeWindow(command,args,cached)
     const page=Array.isArray(data)?{start:begin,rows:data}:data
     if(page!==cached){
@@ -58,22 +79,6 @@ export function createWindowBuffer(command,base,count){
     const rows=page.rows.slice(offset,offset+size)
     return command==='query_window'?{start,rows}:rows
   }
-  function run(job){
-    pending=job
-    load(job).then(job.resolve,job.reject).finally(()=>{
-      pending=null
-      const next=queued
-      queued=null
-      if(next)run(next)
-    })
-  }
-  return (start,size,direction,fast,warm=false)=>new Promise((resolve,reject)=>{
-    const job={start,size,direction,fast,warm,resolve,reject}
-    if(!pending)return run(job)
-    if(warm)return resolve()
-    queued?.resolve(null)
-    queued=job
-  })
 }
 
 function Overview({count,rows,start,marks,jump}){
@@ -117,7 +122,7 @@ function viewportAnchor(list,start,stride,count){
   return {index:start+index,inset:offset-list.children[index].offsetTop}
 }
 
-export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,deferred=0,expandPage,layoutKey,dynamic,buffer,...props}){
+export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,follow,header,deferred=0,expandPage,layoutKey,dynamic,onPreload,...props}){
   const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
   const pending=useRef(null)
@@ -130,7 +135,7 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
   const lastScroll=useRef(0)
   const lastInput=useRef('')
   const preload=useRef(0)
-  useLayoutEffect(()=>()=>cancelAnimationFrame(preload.current),[buffer,start,loading,layoutKey])
+  useLayoutEffect(()=>()=>cancelAnimationFrame(preload.current),[onPreload,start,loading,layoutKey])
   useLayoutEffect(()=>{
     if(!deferred)return
     const list=ref.current
@@ -254,9 +259,9 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const runway=Math.min(list.clientHeight,(lastBottom-firstTop-list.clientHeight)*.38)
     if(direction<0?start===0:start+rows.length>=count)return
     if(distance<runway)requestWindow(anchor,direction,fast)
-    else if(buffer&&distance<2*list.clientHeight){
+    else if(onPreload&&distance<2*list.clientHeight){
       const {next,size}=windowFor(anchor,direction)
-      if(next!==start)preload.current=requestAnimationFrame(()=>buffer(next,size,direction,fast,true).catch(()=>{}))
+      if(next!==start)preload.current=requestAnimationFrame(()=>onPreload(next,size,direction).catch(()=>{}))
     }
   }
   return <div className="virtual-shell">

@@ -36,11 +36,17 @@ async function launch(page,live=false){
         case 'list_rule_templates':return []
         case 'locate':return 0
         case 'prepare_pack':return {matched:3,context:0,total:3,samples:[{source:'api',line:1,text:'safe'}]}
-        case 'choose_folder':return {review:2,preview:{files:[{name:'api-20260102.log',path:'/api',size:50000000000},{name:'other.log',path:'/db',size:10}],free:25000000000,warnings:[]}}
-        case 'finish_import':return {opened:['other.log'],warnings:[]}
+        case 'choose':
+        case 'choose_folder':{
+          const id=files.length+1
+          const name=command==='choose'?'selected.log':'backend.log.2026-12-09.0.gz'
+          files.push({...files[0],id,name,path:'/logs/'+name,count:1})
+          rows.push({...rows[0],id,raw:name,message:name})
+          return [id]
+        }
       }
     }
-    window.__TAURI__={core:{invoke}}
+    window.__TAURI__={core:{invoke:async(...args)=>structuredClone(await invoke(...args))}}
   },live)
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event').first()).toBeVisible()
@@ -87,14 +93,16 @@ test('并排独立窗口按时间定位，固定列不联动',async({page})=>{
   await button(page,'添加第三栏').click()
   await expect(lanes).toHaveCount(3)
 })
-test('日期筛选不排除未知日期，预检只提交选中索引',async({page})=>{
+test('文件和文件夹直接显示新增日志，不需再次确认',async({page})=>{
   await launch(page)
   await command(page,'打开文件夹')
-  await expect(page.getByText(/预计空间不足/)).toBeVisible()
-  await page.getByRole('dialog').locator('input[type=date]').first().fill('2026-02-01')
-  await button(page,'先浏览原文').click()
-  await expect(page.getByText(/已打开 1 个来源/)).toBeVisible()
-  expect(await page.evaluate(()=>window.calls.find(item=>item.command==='finish_import').indices)).toEqual([1])
+  await expect(page.locator('.event').last()).toContainText('backend.log.2026-12-09.0.gz')
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
+  await page.keyboard.press('Control+o')
+  await expect(page.locator('.event').last()).toContainText('selected.log')
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
+  expect(await page.evaluate(()=>window.calls.filter(item=>['choose','choose_folder'].includes(item.command))))
+    .toEqual([{command:'choose_folder'},{command:'choose'}])
 })
 test('复现标记按接收位置筛选，滚动窗口随时间前进',async({page})=>{
   await launch(page,true)

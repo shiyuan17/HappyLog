@@ -175,7 +175,7 @@ fn metrics_and_analysis_agree() {
     assert_eq!(summary["error_events"], 2);
 }
 #[test]
-fn review_selected_members() {
+fn direct_folder_import_opens_valid_archive_members_and_reports_failures() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("logs.zip");
@@ -186,19 +186,20 @@ fn review_selected_members() {
         zip.write_all(b"hello\n").unwrap();
     }
     zip.finish().unwrap();
-    let review = happylog::ImportReview::scan(vec![path]);
-    assert_eq!(review.preview["files"].as_array().unwrap().len(), 2);
-    assert!(review.preview["free"].is_number());
-    assert_eq!(review.preview["warnings"].as_array().unwrap().len(), 1);
+    std::fs::write(dir.path().join("broken.zip"), b"not a zip").unwrap();
+    std::fs::write(dir.path().join("backend.log"), b"ok\n").unwrap();
     let mut library = Library::default();
-    let ids = library.add_scanned(review.select([1].into_iter().collect()));
-    assert_eq!(ids.len(), 1);
-    assert!(
-        library.status()["files"][0]["name"]
-            .as_str()
-            .unwrap()
-            .ends_with("db.log")
-    );
+    let ids = library.add_scanned(happylog::LogPaths::scan(vec![dir.path().to_owned()]));
+    assert_eq!(ids.len(), 3);
+    let status = library.status();
+    let files = status["files"].as_array().unwrap();
+    assert_eq!(files[0]["name"], "backend.log");
+    assert_eq!(files[1]["name"], "logs.zip :: app-20260101.log");
+    assert_eq!(files[2]["name"], "logs.zip :: db.log");
+    let warnings = status["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0].as_str().unwrap().contains("broken.zip"));
+    assert!(warnings[1].as_str().unwrap().contains("../invalid.log"));
 }
 #[test]
 fn zero_is_valid_and_ambiguous_is_not_a_root() {
