@@ -441,7 +441,7 @@ test('来源、时段、Trace 对比及模式差异、滚动、原文',async({pa
     await button(page,'开始对比').click()
     await expect.poll(async()=> (await last(page,'compare_logs'))?.request.mode).toBe(mode)
   }
-  for(const label of ['最大瓶颈','新增 NEW','激增 SURGE'])await expect(page.locator('.compare')).toContainText(label)
+  for(const label of ['累计耗时增幅最大','新增 NEW','激增 SURGE'])await expect(page.locator('.compare')).toContainText(label)
   await page.getByLabel('只看新增 / 激增').check()
   await expect(page.locator('.diff button')).toHaveCount(2)
   const lanes=page.locator('.compare-lane')

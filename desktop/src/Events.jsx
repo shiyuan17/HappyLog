@@ -40,7 +40,7 @@ function snippet(text,marks,limit=2000,syntax=limit===2000){
 }
 export function cellValue(row,field){
   if(field==='duration')return row.ms
-  return ['level','time','trace','message','service','delta'].includes(field)?row[field]:row.fields[field]
+  return ['level','time','trace','message','service','delta','_origin'].includes(field)?row[field]:row.fields[field]
 }
 function deltaText(row){
   if(row.baseline)return '基准 0 ms'
@@ -59,9 +59,9 @@ const TextCell=React.memo(function TextCell({field,left,value,marks}){
   return <span data-field={field} style={style} className={className}>{marked(String(value??'—'),marks)}</span>
 })
 
-export function Row({r,json,mode,fields:visible,summaryLayout,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
+export function Row({marker,r,json,mode,fields:visible,summaryLayout,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
   return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
-    data-baseline={r.baseline} data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} style={wrap?{whiteSpace:'normal'}:undefined} onContextMenu={onContextMenu} onClick={event=>{
+    data-marker={marker||undefined} data-baseline={r.baseline} data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} style={wrap?{whiteSpace:'normal'}:undefined} onContextMenu={onContextMenu} onClick={event=>{
       const selection=window.getSelection()
       if(event.shiftKey||event.ctrlKey||event.metaKey)selection?.removeAllRanges()
       else if(selection?.toString()&&selection.containsNode(event.currentTarget,true))return
@@ -88,6 +88,7 @@ const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,su
         const value=jsonCell(r,field)
         return <span key={field} {...cell} className={value==null||value==='null'?'json-empty':'custom-field '+fieldTone(field,value)}>{snippet(String(value??'—'),r.fieldMarks?.[field],2000,false)}</span>
       }
+      if(field==='_origin')return <span key={field} {...cell} title={r._origin}>{r._origin}</span>
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
       if(field==='request')return <span key={field} data-column="request" data-field={r.fields.path?'path':'message'} className="request-cell" style={cell.style}>
@@ -228,7 +229,7 @@ export function Detail({r,file,files,close,filter,addColumn,children,size,expand
           {!original&&fieldAction('排除字段 '+k,<IconCircleMinus/>,()=>filter('exclude',k,v))}
           {fieldAction('加入表格 '+k,<IconTablePlus/>,()=>addColumn(k))}
         </span></dt><dd><Stack text={v} render={lineRender(visible.fieldMarks?.[k])}>{marked(v,visible.fieldMarks?.[k])}</Stack><Decoder value={v}/></dd></div>}/></>:'无可提取字段')}
-      {tab==='trace'&&r.trace&&<div className="analysis inline"><h4>{r.fields.method} {r.fields.path||r.message}</h4><Related key={r.trace} files={files} trace={r.trace} compact={!expanded} expand={()=>setExpanded(true)}/></div>}
+      {tab==='trace'&&r.trace&&<div className="analysis inline"><h4>{r.fields.method} {r.fields.path||r.message}</h4><Related key={keyOf(r)} anchor={[r.id,r.line]} files={files} trace={r.trace} compact={!expanded} expand={()=>setExpanded(true)}/></div>}
       {tab==='context'&&<SourceContext query={query} row={r} files={files}/>}
     </div>
   </section>

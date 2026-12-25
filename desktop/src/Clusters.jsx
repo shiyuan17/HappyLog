@@ -1,3 +1,4 @@
+import {Scope} from './Ops'
 import React,{useEffect,useState} from 'react'
 import {Panel,SourceContext} from './Tools'
 import {useReport,AnalysisExport} from './Analysis'
@@ -100,6 +101,7 @@ export default function Clusters({close,files,query}){
   const cluster={normalize,scope,similarity}
   const request={...query,ids:files.map(file=>file.id),cluster,range:range??query.range}
   return <Panel wide title="异常聚类" close={close}>
+    <Scope/>
     <div className="lineup"><button className="btn" aria-pressed={normalize} onClick={()=>setNormalize(true)}>忽略动态参数</button>
       <button className="btn" aria-pressed={!normalize} onClick={()=>setNormalize(false)}>完全相同</button>
       <FieldPicker label="聚类范围" editable={false} value={scope} onChange={setScope} options={[['errors','仅错误与异常'],['all','当前筛选全部日志']]}/>

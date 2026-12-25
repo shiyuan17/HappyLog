@@ -1,4 +1,5 @@
 import Waterfall from './Waterfall'
+import {Ops,Scope,InstancePicker,dateLabel,OutcomeSummary} from './Ops'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconX,IconArrowLeft,IconChevronLeft,IconChevronRight,IconCopy,IconCheck} from '@tabler/icons-react'
 import './analysis.css'
@@ -66,7 +67,7 @@ function Proof({event,files,related}){
   const sql=fields.sql||fields.statement||start&&call.label
   return <div className="proof">
     <div className="lineup">{source(event.id)} · 第 {event.line} 行 {event.time}
-      {related&&event.trace&&<button className="btn push" onClick={()=>related(event.trace)}>同请求 · {event.trace}</button>}</div>
+      {related&&event.trace&&<button className="btn push" onClick={()=>related({trace:event.trace,anchor:[event.id,event.line]})}>同请求 · {event.trace}</button>}</div>
     {sql&&<pre className="statement">{sql.replace(/\s+(FROM|WHERE|GROUP BY|ORDER BY|JOIN|LIMIT)\s+/gi,'\n$1 ')}</pre>}
     {(fields.params||fields.parameters)&&<p>参数 · ••••••</p>}
     {call&&<p>显式 {duration(call.explicit)}　起止计算 {duration(call.measured)}　{call.database} {call.reason}</p>}
@@ -77,9 +78,19 @@ function Proof({event,files,related}){
   </div>
 }
 
-export function Related({trace,files,compact=false,expand}){
+export function Related({openTab=false,trace,anchor,files,compact=false,expand}){
   const [copied,setCopied]=useState(null)
-  const {summary,rows,message,pager}=useReport({related:trace})
+  const {environments,traceAction}=React.useContext(Ops)
+  const [instance,choose]=useState({anchor})
+  const [gap,setGap]=useState(30)
+  const {summary,rows,message,pager,token}=useReport({related:trace,instance:{...instance,environments,gap_minutes:gap}})
+  const autoOpen=useRef(openTab)
+  useEffect(()=>{
+    if(autoOpen.current&&summary?.count&&token){
+      autoOpen.current=false
+      traceAction('在新标签页查看',token,summary)
+    }
+  },[summary,token])
   const [selected,setSelected]=useState('')
   const points=rows.map(event=>{
     const end=event.stamp/1000
@@ -96,6 +107,12 @@ export function Related({trace,files,compact=false,expand}){
     </div>
     {copied===false&&<span role="alert">复制失败，请手动复制</span>}
     <div className="trace-scope" title="临时放宽列表筛选，按整个请求的时间范围绘制，只有时间的记录显示为点。">全部来源 · 不限列表筛选{summary&&' · '+number(summary.count)+' 条关联记录'}</div>
+    {summary?.instances&&<div className="ops-inline">
+      <small>忽略列表级别与关键词 · {summary.source_ids?.length} 个来源</small>
+      <InstancePicker data={summary} change={choose}/>
+      <details><summary>关联设置</summary><label>无调用关系的间隔（分钟） <input type="number" min="1" max="1440" defaultValue={gap} onBlur={event=>{if(event.target.validity.valid&&event.target.value){choose({anchor});setGap(Number(event.target.value))}}}/></label></details>
+      {summary.count>0&&traceAction&&['复制完整链路','在新标签页查看','导出本次请求'].map(action=><button className="btn" key={action} onClick={()=>traceAction(action,token,summary)}>{action}</button>)}
+    </div>}
     {message}
     {summary?.repeated?.length>0&&<details><summary>重复 SQL · 按累计耗时排序</summary>{summary.repeated.map((item,index)=><pre key={index}>{item.count} 次 · {duration(item.ms)}{'\n'}{item.sql}</pre>)}</details>}
     {summary?.tree?.length?<Waterfall key={trace} {...{summary,files,rows,Proof,compact,expand}}/>:points.map(({event,end,begin})=>{
@@ -151,7 +168,8 @@ function Ranking({files,scope,query,related}){
     <nav className="tabs">{Object.entries(titles).map(([value,title])=><button key={value} aria-pressed={kind===value}
       onClick={()=>change({kind:value,group:'',selected:null,slow:false})}>{title}</button>)}</nav>
     {summary&&<AnalysisExport token={token}/>}
-    <p className="analysis-scope">{scope.map(file=>file.name).join('、')} · {[...query.within.map(term=>term.text),query.text,query.expression,...facets,query.range?.map(value=>new Date(value/1000).toLocaleString()).join(' – ')].filter(Boolean).join(' · ')||'全部记录'} {summary&&' · '+number(summary.events)+' 条事件'}</p>
+    <OutcomeSummary data={summary}/>
+    <p className="analysis-scope">{scope.map(file=>file.name).join('、')} · {[...query.within.map(term=>term.text),query.text,query.expression,...facets,query.range?.map(value=>dateLabel(value)).join(' – ')].filter(Boolean).join(' · ')||'全部记录'} {summary&&' · '+number(summary.events)+' 条事件'}</p>
     {!errors&&<>
       <div className="lineup">
         <label>分组 <select value={group} onChange={event=>change({group:event.target.value,selected:null})}>
@@ -221,8 +239,8 @@ export default function Analysis({files,scope,query,initial,close}){
   function back(){if(trace&&!initial)related('');else close()}
   return <dialog className="analysis" ref={dialog} aria-label="调用分析" onCancel={event=>{event.preventDefault();back()}} onClick={event=>{if(event.target===event.currentTarget)back()}}>
     <header>{trace&&!initial&&<button title="返回分析" onClick={back}><IconArrowLeft/></button>}
-      <h2>{trace?'同请求 · '+trace:'调用分析'}</h2><button className="icon push" title="关闭分析" onClick={close}><IconX/></button></header>
-    {!initial&&<section hidden={!!trace}><Ranking files={files} scope={scope} query={query} related={related}/></section>}
-    {trace&&<section><Related trace={trace} files={files}/></section>}
+      <h2>{trace?'同请求 · '+(trace.trace??trace):'调用分析'}</h2><button className="icon push" title="关闭分析" onClick={close}><IconX/></button></header>
+    {!initial&&<section hidden={!!trace}><Scope/><Ranking files={files} scope={scope} query={query} related={related}/></section>}
+    {trace&&<section><Related key={trace.trace??trace} trace={trace.trace??trace} anchor={trace.anchor} openTab={trace.openTab} files={files}/></section>}
   </dialog>
 }

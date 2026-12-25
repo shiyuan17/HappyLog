@@ -3,7 +3,7 @@ import React,{useLayoutEffect,useRef} from 'react'
 import {cellValue} from './Events'
 import {copyToClipboard} from './Tools'
 
-export default function ContextMenu({x,y,row={},field,json,close,filter,range,baseline,clear,bookmark,hide,notify,actions}){
+export default function ContextMenu({x,y,row={},field,json,extra,close,filter,range,baseline,clear,bookmark,hide,notify,actions}){
   const ref=useRef(null)
   const value=field&&(json?jsonCell:cellValue)(row,field)
   const usable=field&&(json||field!=='delta')&&value!=null&&value!==''
@@ -40,7 +40,7 @@ export default function ContextMenu({x,y,row={},field,json,close,filter,range,ba
     ...(field?[['复制单元格',value!=null&&(()=>copy(value))]]:[]),
     ...(hide?[['隐藏此列',hide]]:[]),
     ['复制整行',()=>copy(row.raw)],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),
-    ['添加或移除书签',bookmark]
+    ['添加或移除书签',bookmark],...(extra?.(value)??[])
   ]
   return <div ref={ref} className="context-menu" role="menu" onKeyDown={navigate}>
     {items.map(([label,action])=><button role="menuitem" key={label} disabled={!action} onClick={()=>{action();close()}}>{label}</button>)}

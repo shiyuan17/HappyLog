@@ -1,10 +1,13 @@
-import React,{useRef,useState} from 'react'
+import React,{useRef,useState,useContext,useEffect} from 'react'
+import {Ops,InstancePicker} from './Ops'
 import {useDialog} from './Tools'
 import {day,clock,parseTime} from './i18n'
 const modes={sources:'来源对比',ranges:'时段对比',traces:'Trace 对比'}
 const labels={new:'新增 NEW',surge:'激增 SURGE',drop:'减少 DROP',same:'稳定'}
 const fmt=value=>value?.toLocaleString('zh-CN',{maximumFractionDigits:2})??'—'
-const delta=value=>(value>0?'+':'')+fmt(value)
+const delta=value=>value==null?'不可比较':(value>0?'+':'')+fmt(value)
+const percent=value=>value==null?'—':fmt(value*100)+'%'
+let nextCompare=0
 const distribution=[['平均','avg_ms'],['P50','p50_ms'],['P95','p95_ms'],['P99','p99_ms'],['最大','max_ms']]
 function DifferenceChart({data}){
   const rows=distribution.flatMap(([label,key])=>{
@@ -63,6 +66,23 @@ function SourcePicker({files,params,busy,update}){
   </fieldset>
 }
 export default function Compare({files,ids,result,close,locate}){
+  const {environments,zone,parseRules}=useContext(Ops)
+  const [busy,wait]=useState(false)
+  const job=useRef(null)
+  const [read,progress]=useState(0)
+  useEffect(()=>{
+    if(!busy)return
+    progress(0)
+    const timer=setInterval(()=>{const token=job.current
+      if(token!=null)window.__TAURI__.core.invoke('stop_compare',{job:token,inspect:true}).then(count=>{if(token===job.current)progress(count??0)}).catch(()=>{})
+    },350)
+    return ()=>clearInterval(timer)
+  },[busy])
+  function cancel(){
+    if(job.current!=null)window.__TAURI__.core.invoke('stop_compare',{job:job.current}).catch(()=>{})
+    job.current=null
+  }
+  useEffect(()=>cancel,[])
   const dialog=useDialog(close)
   const [mode,select]=useState('sources')
   const first=result?.firstStamp,last=result?.lastStamp
@@ -71,20 +91,23 @@ export default function Compare({files,ids,result,close,locate}){
     left_range:[local(first),local(middle)],right_range:[local(middle),local(last==null?null:last+1000)]})
   const [data,set]=useState(null)
   const [editing,setEditing]=useState(true)
-  const [busy,wait]=useState(false)
+
   const [error,warn]=useState('')
   const [only,changes]=useState(false)
   const [sync,toggle]=useState(true)
   const lanes=useRef([])
-  function change(key,value){set(null);update({...params,[key]:value})}
-  async function compare(){
+  function change(key,value){set(null);const next={...params,[key]:value};if(key.endsWith('_trace'))delete next[key.replace('_trace','_instance')];update(next)}
+  async function compare(override={}){
+    const token=++nextCompare
+    job.current=token
     wait(true);warn('')
     const range=values=>values.map(value=>parseTime(value)||0)
     try{
-      const response=await window.__TAURI__.core.invoke('compare_logs',{request:{...params,mode,ids,left_range:range(params.left_range),right_range:range(params.right_range)}})
+      const response=await window.__TAURI__.core.invoke('compare_logs',{job:token,request:{...params,left_instance:{environments,...params.left_instance},right_instance:{environments,...params.right_instance},...override,mode,ids,left_range:range(params.left_range),right_range:range(params.right_range)}})
+      if(job.current!==token)return
       if(!response?.left)throw Error('当前版本不支持对比')
       set(response);setEditing(false)
-    }catch(reason){warn(String(reason))}finally{wait(false)}
+    }catch(reason){if(job.current===token)warn(String(reason))}finally{if(job.current===token){job.current=null;wait(false)}}
   }
   function scroll(index){
     if(!sync)return
@@ -108,6 +131,8 @@ export default function Compare({files,ids,result,close,locate}){
         <SourcePicker {...{files,params,busy}} update={patch=>{update({...params,...patch});set(null);warn('')}}/>
         {invalid?<p>请为 A、B 各选择至少一个来源</p>:same&&<p className="WARN">{files.length===1?'只有一个来源，建议使用时段对比':'两组来源相同，请确认选择'}</p>}
       </>:<button className="btn" onClick={()=>setEditing(true)}>调整来源 · A {params.left_ids.length} / B {params.right_ids.length}</button>)}
+      <small>按所选范围独立计算 · 不沿用列表筛选 · {zone==='local'?'本地时间':zone}</small>
+      {busy&&<button onClick={()=>{cancel();wait(false)}}>取消计算 · 已处理 {fmt(read)} 条</button>}
       {mode!=='sources'&&<p>当前来源 · {files.filter(file=>ids.includes(file.id)).map(file=>file.name).join('、')}</p>}
       {(mode!=='sources'||data)&&<div className="compare-grid">{sides.map((side,index)=>{
         const name=index?'对比 B':'基准 A',stats=data?.[side]
@@ -116,24 +141,34 @@ export default function Compare({files,ids,result,close,locate}){
           {mode==='sources'?<p>{files.filter(file=>params[side+'_ids'].includes(file.id)).map(file=>file.name).join('、')}</p>:
             mode==='traces'?<input disabled={busy} placeholder="Trace ID" aria-label={name+' Trace'} value={params[side+'_trace']} onChange={event=>change(side+'_trace',event.target.value)}/>:
             params[side+'_range'].map((stamp,pos)=><input key={pos} disabled={busy} aria-label={name+(pos?' 结束':' 开始')} type="datetime-local" step=".001" value={stamp} onChange={event=>change(side+'_range',params[side+'_range'].map((value,item)=>item===pos?event.target.value:value))}/>)}
-          {stats&&<><h3>{fmt(stats.total_ms)} ms <small>{stats.status}</small></h3>
-            <p>{fmt(stats.total)} 条 · 错误 {fmt(stats.errors)} ({fmt(stats.error_rate*100)}%)</p>
+          {stats&&<>
+            {mode==='traces'&&<InstancePicker data={stats} change={choice=>{
+              const patch={[side+'_instance']:{...choice,environments}}
+              update({...params,...patch});compare(patch)
+            }}/>}
+            <h3>{mode!=='traces'?'累计耗时 '+fmt(stats.total_ms):stats.request_ms!=null?'请求耗时 '+fmt(stats.request_ms):'覆盖时长 '+fmt(stats.coverage_ms)} ms</h3>
+            {mode==='traces'&&<small>{stats.request_ms==null?'无可信根调用 · 非请求耗时 · ':''}覆盖 {fmt(stats.coverage_ms)} ms · 累计 {fmt(stats.total_ms)} ms</small>}
+            <p>错误事件占比 {stats.errors}/{stats.total} · {percent(stats.error_rate)}</p>
+            {stats.http&&<><p>HTTP 请求失败率 {stats.http.failed}/{stats.http.known} · {percent(stats.http.rate)}</p>
+            <small>4xx {stats.http.client} · 5xx {stats.http.server} · 超时 {stats.http.timeouts} · 未知 {stats.http.unknown}</small>
+            <p>有效 {stats.valid} · 缺失 {stats.missing} · 异常 {stats.invalid} {(stats.missing+stats.invalid>0)&&parseRules&&<button onClick={()=>{close();parseRules()}}>调整解析规则</button>}</p></>}
             <p>均值 {fmt(stats.avg_ms)} · P95 {fmt(stats.p95_ms)} ms</p>
             <small>P50 {fmt(stats.p50_ms)} · P99 {fmt(stats.p99_ms)} · Max {fmt(stats.max_ms)}</small></>}
         </article>
       })}</div>}
-      {(mode!=='sources'||editing)&&<button className="btn primary" disabled={busy||invalid} onClick={compare}>{busy?'计算中…':'开始对比'}</button>}
+      {(mode!=='sources'||editing)&&<button className="btn primary" disabled={busy||invalid} onClick={()=>compare()}>{busy?'计算中…':'开始对比'}</button>}
       {error&&<p role="alert">{error}</p>}
       {data&&<>
-        <div className="delta">耗时 <b>{delta(data.deltas.total_ms)} ms</b>　P95 {delta(data.deltas.p95_ms)} ms　错误率 {delta(data.deltas.error_rate*100)} 个百分点</div>
+        <details><summary>统计说明</summary>HTTP 失败率只计算结果已知的请求，超时、5xx 或明确失败计一次。错误事件占比包含 ERROR、FATAL、4xx、5xx，同一事件不重复计数。累计耗时可能包含并行调用。无有效样本时不比较。</details>
+        <div className="delta">{mode==='traces'?'请求耗时':'累计耗时'} <b>{delta(mode==='traces'?data.deltas.request_ms:data.deltas.total_ms)} ms</b>　P95 {delta(data.deltas.p95_ms)} ms　错误占比 {data.deltas.error_rate==null?'不可比较':delta(data.deltas.error_rate*100)+' 个百分点'}</div>
         <DifferenceChart data={data}/>
         <h3>分阶段耗时对比</h3>
         {stages.map((stage,index)=><div key={index} className={'stage '+(stage.bottleneck?'bottleneck':'')}>
-          <b>{stage.label} · {delta(stage.delta_ms)} ms {stage.bottleneck?'最大瓶颈':''}</b>
+          <b>{stage.label} · {delta(stage.delta_ms)} ms {stage.bottleneck?'累计耗时增幅最大':''}</b>
           {sides.map((side,pos)=><button key={side} title="定位原文" disabled={!stage[side+'_row']} onClick={()=>locate(stage[side+'_row'])}>
-            {pos?'对比':'基准'}<span><i style={{width:stage[side+'_ms']*100/maximum+'%'}}/></span>{fmt(stage[side+'_ms'])} ms</button>)}
+            {pos?'对比':'基准'}<span><i style={{width:stage[side+'_ms']*100/maximum+'%'}}/></span>{fmt(stage[side+'_ms'])} ms · {fmt(stage[side+'_count'])} 次 · 均值 {fmt(stage[side+'_avg'])} ms</button>)}
         </div>)}
-        <h3>异常模式增量 Diff</h3>
+        <h3>消息模式增量 Diff</h3>
         <label><input type="checkbox" checked={only} onChange={()=>changes(!only)}/> 只看新增 / 激增</label>
         <div className="diff">{data.pattern_diff.filter(row=>!only||['surge','new'].includes(row.status)).map((row,index)=><button key={index} onClick={()=>locate(row.right_row??row.left_row)}>
           <b className={row.status}>{labels[row.status]}</b><span>{row.label}</span>{row.left} → {row.right}</button>)}</div>

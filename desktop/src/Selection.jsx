@@ -29,7 +29,7 @@ function format(row,kind,fields,json){
     return String(value??'').replace(/[\t\r\n]+/g,' ')
   }).join('\t')
 }
-export function useSelection({rows,start,count,result,subset,revision,chronological,fields,json,notify,marks,updateMarks,search}){
+export function useSelection({rows,start,count,result,subset,revision,chronological,fields,json,origins,notify,marks,updateMarks,search}){
   const scope=JSON.stringify([revision,result?.selectionToken??result?.token??'unfiltered',result?.generation??'',count,chronological,subset.map(file=>[file.id,file.live?.evicted])])
   const [selection,set]=useState(null)
   const [busy,setBusy]=useState(false)
@@ -73,7 +73,7 @@ export function useSelection({rows,start,count,result,subset,revision,chronologi
           for(const row of page.slice(0,limit)){
             if(['add','remove','only'].includes(kind))keys.push([row.id,row.line])
             else{
-              const line=format(row,kind,fields,json)
+              const line=format({...row,_origin:origins?.[row.id]?.name},kind,fields,json)
               size+=line.length
               if(size>8000000)throw Error('内容过大，请使用导出')
               lines.push(line)

@@ -1,0 +1,107 @@
+import {test,expect} from '@playwright/test'
+import {preview} from 'vite'
+
+let server
+test.beforeAll(async()=>{server=await preview({preview:{host:'127.0.0.1',port:0}})})
+test.afterAll(async()=>server.close())
+const button=(page,name)=>page.getByRole('button',{name,exact:true})
+async function command(page,name){
+  await page.keyboard.press('Control+Shift+P')
+  const input=page.locator('.phase-panel input').first()
+  await input.fill(name)
+  await input.press('Enter')
+}
+async function launch(page,live=false){
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(live=>{
+    const queries=new Map()
+    const files=['gateway','database'].map((name,index)=>({id:index+1,name:'api.log',path:'/logs/'+name+'/api.log',
+      encoding:'UTF-8',size:1200,count:index?2:1,done:true,rule:{format:'lines',fields:{}},
+      live:live?{received:3,retained:3,unseen:0,evicted:0,nextLine:4,firstLine:1,revision:1}:null}))
+    const rows=['504 timeout','SQL query','SQL finish'].map((raw,index)=>({id:index?2:1,line:index||1,end:index||1,raw,message:raw,
+      level:index?'INFO':'ERROR',time:'2026-01-02T10:21:07Z',stamp:1767349267000000+index*1000,trace:'A002',service:index?'db':'api',fields:{}}))
+    window.calls=[]
+    const invoke=async(command,args={})=>{
+      window.calls.push({command,...args})
+      const query=queries.get(args.token)
+      const list=query?.lane!=null?rows.filter(row=>query.ids.includes(row.id)):rows
+      switch(command){
+        case 'status':return {files,warnings:[]}
+        case 'list_sessions':return {active:1,sessions:[{id:1,title:'test'}]}
+        case 'view_window':case 'view':return rows
+        case 'search':queries.set(args.token,args.query);return
+        case 'poll_query':return {summary:{count:list.length,firstStamp:list[0].stamp,lastStamp:list.at(-1).stamp,facets:{},bins:[],errors:[],
+          ...(query.related?{instances:[{anchor:[1,1],count:3}],source_ids:[1,2]}:{})}}
+        case 'query_window':case 'query_page':return {start:0,rows:list}
+        case 'list_rule_templates':return []
+        case 'locate':return 0
+        case 'prepare_pack':return {matched:3,context:0,total:3,samples:[{source:'api',line:1,text:'safe'}]}
+        case 'choose_folder':return {review:2,preview:{files:[{name:'api-20260102.log',path:'/api',size:50000000000},{name:'other.log',path:'/db',size:10}],free:25000000000,warnings:[]}}
+        case 'finish_import':return {opened:['other.log'],warnings:[]}
+      }
+    }
+    window.__TAURI__={core:{invoke}}
+  },live)
+  await page.goto(server.resolvedUrls.local[0])
+  await expect(page.locator('.event').first()).toBeVisible()
+}
+test('多来源列、同请求证据预览和返回',async({page})=>{
+  await launch(page)
+  await expect(page.locator('.event').first()).toContainText('gateway/api.log')
+  await page.locator('.event').first().click({button:'right'})
+  await page.getByRole('menuitem',{name:'仅查看本次请求'}).click()
+  await button(page,'导出本次请求').click()
+  await expect(page.getByText(/已固定 3 条/)).toBeVisible()
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='prepare_pack').request.scope)).toBe('trace')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.event').first()).toBeVisible()
+})
+test('排障模板迁移只保留策略，应用后启动查询',async({page})=>{
+  await launch(page)
+  await command(page,'排障模板')
+  await button(page,'数据库异常').click()
+  await page.getByLabel('模板名称',{exact:true}).fill('订单123456')
+  await button(page,'保存编辑').click()
+  await page.getByText('导入 / 导出 JSON').click()
+  await button(page,'导出 JSON').click()
+  const data=JSON.parse(await page.getByLabel('模板 JSON').inputValue())
+  expect(data).toEqual({version:1,scene:3,highlight:true,layout:'general',threshold:500})
+  await button(page,'导入 JSON').click()
+  await button(page,'应用场景').click()
+  await expect.poll(()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1).query.expression)).toContain('deadlock')
+})
+test('并排独立窗口按时间定位，固定列不联动',async({page})=>{
+  await launch(page)
+  await command(page,'并排阅读')
+  const lanes=page.locator('.ops-lane')
+  await expect(lanes).toHaveCount(2)
+  await expect(lanes.nth(1).locator('.ops-record')).toHaveCount(2)
+  await lanes.first().locator('.ops-record').first().click()
+  await expect(lanes.nth(1).locator('[aria-pressed=true].common-id')).toHaveCount(1)
+  const calls=()=>page.evaluate(()=>window.calls.filter(item=>item.command==='locate'))
+  expect((await calls())[0].target).toMatchObject({kind:'time',stamp:1767349267000000,lane:1})
+  await button(lanes.nth(1),'固定').click()
+  await lanes.first().locator('.ops-record').click()
+  expect(await calls()).toHaveLength(1)
+  await button(page,'添加第三栏').click()
+  await expect(lanes).toHaveCount(3)
+})
+test('日期筛选不排除未知日期，预检只提交选中索引',async({page})=>{
+  await launch(page)
+  await command(page,'打开文件夹')
+  await expect(page.getByText(/预计空间不足/)).toBeVisible()
+  await page.getByRole('dialog').locator('input[type=date]').first().fill('2026-02-01')
+  await button(page,'先浏览原文').click()
+  await expect(page.getByText(/已打开 1 个来源/)).toBeVisible()
+  expect(await page.evaluate(()=>window.calls.find(item=>item.command==='finish_import').indices)).toEqual([1])
+})
+test('复现标记按接收位置筛选，滚动窗口随时间前进',async({page})=>{
+  await launch(page,true)
+  await page.getByLabel('滚动时间').selectOption('5')
+  await expect.poll(()=>page.evaluate(()=>new Set(window.calls.filter(item=>item.query?.rolling===5).map(item=>item.query.range[1])).size)).toBeGreaterThan(1)
+  await command(page,'复现标记')
+  await button(page,'从现在开始标记').click()
+  await button(page,'仅显示标记之后').click()
+  await expect.poll(()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1).query.after_lines)).toEqual({'1':4,'2':4})
+})

@@ -209,7 +209,7 @@ function OutcomeChart({data,apply}){
   })
   const active=bins[hover]
   return <div className="outcome-view">
-    <div className="outcome-legend"><span><i className="failed"/>失败率 {number(total.failed*100/total.known)}%</span><span>失败 {number(total.failed)} / {number(total.known)}</span><span>错误级别 {total.errors}</span><span>4xx {total.client}</span><span>5xx {total.server}</span></div>
+    <div className="outcome-legend"><span><i className="failed"/>HTTP 请求失败率 {number(total.failed*100/total.known)}%</span><span>失败 {number(total.failed)} / {number(total.known)}</span><span>错误事件占比 {total.total?number(total.errors*100/total.total)+'%':'—'}</span><span>超时 {total.timeouts??'—'} · 未知 {total.unknown??'—'}</span><span>4xx {total.client}</span><span>5xx {total.server}</span></div>
     <svg aria-label="失败率趋势图" ref={plot.ref} onPointerLeave={()=>point(null)}>
       {[0,.25,.5,.75,1].map(rate=><g key={rate} transform={`translate(0,${at(rate)})`}><path d={`M54 0H${plot.width-8}`} stroke="var(--hl-chart-grid)" strokeDasharray="3 4"/><text x="46" y="4" textAnchor="end" fill="var(--hl-chart-axis)">{rate*100}%</text></g>)}
       <path d={path} stroke="var(--hl-color-diff-removed)" fill="none" strokeWidth="2"/>

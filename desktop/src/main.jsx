@@ -4,7 +4,7 @@ import Settings,{defaults as preferences,normalized} from './Settings'
 import CommandPalette from './CommandPalette'
 import Providers from './Providers'
 import AiAssistant from './AiAssistant'
-import {I18nContext,useT,setZone} from './i18n'
+import {I18nContext,useT,setZone,clock} from './i18n'
 import Compare from './Compare'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -31,6 +31,14 @@ import {VIRTUAL_ROW_HEIGHT} from './tokens.js'
 import FindSplit from './FindSplit'
 import Highlights,{compileRules,HighlightContext} from './Highlights'
 import ContextMenu from './ContextMenu'
+import {Ops,OutcomeSummary,describeSources,SourceGroups} from './Ops'
+import {copyToClipboard} from './Tools'
+import './ops.css'
+import Scenarios from './Scenarios'
+import Parallel from './Parallel'
+import Preflight from './Preflight'
+import Markers,{useRolling,rollingRange} from './Markers'
+import Evidence from './Evidence'
 
 import './phase4.css'
 
@@ -90,8 +98,8 @@ function Toast({toast,close,undo}){
     <button className="icon" title="关闭提示" aria-label="关闭提示" onClick={close}><IconX/></button>
   </div>
 }
-function fingerprint(files,{reading,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}){
-  return JSON.stringify([files.map(file=>[file.id,file.path,file.rule,!!file.live]),reading.layouts,reading.preset,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights])
+function fingerprint(files,{reading,metadata={},marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}){
+  return JSON.stringify([metadata,files.map(file=>[file.id,file.path,file.rule,!!file.live]),reading.layouts,reading.preset,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights])
 }
 function ConfirmPanel({request,close}){
   const t=useT()
@@ -185,8 +193,14 @@ function App({settings,saveSettings}){
   const [workspaceName,setWorkspaceName]=useState('未命名工作区')
   const [baseline,setBaseline]=useState('')
   const [choosing,setChoosing]=useState(false)
+  const [review,setReview]=useState(null)
   const [imports,setImports]=useState(0)
-  const subset=source?files.filter(file=>file.id===source):files
+  const [metadata,setMetadata]=useState({})
+  const [group,setGroup]=useState(null)
+  const [bundle,setBundle]=useState(null)
+  const origins=React.useMemo(()=>describeSources(files,metadata),[files,metadata])
+  const grouped=group?files.filter(file=>metadata[file.id]?.[group.key]===group.value):[]
+  const subset=source?files.filter(file=>file.id===source):grouped.length?grouped:files
   const profile=useProfile(subset,revision,sampleRestore)
   const preset=reading.preset==='auto'?(profile.http?'http':profile.json?'json':'general'):reading.preset
   const json=preset==='json'
@@ -198,17 +212,19 @@ function App({settings,saveSettings}){
     return [...new Set([...profile.roots,...windowKeys.roots,...subset.flatMap(file=>profile.samples[file.id]?.paths??[]),...windowKeys.paths])]
   },[json,mode,rows,profile.samples,source])
   const layout=React.useMemo(()=>{
+    if(preset==='general'&&subset.length===1&&originalLayout.order.includes('_origin'))return {...originalLayout,order:originalLayout.order.filter(key=>key!=='_origin')}
+    if(preset==='general'&&subset.length>1&&!originalLayout.order.includes('_origin'))return {...originalLayout,order:['_origin',...originalLayout.order]}
     if(json&&!originalLayout.order.length)return {...originalLayout,order:jsonDefaults.length?jsonDefaults:availableJson.slice(0,7)}
     if(preset!=='http'||originalLayout.order.join()!==baseLayouts.http.join()||originalLayout.pinned.length||originalLayout.hidden.length||Object.keys(originalLayout.widths).length)return originalLayout
     return {...originalLayout,order:originalLayout.order.map(key=>key==='service'&&!profile.service&&profile.ip?'ip':key==='duration'&&!profile.duration&&profile.bytes?'bytes':key)}
-  },[originalLayout,preset,availableJson,profile.service,profile.ip,profile.duration,profile.bytes])
+  },[originalLayout,preset,subset.length,availableJson,profile.service,profile.ip,profile.duration,profile.bytes])
   const setLayout=update=>setReading(old=>({...old,preset,layouts:{...old.layouts,[preset]:typeof update==='function'?update(layout):update}}))
   const size=useDetailSize(collapsed?0:sidebarWidth,reading,patchReading,!!files.length,compact)
-  const snapshot={layout:legacyLayout(json?reading.layouts.general:layout),reading,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}
+  const snapshot={metadata,group,layout:legacyLayout(json?reading.layouts.general:layout),reading,marks,saved,compact,collapsed,mode,sidebarWidth,wrap,highlights}
   const signatureView=fingerprint(files,snapshot)
   const initialRules=useRef(new Map())
   const dirty=baseline?baseline!==signatureView:
-    Object.keys(marks).length>0||saved.length>0||customLayout(reading)||
+    Object.keys(metadata).length>0||Object.keys(marks).length>0||saved.length>0||customLayout(reading)||
     files.some(file=>initialRules.current.has(file.id)&&initialRules.current.get(file.id)!==ruleSignature(file.rule))
   const dirtyRef=useRef(false)
   dirtyRef.current=dirty
@@ -219,6 +235,7 @@ function App({settings,saveSettings}){
   const [analysis,setAnalysis]=useState(null)
   const [range,setRange]=useState(null)
   const [channels,setChannels]=useState(false)
+  const [markers,setMarkers]=useState([])
   const [atTail,setAtTail]=useState(true)
   const previous=useRef({})
   const lastId=useRef(0)
@@ -248,6 +265,7 @@ function App({settings,saveSettings}){
       const state=payload?.state??payload
       setDragging(state==='enter'||state==='over')
       if(state==='drop')setImports(count=>count+1)
+      if(payload?.result?.review)setReview(payload.result)
       if(state==='done')setImports(count=>Math.max(0,count-1))
     })
     const closing=appWindow?.onCloseRequested?.(event=>{
@@ -260,7 +278,7 @@ function App({settings,saveSettings}){
   },[])
   const search=useSearch(subset,revision,()=>{
     pageFocus.current=null;setStart(0);setJumping(1);list.current?.scrollTo(0,0)
-  },warn,!!range)
+  },warn,!!range||!!bundle)
   const {result,applied,unavailable}=search
   const columns=profile.ready?{service:profile.service,duration:profile.duration,trace:true,...result?.columns}:result?.columns??{service:true,trace:true,duration:true}
   const hits=applied.locate?result?.hits??0:0
@@ -300,8 +318,9 @@ function App({settings,saveSettings}){
   },[paused,unseen,applied,source])
   const count=unavailable?0:result?.count??sum(subset)
   const follow=streams.length>0&&atTail&&!selected&&!paused&&!applied.sort&&!applied.locate
+  useRolling(search,follow&&!tool&&!bundle&&!range&&analysis==null)
   const chronological=result?applied.sort==='time':subset.length>1&&subset.every(f=>f.cached)
-  const batch=useSelection({rows,start,count,result,subset,revision,chronological,fields,json,notify,marks,updateMarks,search})
+  const batch=useSelection({rows,start,count,result,subset,revision,chronological,fields,json,origins,notify,marks,updateMarks,search})
   const current=rows.find(r=>keyOf(r)===selected)??(selectedSnapshot.current&&keyOf(selectedSnapshot.current)===selected?selectedSnapshot.current:null)
   const listColumns=mode===0&&!json&&!streams.length?JSON.stringify(fields.map(([key])=>key)):null
   const [loadedDetail,setLoadedDetail]=useState(null)
@@ -325,8 +344,8 @@ function App({settings,saveSettings}){
   const file=files.find(f=>f.id===current?.id)
   const displayedRows=React.useMemo(()=>json?rows:rows.map((row,index)=>{
     const base=baselineRow?.stamp??rows[index-1]?.stamp
-    return {...row,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
-  }),[json,rows,baselineRow])
+    return {...row,_origin:origins[row.id]?.name,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
+  }),[json,rows,baselineRow,origins])
   const visibleRows=keyboardRows&&mode===0&&!wrap&&!detailsOpen&&!loading&&count>2*PAGE&&pageLimit<rows.length
     &&!rows.some(row=>marks[keyOf(row)])&&rows.indexOf(current)<pageLimit
     ?displayedRows.slice(0,pageLimit):displayedRows
@@ -371,7 +390,7 @@ function App({settings,saveSettings}){
   const percent=bytes?Math.min(99,Math.floor(subset.reduce((total,file)=>total+(file.done?file.size||0:file.read||0),0)*100/bytes)):null
   const failed=result?result.errors?.length>0:subset.some(f=>f.issue||f.cancelled)
   function prepareExport(){
-    setRange({columns:json?fields.map(([key])=>'json:'+key):exportKeys(fields.map(([key])=>key)),bookmarks:Object.entries(marks).map(([key,note])=>{
+    setRange({columns:json?fields.map(([key])=>'json:'+key):exportKeys(fields.map(([key])=>key==='_origin'?'source':key)),bookmarks:Object.entries(marks).map(([key,note])=>{
       const [id,line]=key.split('-').map(Number)
       return {id,line,note}
     }),ids:subset.map(item=>item.id),token:result?.token,selected:current&&!batch.total?[current.id,current.line]:null,
@@ -379,7 +398,7 @@ function App({settings,saveSettings}){
   }
   function updateMarks(updated){
     setMarks(updated)
-    if(applied.pins&&!applied.selectionOnly)search.submit({...applied,pins:Object.keys(updated).map(key=>key.split('-').map(Number))})
+    if(applied.pins&&!applied.selectionOnly&&!applied.requestOnly)search.submit({...applied,pins:Object.keys(updated).map(key=>key.split('-').map(Number))})
   }
   function undoBookmark({key,note}){
     if(Object.hasOwn(marks,key))return
@@ -426,7 +445,7 @@ function App({settings,saveSettings}){
     return ()=>{listener?.then(stop=>stop()).catch(()=>{})}
   },[!!tabs])
   function capture(){
-    return {...snapshot,samples:profile.samples,source,selected,start,detailsOpen,scroll:list.current?.scrollTop,query:applied,
+    return {...snapshot,markers,samples:profile.samples,source,selected,start,detailsOpen,scroll:list.current?.scrollTop,query:applied,
       edits:search.edits,history:search.history,dirty,workspaceName,baseline,baselineRow,split,sourceFilter,
       previous:previous.current,initialRules:initialRules.current,atTail}
   }
@@ -451,9 +470,9 @@ function App({settings,saveSettings}){
         epoch.current++
         snapshots.current.set(old,currentView)
         for(const [key,item] of Object.entries(response.views??{}))snapshots.current.set(Number(key),{workspace:item})
-        const target=snapshots.current.get(next.active)??{}
+        const target=command==='fork_session'?{metadata,query:args.query,reading,highlights,compact,wrap,mode}:snapshots.current.get(next.active)??{}
         const status=await invoke('status')
-        setTool('');setDrawer(false);setContext(null);setRange(null);setRules(null);setAnalysis(null);setChannels(false);setTail(null)
+        setTool('');setDrawer(false);setContext(null);setBundle(null);setRange(null);setRules(null);setAnalysis(null);setChannels(false);setTail(null)
         restoreView(status,target.workspace?.view??target,target.workspace?.name,target.workspace?null:target)
         if(target.workspace?.status.warnings.length)warn(target.workspace.status.warnings.join('\n'))
         snapshots.current.delete(next.active)
@@ -500,6 +519,7 @@ function App({settings,saveSettings}){
   }
   dirtyRef.current=dirty||Array.from(snapshots.current.values()).some(item=>item.dirty)
   function restoreView(status,state,name,tab=null){
+      setMarkers(tab?.markers??[])
       setWorkspaceName(name||tab?.workspaceName||(tab?'未命名工作区':'当前工作区'))
       setSourceFilter('');setNotifications([])
       const ids=status.files.map(item=>item.id)
@@ -509,7 +529,9 @@ function App({settings,saveSettings}){
       setRows([]);clearPick();setStart(0);setFocus(null);setFiles(status.files)
       setSource(ids.includes(state.source)?state.source:null)
       sampleRestore.current=tab?.samples
-      const loaded={
+      const localMeta=Object.fromEntries(Object.entries(state.metadata??{}).filter(([key])=>ids.includes(+key)))
+      setMetadata(localMeta);setGroup(state.group??null)
+      const loaded={metadata:localMeta,
         wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??true,mode:state.mode??0,
         marks:Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))),
         saved:(state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})),
@@ -544,6 +566,7 @@ function App({settings,saveSettings}){
     }catch(error){setTool('');warn(String(error))}
   }
   function focusSource(id){
+    setGroup(null)
     setSourceActions(null)
     restored.current=null
     pageFocus.current=null
@@ -609,7 +632,7 @@ function App({settings,saveSettings}){
     }
     try{
       await invoke('stream',{id,action,channel})
-      if(['history','new','clear'].includes(action)){focusSource(id);setRevision(value=>value+1)}
+      if(['history','new','clear'].includes(action)){setMarkers(old=>old.filter(marker=>marker.lines[id]==null));focusSource(id);setRevision(value=>value+1)}
       await refresh()
     }catch(reason){warn(String(reason))}
   }
@@ -714,7 +737,7 @@ function App({settings,saveSettings}){
   }
   async function open(command){
     if(command==='choose_folder')setChoosing(true)
-    try{await invoke(command);await refresh()}catch(e){warn(String(e))}
+    try{const response=await invoke(command,{review:true});if(response?.review)setReview(response);else await refresh()}catch(e){warn(String(e))}
     finally{if(command==='choose_folder')setChoosing(false)}
   }
   async function change(f,action,rule){
@@ -903,7 +926,7 @@ function App({settings,saveSettings}){
     const sortKey=!json&&field==='request'?'path':field
     const sort=desc=>search.submit({...applied,manual:true,sort:sortKey,desc,second:'',second_desc:false})
     setContext({x:event.clientX,y:event.clientY,actions:[
-      ...(json||field!=='delta'?[['升序排列',()=>sort(false)],['降序排列',()=>sort(true)]]:[]),
+      ...(json||!['delta','_origin'].includes(field)?[['升序排列',()=>sort(false)],['降序排列',()=>sort(true)]]:[]),
       [fixed?'取消固定':'固定此列',()=>setLayout({...layout,pinned:fixed?layout.pinned.filter(key=>key!==field):[...layout.pinned,field]})],
       ['隐藏此列',fields.length>1?()=>setLayout({...layout,hidden:[...layout.hidden,field]}):null],
       ['自动调整列宽',()=>setLayout({...layout,widths:{...layout.widths,[field]:''}})],
@@ -923,14 +946,27 @@ function App({settings,saveSettings}){
     ['粘贴日志',showPaste,'Ctrl/⌘+V','Ctrl+V'],['新建标签页',newTab],['切换主题',toggleTheme],
     ['切换中英文',()=>saveSettings({language:settings.language==='zh-CN'?'en-US':'zh-CN'}).catch(reason=>warn(String(reason))),'','语言 简体中文'],
     ['扩展日志源',panel('providers'),'','docker kubernetes k8s ssh 系统日志'],['AI 排障助手',panel('ai'),'','ollama openai'],
-    ['日志对比',panel('compare')],['调用分析',()=>setAnalysis('')],['异常聚类',panel('clusters')],['高亮规则',panel('highlights')],
+    ['排障模板',panel('scenarios')],['并排阅读',panel('parallel')],['复现标记',panel('markers')],['来源分组',panel('groups')],['日志对比',panel('compare')],['调用分析',()=>setAnalysis('')],['异常聚类',panel('clusters')],['高亮规则',panel('highlights')],
     ['导出与存储',prepareExport],['全局设置',panel('settings')],['快捷键帮助',panel('shortcuts'),'?'],['清空查询',()=>{search.setEdits(null);search.clear()}],
     ['最近打开',panel('recent')],['重命名标签页',()=>setRename(tabs?.sessions.find(item=>item.id===tabs.active))],
     ['关闭标签页',()=>tabs&&session('close_session',{id:tabs.active})]
   ]
 
   const ruleSource=file??subset[0]
-  return <HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px','--log-size':settings.font_size+'px','--log-font':settings.font_family||'var(--mono)'}} className={'app '+(files.length?'workspace ':'')+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
+  const parseRules=()=>{const item=subset.find(item=>!item.live);if(item)setRules(item)}
+  const environments=Object.fromEntries(files.filter(item=>metadata[item.id]?.environment).map(item=>[item.id,metadata[item.id].environment]))
+  const fork=(title,query,ids)=>session('fork_session',{title,ids,query})
+  async function traceAction(action,token,summary){
+    if(action==='导出本次请求'){setBundle({scope:'trace',token,ids:summary.source_ids});return}
+    try{
+      const copy=action==='复制完整链路'
+      const response=await invoke('trace_content',{token,copy})
+      if(copy)notify(await copyToClipboard(response.text)?'已复制完整链路':'复制失败')
+      else await fork('请求快照',{...initial,pins:response.pins,requestOnly:true,sort:'time'},summary.source_ids)
+    }catch(error){warn(String(error))}
+  }
+  const ops={origins,environments,traceAction,parseRules,zone:settings.timezone,count,range:applied.range,conditions:search.chips.map(([label])=>label),ids:subset.map(item=>item.id)}
+  return <Ops.Provider value={ops}><HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px','--log-size':settings.font_size+'px','--log-font':settings.font_family||'var(--mono)'}} className={'app '+(files.length?'workspace ':'')+platform+(light?' light':'')+(compact?' compact':'')+(collapsed?' collapsed':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
     {platform==='windows'&&appWindow&&<WindowControls/>}
     {!files.length?<div className="welcome">
       <header data-tauri-drag-region=""><Brand/><div className="phase-tools">{phaseTools}</div><div className="push">{toggle}</div></header>
@@ -967,6 +1003,7 @@ function App({settings,saveSettings}){
           onPointerDown={beginSidebarResize} onPointerMove={moveSidebarResize} onPointerUp={endSidebarResize} onPointerCancel={endSidebarResize}
           onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();updateSidebarWidth(sidebarWidth+(event.key==='ArrowRight'?10:-10))}}}/>
         <div className="navitems">
+          <button onClick={()=>{setDrawer(false);setTool('groups')}}><IconFiles/>{group?.value||'来源分组'}</button>
         <button title={t('实时跟随')} disabled={!subset.some(canFollow)} onClick={panel('live')}><IconActivityHeartbeat/>{t('实时跟随')}</button>
         <button className="all" aria-pressed={!source} onClick={()=>focusSource(null)}><IconList/>{t('全部日志')}<small className="push">{fmt(sum(files))}</small></button>
         <button onClick={bookmarks} disabled={!Object.keys(marks).length}><IconBookmark/>{t('我的书签')} <small className="push">{Object.keys(marks).length}</small></button>
@@ -986,7 +1023,7 @@ function App({settings,saveSettings}){
             if(!event.target.closest('button,input,select,a'))focusSource(f.id)
           }}>
             <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
-              <Icon/><span>{f.name}</span></button>
+              <Icon/><span>{origins[f.id].name}</span></button>
             <button className="icon source-more" aria-label={t('来源操作')} aria-expanded={sourceActions===f.id}
               onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
             <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
@@ -1015,6 +1052,8 @@ function App({settings,saveSettings}){
             <button disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}><IconChartBar/>{t('调用分析')}</button>
             <button disabled={!!search.progress||unavailable} onClick={panel('clusters')}><IconFiles/>{t('异常聚类')}</button>
             <button onClick={panel('compare')}><IconColumns/>{t('对比')}</button>
+            <button onClick={panel('scenarios')}><IconFileText/>{t('排障模板')}</button>
+            <button onClick={panel('parallel')}><IconColumns/>{t('并排阅读')}</button>
           </>}
           more={<>
             {tabs&&!multi&&<button onClick={newTab}><IconPlus/>{t('新建标签页')}</button>}
@@ -1045,14 +1084,22 @@ function App({settings,saveSettings}){
           {(mode===0||mode===3)&&<button className="columns-shortcut" type="button" title={t(columnTitle)} aria-label={t(columnTitle)} onClick={panel('columns')}>
             <IconColumns/><span>{mode===3?t('摘要字段'):json?t('字段')+' '+fields.length:t('表格列')}</span>
           </button>}</>}/>
+        <OutcomeSummary data={result}/>
         {streams.length>0&&<div className="live-bar" title="暂停显示仍在后台接收；停止读取会中断接收，可能遗漏日志。">
           <span>{receiving.length?'正在接收'+(stopped.length?' · '+stopped.length+' 个已停止':''):stopped.length?'已停止读取':'输入已结束'}
             {paused?' · 显示已暂停':receiving.length>0&&(follow?' · 自动跟随':' · 固定位置')}</span>
           <small>新增 {fmt(unseen+search.behind)}{pending&&!search.behind&&' · '+(pending.partial?'缓存内':'')+'命中 '+fmt(pending.count)} · 已淘汰 {fmt(streams.reduce((total,item)=>total+item.live.evicted,0))}</small>
+          <button onClick={panel('markers')}>{t('复现标记')} {markers.length||''}</button>
+          <select aria-label={t('滚动时间')} value={applied.rolling||''} onChange={event=>{
+            const rolling=Number(event.target.value)||null
+            if(rolling){clearPick();setAtTail(true)}
+            search.submit({...applied,rolling,range:rolling?rollingRange(rolling):null,locate:null,sort:'',manual:false})
+          }}><option value="">{t('不滚动')}</option>{[5,15,30,60].map(minutes=><option key={minutes} value={minutes}>滚动最近 {minutes} 分钟</option>)}</select>
           {stopped.length>0&&<button onClick={()=>stopped.forEach(item=>stream(item.id,'read'))}>{t('继续读取')}</button>}
           {search.behind>0&&applied.sort&&<button disabled={!!search.progress} onClick={()=>search.submit(applied,false)}>{t('刷新排序')}</button>}
           {!follow?<button onClick={latest}>{t('跳到最新')}</button>:receiving.length>0&&<button onClick={hold}>{t('暂停显示')}</button>}
         </div>}
+        {streams.filter(item=>item.live.evicted||item.live.rotations||item.live.warning||item.live.ended).map(item=><div className="ops-alert" key={item.id} role="status">{item.name} · {item.live.ended?'接收结束 · ':''}{item.live.warning} 轮转/截断 {item.live.rotations||0} · 已淘汰 {item.live.evicted||0} 条</div>)}
         <div className={'reading-body '+(size.vertical?'side-detail':'bottom-detail')+(expanded||size.overlay?' overlay-detail':'')}>
         <div className="log-grid">
         {mode===0&&<button className="head-columns" title={'配置'+columnTitle} aria-label={'配置'+columnTitle} onClick={panel('columns')}><IconColumns/></button>}
@@ -1069,7 +1116,7 @@ function App({settings,saveSettings}){
                 const order=layout.order.filter(item=>item!==key)
                 order.splice(layout.order.indexOf(field),0,key)
                 setLayout({...layout,order})
-              }} title={'全局排序 · '+label+'（Shift 添加次级排序）'} onClick={event=>(json||field!=='delta')&&search.sort(!json&&field==='request'?'path':field,event.shiftKey)}>
+              }} title={'全局排序 · '+label+'（Shift 添加次级排序）'} onClick={event=>(json||!['delta','_origin'].includes(field))&&search.sort(!json&&field==='request'?'path':field,event.shiftKey)}>
               {json?label:field==='time'?(settings.timezone==='local'?t('本地时间'):settings.timezone):t(label)}{result&&applied.sort===(!json&&field==='request'?'path':field)?(applied.desc?' ↓':' ↑'):result&&applied.second===(!json&&field==='request'?'path':field)?(applied.second_desc?' ②↓':' ②↑'):''}
               <span className="col-resize" role="separator" aria-label={'调整'+label+'宽度'} onClick={event=>event.stopPropagation()}
                 onPointerDown={event=>{
@@ -1096,8 +1143,8 @@ function App({settings,saveSettings}){
             scrolling.current=true;requestScroll();setLoading(true);setJumping(0);setStart(next)
           }}
           className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
-          {!unavailable&&visibleRows.map((r,i)=><Row r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
-            onContextMenu={event=>{event.preventDefault();setContext({batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
+          {!unavailable&&visibleRows.map((r,i)=><Row marker={markers.filter(marker=>marker.lines[r.id]===r.line).map(marker=>clock(marker.stamp)+' '+marker.note).join(' · ')} r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
+            onContextMenu={event=>{event.preventDefault();setContext({selection:window.getSelection()?.containsNode(event.currentTarget,true)?window.getSelection().toString():'',batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})}}
             onClick={event=>{
               if(follow)hold()
               const add=event.ctrlKey||event.metaKey
@@ -1109,7 +1156,9 @@ function App({settings,saveSettings}){
               else pick(r,true,start+i)
             }} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r,true,start+i)}else move(e,i)}}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
-            !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button></>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
+            !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button>
+              {applied.range&&<button onClick={()=>search.submit({...applied,range:null})}>扩大至全时段</button>}
+              {subset.some(item=>!item.live)&&<button onClick={parseRules}>检查解析规则</button>}</>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
         </VirtualList>
         {!!batch.total&&<SelectionBar selection={batch} exportRows={prepareExport} clear={()=>clearPick()}/>}
         {canSplit&&split&&<FindSplit key={result?.token} {...{rows,marks,result,hits}} close={()=>toggleSplit(false)} onSelect={row=>{
@@ -1129,6 +1178,19 @@ function App({settings,saveSettings}){
           preview={preview&&<button title={t('跳至末尾预览')} onClick={showTail}>{t('跳至末尾预览')}</button>}/>
       </main>
     </>}
+    {review&&tool!=='settings'&&<Preflight key={review.review} {...review} settings={settings} configure={panel('settings')} close={()=>setReview(null)} refresh={refresh}/>}
+    {tool==='parallel'&&<Parallel files={files} origins={origins} close={closeTool}/>}
+    {tool==='scenarios'&&<Scenarios saved={saved} canParse={subset.length===1&&!subset[0].live} close={closeTool} apply={async config=>{
+      if(config.parser){
+        search.restore(config.query,false)
+        await change(subset[0],'reload',config.parser.rule)
+      }else if(!await search.submit(config.query))return
+      setReading(old=>({...old,preset:config.layout,layouts:{...old.layouts,[config.layout]:{order:config.order,widths:{},hidden:[],pinned:[]}}}))
+      setMode(0);setHighlights(config.highlights);setTool(config.compare?'compare':'')
+    }}/>}
+    {tool==='markers'&&<Markers {...{markers,setMarkers,streams,locate}} after={after_lines=>search.submit({...initial,after_lines})} close={closeTool} pack={setBundle}/>}
+    {tool==='groups'&&<Panel wide title="来源分组" close={closeTool}><SourceGroups files={files} metadata={metadata} filter={group}
+      save={next=>{setMetadata(next);closeTool()}} choose={next=>{focusSource(null);setGroup(next);closeTool()}}/></Panel>}
     {rename&&<Panel title={t('重命名标签页')} close={()=>setRename(null)}><form onSubmit={event=>{
       event.preventDefault()
       session('rename_session',{id:rename.id,title:event.currentTarget.elements.title.value})
@@ -1201,7 +1263,7 @@ function App({settings,saveSettings}){
           <button className="push" onClick={()=>saveHistory(query)}>收藏</button>
         </div>
       })}</Panel>}
-    {tool==='jump'&&<Jump count={count} files={subset} locate={locate} close={()=>setTool('')}/>}
+    {tool==='jump'&&<Jump zone={settings.timezone} count={count} files={subset} locate={locate} close={()=>setTool('')}/>}
     {tail&&<Panel title="文件末尾预览" close={()=>setTail(null)}>{tail.length?tail.map(row=><pre key={row.offset}>{row.raw}</pre>):'末尾窗口中没有完整记录'}</Panel>}
     {tool==='navigation'&&<Panel title={t('定位与列设置')} close={()=>setTool('')}>
       <div className="lineup"><button className="btn" onClick={()=>setTool('highlights')}>{t('高亮规则')}</button><button className="btn" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>{t('自动换行')}</button></div>
@@ -1217,7 +1279,18 @@ function App({settings,saveSettings}){
       setLayout={next=>{setSummaryLayout(next);localStorage.happylogSummaryFields=JSON.stringify(next)}} close={()=>setTool('')}/>
       :<ColumnPanel candidates={json?availableJson:undefined} layout={layout} resetOrder={baseLayouts[preset]} setLayout={setLayout} close={()=>setTool('')}/>)}
     {tool==='highlights'&&<Highlights rules={highlights} rows={rows} close={()=>setTool('')} onChange={setHighlights}/>}
-    {context&&<ContextMenu {...context} actions={context.batch?[
+    {context&&<ContextMenu {...context} extra={value=>{
+      const row=context.row
+      const text=context.selection||String(value??row.message??'')
+      return [
+        ...(row.trace?[['仅查看本次请求',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line]})],
+          ...(tabs?[['在新标签页查看',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line],openTab:true})]]:[])]:[]),
+        ...(tabs?[['在新标签页搜索',text&&(()=>fork('关联搜索',{...initial,text},ops.ids))]]:[]),
+        ...(row.stamp!=null?[...[30,60,300].map(seconds=>['查看前后 '+(seconds===30?'30 秒':seconds/60+' 分钟'),()=>search.submit({...applied,range:[row.stamp-seconds*1e6,row.stamp+seconds*1e6+1]})]),
+          ['设为故障时间',()=>{setBaselineRow(row);notify('故障时间已标记')}]]:[]),
+        ['导出相关证据',()=>setBundle({scope:'selection',selected:[row.id,row.line],ids:[row.id],stamp:row.stamp})]
+      ]
+    }} actions={context.batch?[
       ['复制选中原文',()=>batch.apply('raw')],['复制选中 JSON',()=>batch.apply('json')],['复制表格列',()=>batch.apply('columns')],
       ['添加书签',()=>batch.apply('add')],['移除书签',()=>batch.apply('remove')],['仅看选中',()=>batch.apply('only')],['导出选中',prepareExport]
     ]:context.actions} hide={fields.length>1&&context.field?()=>{
@@ -1225,6 +1298,7 @@ function App({settings,saveSettings}){
       setLayout({...layout,hidden:[...layout.hidden,key]})
     }:null} close={()=>setContext(null)} notify={notify}
       filter={(group,field,value)=>{
+        if(field==='_origin')value=String(context.row.id)
         const other=group==='include'?'exclude':'include'
         const remaining={...applied[other]}
         delete remaining[field]
@@ -1244,9 +1318,10 @@ function App({settings,saveSettings}){
     <ConfirmPanel request={confirm} close={()=>setConfirm(null)}/>
     {dragging&&<div className="drop-overlay" role="status">{t('释放以导入日志文件或文件夹')}</div>}
     {channels&&<Channels run={(...args)=>{setTool('');setDrawer(false);stream(...args)}} close={()=>setChannels(false)}/>}
-    {range&&<Export range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
+    {bundle&&<Evidence entry={bundle} ops={ops} marks={marks} fault={baselineRow?.stamp} close={()=>setBundle(null)}/>}
+    {range&&<Export pack={()=>setBundle({...range,ranges:range.ranges??[],scope:range.selected||range.selectionCount?'selection':range.hits?'hits':'list'})} range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
-  </div></HighlightContext.Provider>
+  </div></HighlightContext.Provider></Ops.Provider>
 }
 createRoot(document.querySelector('#root')).render(<AppBoundary><Desktop/></AppBoundary>)

@@ -391,7 +391,7 @@ export default function Waterfall({summary,files,rows,Proof,compact=false,expand
   return <section className={compact?'waterfall compact-trace':'waterfall'} data-view={activeView}>
     {compact&&<button className="trace-expand" onClick={expand}>展开 Trace 视图</button>}
     <div className="trace-summary" aria-label="Trace 语义摘要">
-      <span><small>{compact?'总耗时':'Trace 时间轴'}</small><b>{duration(elapsed)}</b></span>
+      <span><small>{analysis.request_ms!=null?'请求耗时':Object.hasOwn(analysis,'request_ms')?'覆盖时长（无可信根）':compact?'总耗时':'Trace 时间轴'}</small><b>{duration(analysis.request_ms??(analysis.elapsed_ms===null?null:elapsed))}</b></span>
       <span><small>Span</small><b>{quality.timed??tree.filter(node=>recordType(node)==='span').length}</b></span>
       <span><small>事件 / 注释</small><b>{quality.events??0} / {quality.annotations??0}</b></span>
       <span><small>服务</small><b>{services.length}</b></span>

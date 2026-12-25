@@ -1,4 +1,4 @@
-import {useT} from './i18n'
+import {useT,parseTime} from './i18n'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {IconX,IconCopy,IconCheck,IconGripVertical,IconPin,IconPinnedFilled,IconMaximize,IconMinimize,IconZoomIn,IconZoomOut,IconRefresh} from '@tabler/icons-react'
 import {FormattedPreview,formatHint} from './FormattedPreview'
@@ -114,7 +114,7 @@ export function SourceContext({row,files,close,query}){
     {maximized&&<Panel wide className="context-dialog context-panel maximized" title={title} close={()=>setMaximized(false)}>{content}</Panel>}
   </>
 }
-export function Jump({files,count,close,locate}){
+export function Jump({files,count,close,locate,zone='local'}){
   const [kind,setKind]=useState('position')
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -124,13 +124,13 @@ export function Jump({files,count,close,locate}){
     const value=fields.get('value')
     if(kind==='position'&&Number(value)>count){setError('不在当前结果范围内');return}
     setBusy(true);setError('')
-    const target=kind==='time'?{kind,stamp:new Date(value).getTime()*1000}:kind==='line'?{kind,id:Number(fields.get('file')),line:Number(value)}:{kind,position:Number(value)-1}
+    const target=kind==='time'?{kind,stamp:parseTime(value)}:kind==='line'?{kind,id:Number(fields.get('file')),line:Number(value)}:{kind,position:Number(value)-1}
     try{await locate(target);close()}catch(reason){setError(String(reason))}
     finally{setBusy(false)}
   }}>
     <small>当前结果范围：{count?'1 – '+count.toLocaleString():'暂无记录'}</small>
     <select value={kind} aria-label="定位方式" onChange={event=>setKind(event.target.value)}>
-      <option value="position">结果序号</option><option value="line">原文件行号</option><option value="time">本地时间（含之后首条）</option>
+      <option value="position">结果序号</option><option value="line">原文件行号</option><option value="time">{zone==='local'?'本地时间':zone}（含之后首条）</option>
     </select>
     {kind==='line'&&<select name="file">{files.map(file=><option key={file.id} value={file.id}>{file.name} · #{file.id}</option>)}</select>}
     {kind==='time'?<input required name="value" type="datetime-local" step=".001"/>:<input autoFocus required aria-label="定位数值" type="number" min="1" name="value"/>}
@@ -138,7 +138,7 @@ export function Jump({files,count,close,locate}){
   </form></Panel>
 }
 export const defaults=['time','level','service','trace','message','duration']
-export const labels={time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',delta:'Δt',request:'请求',method:'请求方法',path:'请求路径',ip:'客户端 IP',status:'状态码',bytes:'大小',thread:'线程'}
+export const labels={_origin:'来源',time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',delta:'Δt',request:'请求',method:'请求方法',path:'请求路径',ip:'客户端 IP',status:'状态码',bytes:'大小',thread:'线程'}
 function ColumnPresets({columns,layout,setLayout}){
   const [saved,save]=useState(()=>{
     try{

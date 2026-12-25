@@ -52,11 +52,12 @@ function combined(options,manual=options.manualExpression??options.expression,qu
 }
 function tagsFor(applied,submit,toggle){
   const chips=[]
-  if(applied.pins)chips.push([(applied.selectionOnly?'选中记录 · ':'书签 · ')+applied.pins.length,()=>submit({...applied,pins:null,selectionOnly:false})])
+  if(applied.after_lines)chips.push(['复现标记之后',()=>submit({...applied,after_lines:null})])
+  if(applied.pins)chips.push([(applied.requestOnly?'请求快照 · ':applied.selectionOnly?'选中记录 · ':'书签 · ')+applied.pins.length,()=>submit({...applied,pins:null,selectionOnly:false})])
   for(const group of ['include','exclude'])for(const [field,values] of Object.entries(applied[group])){
     for(const value of values)chips.push([(group==='exclude'?'排除 ':'')+(names[field]||field)+' · '+value,()=>toggle(group,field,value)])
   }
-  if(applied.range)chips.push([applied.range.map(dateTime).join(' – '),()=>submit({...applied,range:null})])
+  if(applied.range)chips.push([applied.rolling?'滚动最近 '+applied.rolling+' 分钟':applied.range.map(dateTime).join(' – '),()=>submit({...applied,range:null})])
   const label=term=>'筛选 '+(term.field?(names[term.field]||term.field)+' · ':'')+term.text
   applied.within.forEach((term,index)=>chips.push([label(term),()=>submit({...applied,within:applied.within.filter((_,pos)=>pos!==index)})]))
   if(applied.text)chips.push([label(applied),()=>submit({...applied,text:''})])
@@ -97,7 +98,9 @@ export function useSearch(files,revision,reset,warn,frozen){
   const generation=files.filter(file=>file.live).map(file=>file.live.revision).join(',')
   const automatic=files.length>1&&small?'time':''
   const active=result?.scope===scope?result:null
-  const filtered=!!(applied.pins||applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
+  const lastFull=useRef(null)
+  const filtered=!!(applied.after_lines||applied.pins||applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
+  useEffect(()=>{if(!filtered&&active?.lastStamp!=null)lastFull.current={scope,value:active.lastStamp}},[active,filtered,scope])
   const visible=files.reduce((total,file)=>total+(file.live?file.live.received-file.live.unseen:0),0)
   const scheduled=useRef(null)
   const composing=useRef(false)
@@ -141,6 +144,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     setProgress(null)
   }
   async function submit(options,remember=true,chartOnly=false,submittedEdits=edits){
+    if(remember&&options.rolling&&options.rolling===applied.rolling&&options.range!==applied.range)options={...options,rolling:null}
     if(remember)unschedule()
     running.current=options
     const token=++serial.current
@@ -259,7 +263,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     onCompositionStart:()=>{composing.current=true;unschedule()},
     onCompositionEnd:()=>{composing.current=false;update({},350)}
   },restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
-    filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.length>0,
+    sourceLast:lastFull.current?.scope===scope?lastFull.current.value:null,filtered,unavailable:!active&&filtered,canGenerate:!small&&!active&&!filtered&&files.length>0,
     behind:active?Math.max(0,visible-active.visible):0,
     release:()=>{cancel(true);reset();setEdits(null);setPrevious(null);setApplied(initial);setChoices({});setResult(null);setError('')},
     clear:()=>{
@@ -687,7 +691,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
         <form className="search-box" onSubmit={event=>{event.preventDefault();if(!event.nativeEvent.isComposing){setPanel('');if(edits||!result||error)update({})}}}>
         <button type="submit" title={t('执行查询 (Enter) · 聚焦搜索 (Ctrl/⌘ + K)')}><IconSearch/></button>
         <SearchScope field={draft.field} knownFields={knownFields} open={panel==='scope'} onOpenChange={changePanel('scope')} change={search.changeScope}/>
-        <input ref={main} onFocus={()=>setPanel('options')} onClick={()=>setPanel('options')} type="search" aria-label={t('查询内容')} placeholder={t('搜索日志内容…')} {...composition} value={draft.text} onChange={event=>update({text:event.target.value},350)}/>
+        <input ref={main} onFocus={()=>setPanel('options')} onClick={()=>setPanel('options')} type="search" aria-label={t('查询内容')} placeholder={t('筛选日志…')} {...composition} value={draft.text} onChange={event=>update({text:event.target.value},350)}/>
         {!edits&&<kbd>{navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd>}
         <button type="button" title={t('搜索选项')} aria-expanded={panel==='options'} onClick={()=>setPanel(panel==='options'?'':'options')}><IconChevronDown/></button>
         {panel==='options'&&<div className="reading-menu options">
@@ -704,7 +708,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
         </Popover.Root>
         <Popover.Root open={timeOpen} onOpenChange={changePanel('time')}>
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
-          <Popover.Portal container={wrap.current}><TimeRange zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
+          <Popover.Portal container={wrap.current}><TimeRange filtered={search.filtered} sourceLast={search.sourceLast} zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
         <button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={toggleChart}><IconChartHistogram/><span>{t('图表')}</span></button>
         {view}
@@ -776,7 +780,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,chart,setChart
   </>
 }
 
-function TimeRange({apply,applied,result,close,zone}){
+function TimeRange({sourceLast,filtered,apply,applied,result,close,zone}){
   const t=useT()
   const [error,setError]=useState('')
   const origin=result?.bins?.length?result.origin:null
@@ -798,10 +802,11 @@ function TimeRange({apply,applied,result,close,zone}){
   return <Popover.Content onCloseAutoFocus={preserveNewFocus} align="end" collisionPadding={10} sideOffset={6} aria-label={t('时间范围')} className="time-panel">
     <form className="range" onSubmit={submit}>
     <div className="inline"><strong>{t('时间范围')}</strong><small className="push">{zone==='local'?t('本地时间'):zone}</small></div>
-    {result?.firstStamp!=null&&latest!=null&&<small>{t('日志首末时间')}<br/>{dateTime(result.firstStamp)} – {dateTime(latest)}</small>}
+    {result?.firstStamp!=null&&latest!=null&&<small>{filtered?'当前匹配首末时间':t('日志首末时间')}<br/>{dateTime(result.firstStamp)} – {dateTime(latest)}</small>}
     <div className="presets">
     {latest!=null&&[15,60].map(minutes=>
-      <button key={minutes} type="button" onClick={()=>apply([until-minutes*60000000,until])}>日志末 {minutes} 分钟</button>)}
+      <button key={minutes} type="button" onClick={()=>apply([until-minutes*60000000,until])}>{filtered?'当前匹配末':'日志末'} {minutes} 分钟</button>)}
+    {filtered&&sourceLast!=null&&[15,60].map(minutes=><button key={'full-'+minutes} type="button" onClick={()=>apply([sourceLast+1-minutes*60000000,sourceLast+1])}>来源日志末 {minutes} 分钟</button>)}
     {[15,60].map(minutes=><button key={'now-'+minutes} type="button" onClick={()=>{const now=Date.now()*1000;apply([now-minutes*60000000,now])}}>最近 {minutes} 分钟</button>)}
     </div>
     <label>{t('起点')} <input type="datetime-local" name="from" step="0.001" defaultValue={initialFrom} required/></label>

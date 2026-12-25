@@ -35,7 +35,7 @@ export function Privacy({refresh}){
   </details>
 }
 
-export default function Export({range,close,clear,refresh}){
+export default function Export({range,close,clear,refresh,pack}){
   const dialog=useDialog(cancel)
   const [one,setOne]=useState(!!(range.selected||range.ranges))
   const [partial,setPartial]=useState(false)
@@ -94,7 +94,7 @@ export default function Export({range,close,clear,refresh}){
     <header><h2>导出与存储</h2><button className="icon push" aria-label="关闭" onClick={cancel}><IconX/></button></header>
     <section className="editor">
       <fieldset disabled={saving}>
-        <p>只写入新文件，不覆盖已有文件。</p>
+        <div className="ops-inline"><p>只写入新文件，不覆盖已有文件。</p><button className="btn" onClick={pack}>脱敏证据包 · ZIP</button></div>
         <label>导出范围<select value={one?'one':'all'} onChange={event=>setOne(event.target.value==='one')}>
           <option value="all">当前列表全部 {range.count.toLocaleString()} 条</option><option value="one" disabled={!range.selected&&!range.ranges}>当前选中记录 · {range.selectionCount||1} 条</option>
         </select></label>
