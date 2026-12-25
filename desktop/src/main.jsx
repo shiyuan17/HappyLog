@@ -146,8 +146,44 @@ function Desktop(){
   }
   return <I18nContext.Provider value={settings.language}><App settings={settings} saveSettings={saveSettings}/></I18nContext.Provider>
 }
+const SourceList=React.memo(function SourceList({files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules,actions}){
+  const t=useT()
+  const focusSource=id=>actions.current.focusSource(id)
+  const stream=(...args)=>actions.current.stream(...args)
+  return <div className="sources">{files.filter(f=>files.length<5||!sourceFilter||f.name.toLowerCase().includes(sourceFilter.toLowerCase())||f.path?.toLowerCase().includes(sourceFilter.toLowerCase())).map(f=>{
+    const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
+    const busy=!f.done&&!f.cancelled&&!f.issue
+    const act=action=>actions.current.change(f,action).catch(error=>actions.current.warn(String(error)))
+    return <div className={'source '+(source===f.id?'selected':'')} key={f.id} onClick={event=>{
+      if(!event.target.closest('button,input,select,a'))focusSource(f.id)
+    }}>
+      <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
+        <Icon/><span>{origins[f.id].name}</span></button>
+      <button className="icon source-more" aria-label={t('来源操作')} aria-expanded={sourceActions===f.id}
+        onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
+      <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
+        {!f.live&&canFollow(f)&&<>
+          <button className="icon" title={t('解析规则')} onClick={()=>{setDrawer(false);setRules(f)}}><IconAdjustmentsHorizontal/></button>
+          <button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
+          <button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>stream(f.id,'history')}><IconHistory/></button>
+        </>}
+        {!f.live&&<button className="icon" title={busy?'取消索引':'重新载入'} onClick={()=>act(busy?'cancel':'reload')}>
+          {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
+        <button className="icon remove-source" title={t('移除来源')} aria-label={t('移除来源，不删除文件')} onClick={()=>act('remove')}><IconX/></button>
+      </div>
+      {f.live&&<LiveControls file={f} run={stream}/>}
+      {f.cancelled&&<small>{t('已取消')}</small>}
+      {f.issue&&<strong>{f.issue}</strong>}
+      {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
+    </div>
+  })}
+  </div>
+})
+
 function App({settings,saveSettings}){
   const t=useT()
+  const sourceHandlers=useRef(null)
+  useLayoutEffect(()=>{sourceHandlers.current={focusSource,stream,change,warn}})
   const [marks,setMarks]=useState({})
   const [saved,setSaved]=useState([])
   const restored=useRef(null)
@@ -174,7 +210,7 @@ function App({settings,saveSettings}){
   const scrolling=useRef(false)
   const scrollRequest=useRef(null)
   const [queueWindow]=useState(createWindowQueue)
-  const [scrollVersion,requestScroll]=React.useReducer(value=>value+1,0)
+  const [scrollTarget,requestScroll]=useState(null)
   const resizeColumn=useRef(null)
   const draggingColumn=useRef(null)
   const [light,setLight]=useState(document.documentElement.dataset.theme!=='dark')
@@ -188,7 +224,7 @@ function App({settings,saveSettings}){
   const [sourceActions,setSourceActions]=useState(null)
   const [rows,setRows]=useState([])
   const [revision,setRevision]=useState(0)
-  const [mode,setMode]=useState(0)
+  const [mode,setMode]=useState(1)
   const [summaryLayout,setSummaryLayout]=useState(()=>{
     try{
       const saved=JSON.parse(localStorage.happylogSummaryFields)
@@ -217,7 +253,7 @@ function App({settings,saveSettings}){
   const origins=React.useMemo(()=>describeSources(files,metadata),[files,metadata])
   const grouped=group?files.filter(file=>metadata[file.id]?.[group.key]===group.value):[]
   const subset=source?files.filter(file=>file.id===source):grouped.length?grouped:files
-  const profile=useProfile(subset,revision,sampleRestore)
+  const profile=useProfile(subset,revision,sampleRestore,mode===0||mode===3)
   const preset=reading.preset==='auto'?(profile.http?'http':profile.json?'json':'general'):reading.preset
   const json=preset==='json'
   const originalLayout=reading.layouts[preset]
@@ -281,15 +317,19 @@ function App({settings,saveSettings}){
       const state=payload?.state??payload
       setDragging(state==='enter'||state==='over')
       if(state==='drop')setImports(count=>count+1)
-      if(state==='done')setImports(count=>Math.max(0,count-1))
+      if(state==='done'){
+        setImports(count=>Math.max(0,count-1))
+        refresh().catch(reason=>warn(String(reason)))
+      }
     })
+    const batchReady=window.__TAURI__.event?.listen('happylog://first-batch',()=>refresh().catch(reason=>warn(String(reason))))
     const closing=appWindow?.onCloseRequested?.(event=>{
       if(!dirtyRef.current)return
       event.preventDefault()
       setConfirm({message:'工作区有未保存的变更。放弃变更并关闭窗口？',onConfirm:()=>appWindow.destroy()})
     })
-    for(const subscription of [drag,closing])subscription?.catch(reason=>warn(String(reason)))
-    return ()=>{for(const subscription of [drag,closing])subscription?.then(unlisten=>unlisten()).catch(()=>{})}
+    for(const subscription of [drag,closing,batchReady])subscription?.catch(reason=>warn(String(reason)))
+    return ()=>{for(const subscription of [drag,closing,batchReady])subscription?.then(unlisten=>unlisten()).catch(()=>{})}
   },[])
   const search=useSearch(subset,revision,()=>{
     pageFocus.current=null;setStart(0);setJumping(1);list.current?.scrollTo(0,0)
@@ -342,9 +382,13 @@ function App({settings,saveSettings}){
   const detail=current?.partial?(loadedDetail?.origin===current?loadedDetail.row:null):current
   useEffect(()=>{
     setLoadedDetail(null)
-    if(!detailsOpen||!current?.partial||current.detailToken!==result?.token)return
+    if(!detailsOpen||!current?.partial)return
+    if(current.detailIndex==null&&current.detailToken!==result?.token)return
     let stale=false
-    invokeWindow('query_window',{token:current.detailToken,start:current.detailRank,limit:1,hit:null})
+    const request=current.detailIndex!=null
+      ?invokeWindow('view_window',{ids:[current.id],start:current.detailIndex,limit:1,chronological:false}).then(rows=>({rows}))
+      :invokeWindow('query_window',{token:current.detailToken,start:current.detailRank,limit:1,hit:null})
+    request
       .then(data=>{
         if(stale)return
         const row=data.rows[0]
@@ -547,7 +591,7 @@ function App({settings,saveSettings}){
       const localMeta=Object.fromEntries(Object.entries(state.metadata??{}).filter(([key])=>ids.includes(+key)))
       setMetadata(localMeta);setGroup(state.group??null)
       const loaded={metadata:localMeta,
-        wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??true,mode:state.mode??0,
+        wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??true,mode:state.mode??1,
         marks:Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))),
         saved:(state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})),
         sidebarWidth:clampSidebar(Number(state.sidebarWidth)||sidebarWidth)
@@ -614,12 +658,14 @@ function App({settings,saveSettings}){
     if(newest>lastId.current){lastId.current=newest;focusSource(null)}
     if(status.warnings.length)warn(status.warnings.join('\n'))
     setFiles(old=>JSON.stringify(old)===JSON.stringify(status.files)?old:status.files)
+    return status.files.length&&status.files.every(file=>!file.live&&(file.done||file.issue||file.cancelled))
   }
   useEffect(()=>{
     let stop=false,timer
     async function poll(){
-      try{await refresh()}catch(err){warn(String(err))}
-      if(!stop)timer=setTimeout(poll,350)
+      let stable=false
+      try{stable=await refresh()}catch(err){warn(String(err))}
+      if(!stop)timer=setTimeout(poll,stable?2500:350)
     }
     poll()
     return ()=>{stop=true;clearTimeout(timer)}
@@ -627,10 +673,11 @@ function App({settings,saveSettings}){
   const signature=result?.token!=null?result.token+':'+result.count:JSON.stringify(subset.map(f=>[f.id,Math.min(f.count,start+PAGE),f.cached,f.rule,f.issue,f.live?.revision]))
   const pageScope=result&&listColumns&&subset.length<=8&&!unavailable
     ?JSON.stringify([signature,revision,listColumns]):null
-  const bufferScope=JSON.stringify([revision,result?.token,chronological,count,listColumns,
+  const rawList=mode===1&&!result&&!chronological&&!streams.length
+  const bufferScope=JSON.stringify([revision,result?.token,chronological,count,listColumns,rawList,
     subset.map(file=>[file.id,file.count,file.done,file.cached,file.rule,file.issue,!!file.live])])
   const buffer=React.useMemo(()=>{
-    if(streams.length||subset.length>8||!count||!result&&subset.some(file=>!file.done))return null
+    if(rawList||streams.length||subset.length>8||!count||!result&&subset.some(file=>!file.done))return null
     return result
       ?createWindowBuffer('query_window',{token:result.token,hit:null,columns:JSON.parse(listColumns)},count)
       :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological},count)
@@ -692,7 +739,8 @@ function App({settings,saveSettings}){
     if(!count){restored.current=null;setRows([]);setLoading(false);return}
     if(restore&&restore.start<count&&restore.start!==start){setStart(restore.start);return}
     const hit=jumping&&applied.locate&&result?.hits?search.hit:null
-    const scroll=scrollRequest.current
+    const scroll=scrollTarget===scrollRequest.current?scrollTarget:null
+    if(!scroll&&scrollRequest.current)return
     const isScroll=scroll?.start===start&&hit==null
     const buffered=isScroll&&scroll.scope===bufferScope
     const limit=buffered?scroll.size:PAGE
@@ -702,9 +750,9 @@ function App({settings,saveSettings}){
       if(!isCurrent())return null
       if(buffered&&buffer)return buffer(start,limit,scroll.direction,scroll)
       return result?invokeWindow('query_window',args)
-        :invokeWindow('view_window',{ids:subset.map(file=>file.id),start,limit,chronological})
+        :invokeWindow('view_window',{ids:subset.map(file=>file.id),start,limit,chronological,rawList})
     }
-    const request=isScroll?queueWindow(read):read()
+    const request=queueWindow(read)
     request.then(data=>{
       if(!isCurrent()||!data)return
       scrollRequest.current=null
@@ -739,7 +787,7 @@ function App({settings,saveSettings}){
       setLoading(false);setRows([]);warn(String(err))
     })
     return ()=>{stale=true}
-  },[signature,start,revision,search.hit,jumping,unavailable,listColumns,scrollVersion])
+  },[signature,start,revision,search.hit,jumping,unavailable,listColumns,scrollTarget,rawList])
   const lastSelection=useRef(null)
   useLayoutEffect(()=>{
     const changed=lastSelection.current!==selected
@@ -1042,34 +1090,7 @@ function App({settings,saveSettings}){
         </div>
         <div className="caption">{t('日志来源')}　{files.length}</div>
         {files.length>=5&&<input className="source-filter" aria-label={t('筛选日志来源')} placeholder={t('筛选来源名称…')} value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}/>}
-        <div className="sources">{files.filter(f=>files.length<5||!sourceFilter||f.name.toLowerCase().includes(sourceFilter.toLowerCase())||f.path?.toLowerCase().includes(sourceFilter.toLowerCase())).map(f=>{
-          const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
-          const busy=!f.done&&!f.cancelled&&!f.issue
-          const act=action=>change(f,action).catch(e=>warn(String(e)))
-          return <div className={'source '+(source===f.id?'selected':'')} key={f.id} onClick={event=>{
-            if(!event.target.closest('button,input,select,a'))focusSource(f.id)
-          }}>
-            <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
-              <Icon/><span>{origins[f.id].name}</span></button>
-            <button className="icon source-more" aria-label={t('来源操作')} aria-expanded={sourceActions===f.id}
-              onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
-            <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
-              {!f.live&&canFollow(f)&&<>
-                <button className="icon" title={t('解析规则')} onClick={()=>{setDrawer(false);setRules(f)}}><IconAdjustmentsHorizontal/></button>
-                <button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
-                <button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>stream(f.id,'history')}><IconHistory/></button>
-              </>}
-              {!f.live&&<button className="icon" title={busy?'取消索引':'重新载入'} onClick={()=>act(busy?'cancel':'reload')}>
-                {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
-              <button className="icon remove-source" title={t('移除来源')} aria-label={t('移除来源，不删除文件')} onClick={()=>act('remove')}><IconX/></button>
-            </div>
-            {f.live&&<LiveControls file={f} run={stream}/>}
-            {f.cancelled&&<small>{t('已取消')}</small>}
-            {f.issue&&<strong>{f.issue}</strong>}
-            {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
-          </div>
-        })}
-        </div>
+        <SourceList {...{files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules}} actions={sourceHandlers}/>
       </aside>
       <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
         <WorkspaceHeader brand={<Brand/>} source={subset.length===1?subset[0].name:t('全部日志')} dirty={dirty}
@@ -1167,7 +1188,7 @@ function App({settings,saveSettings}){
             if(!detailsOpen)clearPick(true)
             pageFocus.current=null
             scrollRequest.current={start:next,size,direction,fast,scope:bufferScope}
-            scrolling.current=true;requestScroll();setLoading(true);setJumping(0);setStart(next)
+            scrolling.current=true;requestScroll(scrollRequest.current);setLoading(true);setJumping(0);setStart(next)
           }}
           className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
           {!unavailable&&visibleRows.map((r,i)=><Row marker={markers.filter(marker=>marker.lines[r.id]===r.line).map(marker=>clock(marker.stamp)+' '+marker.note).join(' · ')} r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
@@ -1308,7 +1329,7 @@ function App({settings,saveSettings}){
     {tool==='highlights'&&<Highlights rules={highlights} rows={rows} close={()=>setTool('')} onChange={setHighlights}/>}
     {context&&<ContextMenu {...context} extra={value=>{
       const row=context.row
-      const text=context.selection||String(value??row.message??'')
+      const text=context.selection||String(value??row.message??row.raw??'')
       return [
         ...(row.trace?[['仅查看本次请求',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line]})],
           ...(tabs?[['在新标签页查看',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line],openTab:true})]]:[])]:[]),

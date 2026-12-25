@@ -55,6 +55,7 @@ test.beforeEach(async({page})=>{
     }
   })
   await page.goto(server.resolvedUrls.local[0])
+  await workspaceMenu(page,'view','自动选择预设')
   await expect(page.locator('.event')).toHaveCount(64)
 })
 const cell=(page,field,index=0)=>page.locator('.event').nth(index).locator('[data-field="'+field+'"]')
@@ -107,6 +108,7 @@ test('Shift 方向键跨页扩展并批量标记，切换筛选清除选区',asy
 test('查询通知后只为选中的行补齐详情',async({page})=>{
   await page.evaluate(()=>{sessionStorage.checkPartial='1'})
   await page.reload()
+  await workspaceMenu(page,'view','自动选择预设')
   await menu(page,'service','仅看此值')
   await expect.poll(()=>page.evaluate(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))).toBe(true)
   await expect.poll(()=>page.evaluate(()=>window.sentReady)).toBe(true)
@@ -274,6 +276,7 @@ test('多规则高亮、校验、编辑、开关与详情',async({page})=>{
   await page.locator('.details .tabs').getByText('原文').click()
   await expect(page.locator('.details .hl-rule')).toHaveCount(3)
   await page.reload()
+  await workspaceMenu(page,'view','自动选择预设')
   await expect(cell(page,'message').locator('.hl-rule')).toHaveCount(3)
 })
 

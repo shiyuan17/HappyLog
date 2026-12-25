@@ -71,6 +71,7 @@ test('JSON 表头与换行数据在滚动条占位、横滚和详情切换后保
   })
   await page.setViewportSize({width:1440,height:900})
   await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'view','自动选择预设')
   await page.addStyleTag({content:'.virtual-list{scrollbar-gutter:stable}.virtual-list::-webkit-scrollbar{width:15px;height:15px}'})
   const row=page.locator('.event').first()
   await expect(row.locator('[data-field]')).toHaveCount(7)
@@ -110,6 +111,7 @@ test('智能摘要折叠堆栈，原文语义高亮，字段入口及预设',asy
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'view','自动选择预设')
   await page.getByRole('button',{name:'JSON 字段设置',exact:true}).click()
   await page.getByText('异常排查',{exact:true}).click()
   await page.getByText('保存为预设').click()
@@ -146,6 +148,7 @@ test('JSON 原始列、嵌套字段、视图隔离及 A/B 多选',async({page})=
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'view','自动选择预设')
   await expect(page.locator('.view-menu')).toContainText('JSON')
   const headers=page.locator('.head button')
   await expect(headers).toHaveText(['z','request','level','duration','service','trace','user'])
@@ -205,6 +208,7 @@ async function start(page,mixed=false){
     }}}
   },mixed)
   await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'view','自动选择预设')
   await expect(page.locator('.event').first()).toBeVisible()
 }
 test('UI-01/04/06/10/14/18 · HTTP 表格密度、模式和详情',async({page})=>{

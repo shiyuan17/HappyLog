@@ -50,3 +50,9 @@ tauri-build = {version="2", optional=true, features = [] }
 name = "happylog"
 path = "src/main.rs"
 required-features = ["desktop"]
+
+[profile.dev.package.chardetng]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3

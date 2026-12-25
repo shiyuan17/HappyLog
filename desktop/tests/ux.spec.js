@@ -147,6 +147,7 @@ test('未命名会话纯阅读可直接关闭，书签或收藏触发保护',asy
 
 test('未命名会话恢复默认列宽和初始解析规则后清除标记',async({page})=>{
   await launch(page)
+  await menu(page,'view','自动选择预设')
   const dirty=page.getByLabel('有未保存变更')
   await menu(page,'view','表格列')
   const width=page.getByLabel('service 宽度')
@@ -166,6 +167,7 @@ test('未命名会话恢复默认列宽和初始解析规则后清除标记',asy
 
 test('鼠标翻页不抢焦点、不自动选中首行',async({page})=>{
   await launch(page)
+  await menu(page,'view','自动选择预设')
   const next=page.locator('.virtual-list')
   await page.locator('.event').first().press('ArrowDown')
   await expect(page.locator('.event.selected')).toHaveCount(1)
@@ -283,6 +285,7 @@ test('自动格式保留 UTF-8 命中位置、大整数和原始文本',async({p
 
 test('分隔条拖动、键盘调节与持久化，窄屏消除自定义空列',async({page})=>{
   await launch(page)
+  await menu(page,'view','自动选择预设')
   await menu(page,'view','表格列')
   for(const name of ['service','trace'])await page.getByLabel(name+' 宽度').fill('400')
   await page.keyboard.press('Escape')
@@ -301,6 +304,7 @@ test('分隔条拖动、键盘调节与持久化，窄屏消除自定义空列',
     await handle.press(key)
     expect((await detail.boundingBox())[axis]).toBeCloseTo(before+40,0)
     await page.reload()
+    await menu(page,'view','自动选择预设')
     await page.locator('.event').first().click()
     expect((await detail.boundingBox())[axis]).toBeCloseTo(before+40,0)
   }
@@ -383,6 +387,7 @@ test('底栏跳转按筛选总数验证，失败保留输入，重试成功后�
 
 test('书签撤销恢复备注，工作区保存清除脏标记，关闭可取消',async({page})=>{
   await launch(page)
+  await menu(page,'view','自动选择预设')
   await page.locator('.event').first().click()
   await page.keyboard.press('b')
   await page.getByLabel('书签备注').fill('超时')
