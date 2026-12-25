@@ -74,6 +74,31 @@ test('原文按来源内的位置补齐当前记录详情',async({page})=>{
   expect(requests).toMatchObject([{ids:[2],start:1,chronological:false}])
 })
 
+test('原文切换记录时，详情补齐前后保持分栏宽度',async({page})=>{
+  await page.setViewportSize({width:1440,height:900})
+  await launch(page,false,true)
+  const rows=page.locator('.event')
+  await rows.first().click()
+  await expect(page.locator('.details .content')).toContainText('504 timeout')
+  const widths=()=>page.evaluate(()=>['.log-grid','.details'].map(selector=>document.querySelector(selector)?.offsetWidth??0))
+  const before=await widths()
+  expect(before[1]).toBeGreaterThan(0)
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const invoke=core.invoke
+    core.invoke=async(command,args)=>{
+      if(command==='view_window'&&args.limit===1)await new Promise(resolve=>{window.finishDetail=resolve})
+      return invoke(command,args)
+    }
+  })
+  await rows.last().click()
+  await page.waitForFunction(()=>!!window.finishDetail)
+  expect(await widths()).toEqual(before)
+  await page.evaluate(()=>window.finishDetail())
+  await expect(page.locator('.details .content')).toContainText('SQL finish')
+  expect(await widths()).toEqual(before)
+})
+
 test('多来源列、同请求证据预览和返回',async({page})=>{
   await launch(page)
   await menu(page,'view','自动选择预设')
