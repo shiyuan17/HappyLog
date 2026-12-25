@@ -84,6 +84,36 @@ async function launch(page,options={}){
   await expect(page.locator('.event').first()).toBeVisible()
 }
 
+for(const dark of [false,true]){
+  test(`Windows 首屏就绪后只显示一次窗口：${dark?'深色，绘制暂停':'默认浅色'}`,async({page})=>{
+    await page.addInitScript(dark=>{
+      Object.defineProperty(navigator,'platform',{value:'Win32'})
+      if(dark){
+        localStorage.theme='dark'
+        window.requestAnimationFrame=()=>0
+      }
+      window.reveals=[]
+      window.__TAURI__={window:{getCurrentWindow:()=>({})},core:{invoke:async(command,args)=>{
+        if(command==='status')return {files:[],warnings:[]}
+        if(command==='ui_ready'){
+          const welcome=document.querySelector('.welcome h1')
+          window.reveals.push({
+            dark:args.dark,
+            title:welcome?.textContent,
+            background:getComputedStyle(document.documentElement).backgroundColor
+          })
+        }
+      }}}
+    },dark)
+    await page.goto(server.resolvedUrls.local[0])
+    const firstFrame={dark,title:'拖入日志文件或文件夹',background:dark?'rgb(16, 20, 28)':'rgb(246, 248, 252)'}
+    await expect.poll(()=>page.evaluate(()=>window.reveals)).toEqual([firstFrame])
+    await page.getByTitle(dark?'切换浅色':'切换深色').click()
+    await page.waitForTimeout(300)
+    expect(await page.evaluate(()=>window.reveals)).toEqual([firstFrame])
+  })
+}
+
 test('未命名会话纯阅读可直接关闭，书签或收藏触发保护',async({page})=>{
   await launch(page,{sources:2})
   const dirty=page.getByLabel('有未保存变更')

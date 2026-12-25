@@ -26,17 +26,7 @@ Function HappyLogSetup
   Quit
 FunctionEnd
 
-Var HappyLogCopyStarted
-Function .onInstFailed
-  ${GetOptions} $CMDLINE "/HLUI" $0
-  ${IfNot} ${Errors}
-  ${AndIf} $HappyLogCopyStarted != 1
-    SetErrorLevel 11
-  ${EndIf}
-FunctionEnd
-
 !macro NSIS_HOOK_PREINSTALL
-  StrCpy $HappyLogCopyStarted 1
   ${GetOptions} $CMDLINE "/HLUI" $0
   ${IfNot} ${Errors}
     nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"

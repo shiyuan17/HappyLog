@@ -35,6 +35,8 @@ jobs:
       - working-directory: desktop/src-tauri
         run: cargo test --locked --no-default-features
       - working-directory: desktop/src-tauri
+        run: cargo test --locked --bin happylog
+      - working-directory: desktop/src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
   bundle:
@@ -84,10 +86,17 @@ jobs:
             Remove-Item Env:PFX,Env:PASSWORD -ErrorAction SilentlyContinue
             npm run tauri -- build --bundles nsis,msi @extra -- --locked
             if ($LASTEXITCODE) { throw 'Tauri build failed' }
+            $release = 'src-tauri/target/release'
+            $nsis = Get-Content "$release/nsis/*/installer.nsi" -Raw
+            foreach ($key in 'INSTALLWEBVIEW2MODE','WEBVIEW2BOOTSTRAPPERPATH','WEBVIEW2INSTALLERPATH','MINIMUMWEBVIEW2VERSION') {
+              if ($nsis -notmatch "(?m)^!define $key `"`"\s*$") { throw "Unexpected NSIS $key" }
+            }
+            if (Select-String -Path "$release/wix/*/main.wxs" -Pattern 'WebView2') { throw 'Unexpected WiX WebView2 action' }
             foreach ($pattern in 'nsis/*-setup.exe','msi/*.msi') {
               $files = Get-ChildItem "src-tauri/target/release/bundle/$pattern"
               if (!$files) { throw "Missing $pattern" }
               foreach ($file in $files) {
+                if ($file.Length -gt 10MB) { throw "Installer exceeds 10 MiB: $file" }
                 if ($cert -and (Get-AuthenticodeSignature $file.FullName).Status -ne 'Valid') { throw 'Invalid signature' }
               }
             }

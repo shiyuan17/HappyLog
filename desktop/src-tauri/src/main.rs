@@ -17,6 +17,9 @@ use std::{
 };
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
+#[cfg(windows)]
+mod windows_startup;
+
 type Store = Mutex<SessionManager>;
 
 #[tauri::command]
@@ -109,7 +112,9 @@ async fn ai_execute(request: ai::AiExecuteRequest) -> Result<Value, String> {
 #[derive(Default)]
 struct OpenFiles(Mutex<Vec<Vec<PathBuf>>>);
 fn enqueue(app: &AppHandle, paths: Vec<PathBuf>) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window("main")
+        && window.is_visible().unwrap_or(false)
+    {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -869,6 +874,11 @@ fn report(app: AppHandle, result: String, code: i32) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if !windows_startup::ensure_runtime() {
+        return;
+    }
+
     let builder = tauri::Builder::default()
         .manage(Mutex::new(SessionManager::default()))
         .manage(OpenFiles::default())
@@ -884,6 +894,14 @@ fn main() {
             );
         }))
         .setup(|app| {
+            #[cfg(windows)]
+            if let Err(error) = windows_startup::create_window(app) {
+                windows_startup::show_error(&format!(
+                    "无法创建主窗口。请检查 WebView2 运行时、用户目录权限和系统策略。\n\n{error}"
+                ));
+                app.handle().exit(1);
+                return Ok(());
+            }
             let mut paths = vec![];
             let state = app.state::<Store>();
             let mut manager = state.lock().unwrap();
@@ -935,6 +953,8 @@ fn main() {
     #[cfg(feature = "verify")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            windows_startup::ui_ready,
             list_sessions,
             create_session,
             switch_session,
@@ -1011,6 +1031,8 @@ fn main() {
         });
     #[cfg(not(feature = "verify"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        #[cfg(windows)]
+        windows_startup::ui_ready,
         list_sessions,
         create_session,
         switch_session,

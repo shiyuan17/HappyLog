@@ -2,19 +2,14 @@ import {IconSettings,IconPlug,IconSparkles,IconLayoutGrid,IconFolder,IconInfoCir
 import RecentList from './RecentList'
 import Settings,{defaults as preferences,normalized} from './Settings'
 import CommandPalette from './CommandPalette'
-import Providers from './Providers'
-import AiAssistant from './AiAssistant'
 import {I18nContext,useT,setZone,clock} from './i18n'
-import Compare from './Compare'
-import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
+import React,{lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import './tokens.css'
 import logo from './happylog.svg'
 import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
  IconClipboard,IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
  IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconShieldCheck,IconPlus,IconFiles,IconSquare,IconCopy,IconMinus,IconKeyboard} from '@tabler/icons-react'
-import Clusters from './Clusters'
-import Rules from './Rules'
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
@@ -34,13 +29,19 @@ import ContextMenu from './ContextMenu'
 import {Ops,OutcomeSummary,describeSources,SourceGroups} from './Ops'
 import {copyToClipboard} from './Tools'
 import './ops.css'
-import Scenarios from './Scenarios'
 import Parallel from './Parallel'
 import Preflight from './Preflight'
 import Markers,{useRolling,rollingRange} from './Markers'
-import Evidence from './Evidence'
 
 import './phase4.css'
+
+const Providers=lazy(()=>import('./Providers'))
+const AiAssistant=lazy(()=>import('./AiAssistant'))
+const Compare=lazy(()=>import('./Compare'))
+const Clusters=lazy(()=>import('./Clusters'))
+const Rules=lazy(()=>import('./Rules'))
+const Scenarios=lazy(()=>import('./Scenarios'))
+const Evidence=lazy(()=>import('./Evidence'))
 
 async function optional(command,args){
   try{return await invoke(command,args)}
@@ -114,6 +115,22 @@ class AppBoundary extends React.Component{
     if(this.state.failed)return <div className="app error-screen"><section><h1>界面加载失败</h1><p>请重新加载 HappyLog。</p><button className="btn primary" onClick={()=>window.location.reload()}>重新加载</button></section></div>
     return this.props.children
   }
+}
+function DesktopWindow(){
+  useLayoutEffect(()=>{
+    if(platform!=='windows'||!appWindow)return
+    let frame
+    function reveal(){
+      clearTimeout(fallback)
+      cancelAnimationFrame(frame)
+      invoke('ui_ready',{dark:document.documentElement.dataset.theme==='dark'})
+        .catch(error=>console.error('HappyLog window error',error))
+    }
+    const fallback=setTimeout(reveal,250)
+    frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(reveal)})
+    return ()=>{clearTimeout(fallback);cancelAnimationFrame(frame)}
+  },[])
+  return <AppBoundary><Desktop/></AppBoundary>
 }
 function Desktop(){
   const [settings,setSettings]=useState(preferences)
@@ -1180,6 +1197,7 @@ function App({settings,saveSettings}){
     </>}
     {review&&tool!=='settings'&&<Preflight key={review.review} {...review} settings={settings} configure={panel('settings')} close={()=>setReview(null)} refresh={refresh}/>}
     {tool==='parallel'&&<Parallel files={files} origins={origins} close={closeTool}/>}
+    <Suspense fallback={null}>
     {tool==='scenarios'&&<Scenarios saved={saved} canParse={subset.length===1&&!subset[0].live} close={closeTool} apply={async config=>{
       if(config.parser){
         search.restore(config.query,false)
@@ -1322,6 +1340,7 @@ function App({settings,saveSettings}){
     {range&&<Export pack={()=>setBundle({...range,ranges:range.ranges??[],scope:range.selected||range.selectionCount?'selection':range.hits?'hits':'list'})} range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
+    </Suspense>
   </div></HighlightContext.Provider></Ops.Provider>
 }
-createRoot(document.querySelector('#root')).render(<AppBoundary><Desktop/></AppBoundary>)
+createRoot(document.querySelector('#root')).render(<DesktopWindow/>)

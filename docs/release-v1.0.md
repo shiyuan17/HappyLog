@@ -22,9 +22,15 @@
 
 Windows 用户优先使用 `nsis/*-setup.exe`。双击后仅显示一个中文窗口，点击「立即安装」后自动安装到当前用户目录（升级沿用原目录），成功后启动 HappyLog。若应用正在运行，先保存并退出，再点「重试」。企业部署可使用中文 MSI 或直接调用 EXE 的 `/S` 静默模式。
 
-Windows 构建机需要 .NET Framework 4.x 的 `csc.exe` 和 WPF，以及下载微软 WebView2 离线安装程序的网络访问。`src-tauri/installer/setup.nsh` 在打包时编译并嵌入界面，交互入口调用同一 EXE 的 `/S /HLUI /R`，由 Tauri 执行安装；`/S` 不运行自定义页面，`/P` 保持原有被动模式。安装界面使用系统自带的 .NET Framework（Windows 10/11），不依赖 WebView2。两个安装包都内置 WebView2，安装时若已有运行时则跳过。
+Windows 构建机需要 .NET Framework 4.x 的 `csc.exe` 和 WPF。`src-tauri/installer/setup.nsh` 在打包时编译并嵌入界面，交互入口调用同一 EXE 的 `/S /HLUI /R`，由 Tauri 执行安装；单独使用 `/S` 不显示自定义页面或启动应用，`/P` 保持原有被动模式。安装界面使用系统自带的 .NET Framework（Windows 10/11），不依赖 WebView2。NSIS 使用 LZMA 压缩。EXE 和 MSI 均设为 `webviewInstallMode: {"type":"skip"}`，不捆绑、下载、安装或更新运行时；发布流程检查两种安装脚本和各包 10 MiB 体积上限。
 
-发布前在干净的 Windows 虚拟机断网验证缺少 WebView2 时的首次安装、已有运行时时的覆盖升级、运行中重试、自动启动、快捷方式与卸载；确认安装前关闭窗口不写入程序目录。不要在日常工作机上运行静默安装测试。
+Windows 应用在创建窗口前本地检测 WebView2（界面使用 `100dvh`、容器查询和 `color-mix()`，运行时最低主版本为 111）。仅用户选择「前往安装」才打开[微软官方下载页](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。离线部署须另备 Evergreen 独立安装程序。安装后「重新检测」继续本次启动，选择退出不回滚 HappyLog 安装。
+
+发布前在干净的 Windows 虚拟机执行以下检查，不要在日常工作机上运行静默安装测试：
+
+1. 无 WebView2 且断网时，分别验证 EXE、`/S` 和 MSI 安装成功；交互安装自动启动时只有应用提示缺少环境。验证退出、重新检测、离线安装运行时后继续打开原文件。
+2. 有运行时时验证覆盖升级、运行中重试、快捷方式、文件关联、卸载。确认安装前关闭窗口不写入程序目录。
+3. 用新用户数据目录及保存过深色主题的目录分别录屏冷启动，检查首个可见帧没有空白窗口。验证启动中再次打开文件不提前显示窗口，正常显示后可聚焦。模拟脚本无法加载，确认约 15 秒后显示原生错误提示，关闭后退出。
 
 从仓库根进入 desktop，保留同级 phase1。安装 Node 22、Rust stable、Tauri 2 系统依赖和 Chromium。Windows PowerShell 先执行 `$env:PATH += ";$env:USERPROFILE\.cargo\bin"`。不要给验证构建签名或发布 verify 版本。
 

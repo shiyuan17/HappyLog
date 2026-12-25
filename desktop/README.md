@@ -1,6 +1,8 @@
 # HappyLog 桌面排障工具 · v1.0.0
 
-应用在本机只读打开日志。构建后可离线运行，字体和示例随应用打包。支持 TXT、LOG、JSON、JSONL、NDJSON、XML 和 EVTX。查看[第二阶段验证记录](../docs/phase2-report.md)、[第三阶段验证记录](../docs/phase3-report.md)和[设计系统与可视化口径](../docs/design-tokens-and-visualization.md)。
+应用在本机只读打开日志。运行环境就绪后可离线使用，字体和示例随应用打包。支持 TXT、LOG、JSON、JSONL、NDJSON、XML 和 EVTX。查看[第二阶段验证记录](../docs/phase2-report.md)、[第三阶段验证记录](../docs/phase3-report.md)和[设计系统与可视化口径](../docs/design-tokens-and-visualization.md)。
+
+**Windows 安装**：EXE 和 MSI 均不内置或下载 WebView2，可断网安装 HappyLog。启动时会在本机检查 Microsoft Edge WebView2 运行时（111 或更高版本）。如有提示，点击「前往安装」打开[微软官方下载页](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)，或从其他电脑下载对应架构的 Evergreen 独立安装程序带到离线电脑。安装后点击「重新检测」，无需重装 HappyLog。
 
 ## 运维排障（开发版）
 

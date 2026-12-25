@@ -69,7 +69,7 @@ internal static class Setup
             close.Visibility = install.Visibility = Visibility.Collapsed;
             progress.Visibility = Visibility.Visible;
             subtitle.Text = "读懂日志，快速定位问题";
-            status.Text = "正在安装 HappyLog 及所需组件…";
+            status.Text = "正在安装 HappyLog…";
             try
             {
                 result = await Task.Run(() =>
@@ -101,7 +101,6 @@ internal static class Setup
                 return;
             }
             subtitle.Text = result == 10 ? "请先保存工作并退出 HappyLog，再重试。"
-                : result == 11 ? "无法安装 WebView2 运行组件，请检查系统权限后重试。"
                 : "安装失败，请检查磁盘空间和安装权限后重试。";
             install.Content = "重试";
             progress.Visibility = Visibility.Collapsed;
