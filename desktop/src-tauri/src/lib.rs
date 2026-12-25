@@ -29,8 +29,7 @@ mod waterfall;
 mod workspace;
 use encoding_rs::{Encoding, GB18030, UTF_8, UTF_16BE, UTF_16LE};
 use happylog_probe::Control;
-use parse::Parser;
-pub use parse::{Event, Rule};
+pub use parse::{Event, Parser, Rule};
 pub use query::Query;
 #[cfg(feature = "storage-lab")]
 pub use query::lab;
@@ -105,20 +104,21 @@ impl Source {
     }
 
     pub fn open(id: u32, path: PathBuf, rule: Rule) -> Result<Self> {
-        Self::read(id, path, rule, None)
+        Self::read(id, path, rule, None, None)
     }
     fn read(
         id: u32,
         path: PathBuf,
         mut rule: Rule,
         managed: Option<archive::Managed>,
+        default_zone: Option<&str>,
     ) -> Result<Self> {
         let meta = path.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("请打开普通文件".into());
         }
         let mut f = File::open(&path).map_err(|e| e.to_string())?;
-        let mut head = vec![0; 65536];
+        let mut head = vec![0; meta.len().min(65536) as usize];
         let n = f.read(&mut head).map_err(|e| e.to_string())?;
         let (guessed, bom) = Encoding::for_bom(&head[..n]).unwrap_or_else(|| {
             if !rule.encoding.is_empty()
@@ -167,7 +167,12 @@ impl Source {
                 _ => presets::detect(&sample),
             }
         }
-        let mut parser = Parser::new(rule)?;
+        let modified = if managed.is_none() {
+            meta.modified().ok()
+        } else {
+            None
+        };
+        let mut parser = Parser::new_with_context(rule, default_zone, modified)?;
         parser.header = presets::header(&parser.rule.format, &sample);
         if parser.rule.format != "evtx"
             && encoding != UTF_16LE
@@ -207,11 +212,8 @@ impl Source {
     fn structured(&self) -> bool {
         matches!(self.parser.rule.format.as_str(), "array" | "xml" | "evtx")
     }
-    fn check(&self) -> Result<()> {
-        let Some(meta) = &self.meta else {
-            return Ok(());
-        };
-        let current = self.path.metadata().map_err(|e| e.to_string())?;
+    fn current_metadata(&self, meta: &Metadata) -> Result<Metadata> {
+        let current = self.path.metadata().map_err(|_| "文件已变化，请重新载入")?;
         #[cfg(unix)]
         let replaced = {
             use std::os::unix::fs::MetadataExt;
@@ -219,13 +221,34 @@ impl Source {
         };
         #[cfg(not(unix))]
         let replaced = current.created().ok() != meta.created().ok();
-        if replaced
-            || current.len() != meta.len()
-            || current.modified().ok() != meta.modified().ok()
-        {
+        if replaced || current.len() < meta.len() {
             return Err("文件已变化，请重新载入".into());
         }
+        Ok(current)
+    }
+    fn check(&self) -> Result<()> {
+        if let Some(meta) = &self.meta {
+            self.current_metadata(meta)?;
+        }
         Ok(())
+    }
+    fn check_exact(&self) -> Result<()> {
+        if let Some(meta) = &self.meta {
+            let current = self.current_metadata(meta)?;
+            if current.len() != meta.len() || current.modified().ok() != meta.modified().ok() {
+                return Err("文件已变化，请重新载入".into());
+            }
+        }
+        Ok(())
+    }
+    fn appended_bytes(&self) -> u64 {
+        if self.managed.is_some() {
+            return 0;
+        }
+        self.meta
+            .as_ref()
+            .and_then(|meta| self.current_metadata(meta).ok())
+            .map_or(0, |current| current.len() - self.size())
     }
     fn first(&self) -> Mark {
         Mark {
@@ -595,11 +618,12 @@ impl Source {
         )
     }
     fn info(&self) -> Value {
+        let appended = self.appended_bytes();
         let p = self.progress.lock().unwrap();
         json!({"id":self.id,"path":self.display_path(),"temporary":self.managed.is_some()||self.snapshot.is_some(),"name":self.managed.as_ref().map_or_else(||self.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),|item|item.name.clone()),
             "size":self.size(),"read":self.ctl.bytes.load(Relaxed).min(self.size()),"encoding":self.encoding.name(),
             "count":p.count,"running":p.running,"done":p.done,"cancelled":self.ctl.cancel.load(Relaxed),"issue":p.error,
-            "rule":self.parser.rule,"cached":p.cache.is_some()||p.deferred})
+            "rule":self.parser.rule,"effectiveZone":self.parser.effective_zone(),"appended":appended,"cached":p.cache.is_some()||p.deferred})
     }
 }
 
@@ -607,6 +631,7 @@ pub struct Library {
     raw_index: Mutex<Option<Arc<reading::Index>>>,
     instance: Arc<()>,
     track_recent: bool,
+    default_parse_zone: Option<String>,
     workspace: Option<PathBuf>,
     streams: live::Streams,
     limits: live::Limits,
@@ -641,6 +666,7 @@ impl Default for Library {
             raw_index: Mutex::default(),
             instance: Arc::default(),
             track_recent: std::env::var_os("HAPPYLOG_CONFIG_DIR").is_some(),
+            default_parse_zone: None,
             base: None,
             limits: Default::default(),
             queries: Default::default(),
@@ -653,22 +679,69 @@ impl Default for Library {
         }
     }
 }
-fn log_extension(path: &Path) -> String {
-    let suffix = path.extension().unwrap_or_default().to_string_lossy();
-    if !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Path::new(path.file_stem().unwrap_or_default())
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase();
+fn strip_rotation(mut path: &Path) -> &Path {
+    while let Some(suffix) = path.extension() {
+        let bytes = suffix.as_encoded_bytes();
+        let digits = bytes.iter().filter(|byte| byte.is_ascii_digit()).count();
+        let numeric = digits > 0 && digits == bytes.len();
+        let date = digits >= 6
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'-' | b'_'));
+        if !numeric && !date {
+            break;
+        }
+        path = Path::new(path.file_stem().unwrap_or_default());
     }
-    suffix.to_ascii_lowercase()
+    path
+}
+
+fn log_extension(path: &Path) -> String {
+    strip_rotation(path)
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
 }
 
 fn is_log(path: &Path) -> bool {
+    let base = strip_rotation(path);
+    if base.extension().is_none() {
+        return matches!(
+            base.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str(),
+            "messages"
+                | "syslog"
+                | "dmesg"
+                | "secure"
+                | "cron"
+                | "maillog"
+                | "kern"
+                | "auth"
+                | "daemon"
+        );
+    }
     matches!(
-        log_extension(path).as_str(),
-        "txt" | "log" | "json" | "jsonl" | "ndjson" | "xml" | "evtx" | "csv" | "tsv"
+        base.extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .as_str(),
+        "txt"
+            | "log"
+            | "json"
+            | "jsonl"
+            | "ndjson"
+            | "xml"
+            | "evtx"
+            | "csv"
+            | "tsv"
+            | "out"
+            | "err"
+            | "trc"
     )
 }
 fn compressed(path: &Path) -> bool {
@@ -685,7 +758,7 @@ pub struct LogPaths {
 }
 
 impl LogPaths {
-    fn prepare(&mut self, rules: &[presets::RuleTemplate]) {
+    fn prepare(&mut self, rules: &[presets::RuleTemplate], default_zone: Option<&str>) {
         use rayon::prelude::*;
         self.prepared = self
             .files
@@ -696,7 +769,7 @@ impl LogPaths {
                     return None;
                 }
                 let rule = presets::matching(rules, &canonical);
-                let source = Source::open(0, canonical.clone(), rule);
+                let source = Source::read(0, canonical.clone(), rule, None, default_zone);
                 Some((canonical, source))
             })
             .collect();
@@ -745,6 +818,10 @@ impl LogPaths {
 }
 
 impl Library {
+    pub fn set_default_parse_zone(&mut self, zone: Option<String>) {
+        self.default_parse_zone = zone;
+    }
+
     pub fn add(&mut self, paths: Vec<PathBuf>) -> Vec<u32> {
         self.add_scanned(LogPaths::scan(paths))
     }
@@ -764,7 +841,7 @@ impl Library {
                 files: files.to_vec(),
                 ..Default::default()
             };
-            batch.prepare(&templates);
+            batch.prepare(&templates, self.default_parse_zone.as_deref());
             added.extend(self.add_batch(batch, &templates));
         }
         added
@@ -848,7 +925,7 @@ impl Library {
         added
     }
     fn insert(&mut self, path: PathBuf, rule: Rule, item: Option<archive::Managed>) -> Result<u32> {
-        let source = Source::read(0, path, rule, item)?;
+        let source = Source::read(0, path, rule, item, self.default_parse_zone.as_deref())?;
         Ok(self.register(source))
     }
     fn register(&mut self, mut source: Source) -> u32 {
@@ -897,7 +974,14 @@ impl Library {
     }
     pub fn preview(&self, id: u32, rule: Rule) -> Result<Value> {
         let source = &self.sources[self.find(id)?];
-        Source::read(id, source.path.clone(), rule, source.managed.clone())?.preview()
+        Source::read(
+            id,
+            source.path.clone(),
+            rule,
+            source.managed.clone(),
+            self.default_parse_zone.as_deref(),
+        )?
+        .preview()
     }
     pub fn update(&mut self, id: u32, action: &str, rule: Option<Rule>) -> Result<()> {
         let n = self.find(id)?;
@@ -930,6 +1014,7 @@ impl Library {
                     old.path.clone(),
                     rule.unwrap_or_else(|| old.parser.rule.clone()),
                     old.managed.clone(),
+                    self.default_parse_zone.as_deref(),
                 )?;
                 old.ctl.cancel.store(true, Relaxed);
                 self.queries.iter_mut().for_each(query::Queries::clear);
@@ -1076,7 +1161,7 @@ impl Library {
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| e.to_string())?;
             let mut bytes = Vec::new();
-            file.take(256 * 1024 + 1)
+            file.take(source.size() - offset)
                 .read_to_end(&mut bytes)
                 .map_err(|e| e.to_string())?;
             let skip = if wide {

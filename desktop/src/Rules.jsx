@@ -1,5 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {IconX, IconArrowBackUp} from '@tabler/icons-react'
+import {useT} from './i18n'
+import {zoneHours} from './Settings'
 
 const invoke=window.__TAURI__.core.invoke
 const titles={nginx_access:'Nginx / Apache',log4j:'Log4j / Spring Boot',syslog:'Syslog',k8s_cri:'Kubernetes CRI',csv:'CSV',tsv:'TSV',mysql_slow:'MySQL 慢查询'}
@@ -55,10 +57,12 @@ import {useDialog} from './Tools'
 
 const emptyRule={time_shift_ms:0,format:'',encoding:'',fields:{},start:'',pattern:'',unit:'',time_format:'',zone:''}
 const mappings = {time:'时间',level:'级别',service:'服务',trace:'Trace ID',message:'消息',duration:'耗时',method:'请求方法',path:'请求路径',status:'状态码',ip:'客户端 IP',bytes:'响应大小'}
-export default function Rules({files, initial, close, apply, previous}) {
+export default function Rules({files, initial, close, apply, previous, bookmarkCount, affectsLineBoundaries}) {
+  const t=useT()
   const dialog=useDialog(close)
   const [file, setFile] = useState(initial)
   const [rule, setRule] = useState({...emptyRule,...file.rule})
+  const count=bookmarkCount(file.id)
   const [presets,setPresets]=useState([])
   useEffect(()=>{invoke('list_presets').then(names=>setPresets(names||[])).catch(reason=>setError(String(reason)))},[])
   const drafts = useRef({})
@@ -120,7 +124,9 @@ export default function Rules({files, initial, close, apply, previous}) {
       <label>时钟偏移 (ms)<input type="number" step="1" value={rule.time_shift_ms??0} onChange={event=>setRule({...rule,time_shift_ms:Math.trunc(Number(event.target.value))})}/></label>
       <label>时间格式<input {...input('time_format')} placeholder="%Y-%m-%d %H:%M:%S"/></label>
       <div className="pair">
-        <label>缺省时区<input {...input('zone')} placeholder="+00:00"/></label>
+        <label>{t('缺省时区')}<input list="zone-presets" {...input('zone')} placeholder={t('继承全局默认 ({zone})',{zone:file.effectiveZone||'+00:00'})}/>
+          <datalist id="zone-presets">{zoneHours.map(n=><option key={n} value={(n<0?'-':'+')+String(Math.abs(n)).padStart(2,'0')+':00'}/>)}</datalist>
+        </label>
         <label>无单位耗时<select {...input('unit')}><option value="">按字段推断</option>
           {['s','ms','us','ns'].map(v=><option key={v}>{v}</option>)}</select></label>
       </div>
@@ -132,6 +138,7 @@ export default function Rules({files, initial, close, apply, previous}) {
       </div>
     </section>
     {error && <pre role="alert">{error}</pre>}
+    {count>0&&affectsLineBoundaries(file.rule,rule)&&<small className="danger" role="alert">{t('变更格式/起始正则/编码将清除本来源的 {count} 条书签',{count})}</small>}
     <footer>{previous[file.id] && <button onClick={()=>setRule(previous[file.id])}><IconArrowBackUp/>上次规则</button>}
       <button onClick={()=>setRule({...emptyRule,format:file.rule?.format==='evtx'?'evtx':''})}><IconArrowBackUp/>恢复默认</button><button className="btn push" onClick={close}>取消</button><button className="btn primary" disabled={!preview||refreshing||saving||!!error} onClick={submit}>应用并重新解析</button></footer>
   </dialog>

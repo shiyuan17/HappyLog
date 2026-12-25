@@ -36,6 +36,7 @@ pub struct AppSettings {
     pub font_family: String,
     pub font_size: u8,
     pub timezone: String,
+    pub default_parse_zone: String,
     pub cache_dir: String,
     pub cache_quota_mib: u32,
     pub live_max_rows: usize,
@@ -49,6 +50,7 @@ impl Default for AppSettings {
             font_family: String::new(),
             font_size: 13,
             timezone: "local".into(),
+            default_parse_zone: "local".into(),
             cache_dir: String::new(),
             cache_quota_mib: 2048,
             live_max_rows: 50000,
@@ -60,15 +62,12 @@ impl Default for AppSettings {
 }
 impl AppSettings {
     pub fn validate(&self) -> Result<()> {
-        let offset = self
-            .timezone
-            .strip_prefix("UTC")
-            .filter(|v| v.starts_with(['+', '-']))
-            .and_then(|v| v.parse::<i16>().ok());
-        if !matches!(self.timezone.as_str(), "local" | "UTC")
-            && !offset.is_some_and(|n| (-12..=14).contains(&n))
+        if !matches!(self.timezone.as_str(), "local" | "UTC") && utc_hours(&self.timezone).is_none()
         {
             return Err("时区无效".into());
+        }
+        if parse_zone(&self.default_parse_zone).is_none() {
+            return Err("日志解析时区无效".into());
         }
         if !(11..=18).contains(&self.font_size)
             || !matches!(self.language.as_str(), "zh-CN" | "en-US")
@@ -103,6 +102,30 @@ impl AppSettings {
         value["ai"]["has_api_key"] = (!self.ai.api_key.is_empty()).into();
         value
     }
+}
+
+fn utc_hours(setting: &str) -> Option<i16> {
+    setting
+        .strip_prefix("UTC")
+        .filter(|v| v.starts_with(['+', '-']))
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (-12..=14).contains(n))
+}
+
+fn parse_zone(setting: &str) -> Option<String> {
+    match setting {
+        "local" => Some(chrono::Local::now().offset().to_string()),
+        "UTC" => Some("+00:00".into()),
+        _ if matches!(setting.as_bytes(), [b'+' | b'-', _, _, b':', _, _]) => {
+            setting.parse::<chrono::FixedOffset>().ok()?;
+            Some(setting.to_owned())
+        }
+        _ => utc_hours(setting).map(|hours| format!("{hours:+03}:00")),
+    }
+}
+
+pub fn resolve_parse_zone(setting: &str) -> String {
+    parse_zone(setting).unwrap_or_else(|| "+00:00".into())
 }
 
 fn directory() -> Result<PathBuf> {

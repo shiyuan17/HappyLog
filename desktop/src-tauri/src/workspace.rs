@@ -204,7 +204,7 @@ impl Library {
             let Some(meta) = source.meta.as_ref() else {
                 continue;
             };
-            source.check()?;
+            source.check_exact()?;
             files.push(Origin {
                 id: source.id,
                 path: source.path.clone(),
@@ -250,6 +250,7 @@ impl Library {
         let mut next = Self {
             workspace: Some(path.to_owned()),
             track_recent: self.track_recent,
+            default_parse_zone: self.default_parse_zone.clone(),
             limits: self.limits,
             ..Self::default()
         };
@@ -267,7 +268,13 @@ impl Library {
                 if !meta.is_file() || entry.identity != identity(&meta) {
                     return Err("文件已替换或内容已变化，跳过旧定位".into());
                 }
-                let source = Source::open(entry.id, entry.path, entry.rule)?;
+                let source = Source::read(
+                    entry.id,
+                    entry.path,
+                    entry.rule,
+                    None,
+                    next.default_parse_zone.as_deref(),
+                )?;
                 if source.meta.as_ref().map(identity) != Some(entry.identity) {
                     return Err("来源在打开期间发生变化".into());
                 }

@@ -1,5 +1,230 @@
 use happylog::Library;
 use serde_json::{Value, json};
+
+fn indexed(library: &mut Library) -> Value {
+    let start = std::time::Instant::now();
+    loop {
+        let status = library.status();
+        if status["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["done"] == true)
+        {
+            return status;
+        }
+        assert!(start.elapsed().as_secs() < 10, "{status}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn date_rotated_and_nested_archives() {
+    use std::{fs, io::Write};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let names = [
+        "app.log.2026-12-25",
+        "app.log.2026-12-25.1",
+        "app.log.2026-12-25-01",
+        "app.log.2026-12-25_1",
+        "gateway.jsonl.2026_12_25",
+        "catalina.out",
+        "messages",
+        "messages.1",
+        "worker.err",
+        "debug.trc",
+    ];
+    for name in names {
+        fs::write(root.join(name), r#"{"message":"ok"}"#).unwrap();
+    }
+    fs::write(root.join("skip.log.12-25"), "ignored").unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(b"INFO gzip\n").unwrap();
+    let gzip = gz.finish().unwrap();
+    let zstd = zstd::encode_all(&b"INFO zstd\n"[..], 1).unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(root.join("logs.zip")).unwrap());
+    for (name, data) in [
+        ("inner.log.gz", &gzip),
+        ("inner.log.2026-12-25.zst", &zstd),
+        ("syslog.2026-12-25.gz", &gzip),
+        ("../unsafe.log.gz", &gzip),
+        ("skip.log.gz.gz", &gzip),
+        ("skip.tar.gz", &gzip),
+        ("image.png", &gzip),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+    let mut library = Library::default();
+    let ids = library.add(vec![root.to_owned()]);
+    assert_eq!(ids.len(), names.len() + 3);
+    let status = library.status();
+    assert_eq!(status["warnings"].as_array().unwrap().len(), 1);
+    assert!(
+        status["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("../unsafe.log.gz")
+    );
+    let status = indexed(&mut library);
+    let files = status["files"].as_array().unwrap();
+    for name in names {
+        let file = files.iter().find(|file| file["name"] == name).unwrap();
+        if name.starts_with("gateway") {
+            assert_eq!(file["rule"]["format"], "jsonl");
+        }
+    }
+    let rows = library.view(&ids, 0, false).unwrap();
+    for (name, raw) in [
+        ("inner.log.gz", "INFO gzip"),
+        ("inner.log.2026-12-25.zst", "INFO zstd"),
+    ] {
+        let file = files
+            .iter()
+            .find(|file| file["name"] == format!("logs.zip :: {name}"))
+            .unwrap();
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == file["id"] && row["raw"] == raw)
+        );
+    }
+
+    let mut header = tar::Header::new_gnu();
+    header.set_path("large.log.gz").unwrap();
+    header.set_size(513 << 20);
+    header.set_cksum();
+    let huge = root.join("huge.tar");
+    fs::write(&huge, header.as_bytes()).unwrap();
+    assert!(library.add(vec![huge]).is_empty());
+    assert!(library.status()["warnings"].to_string().contains("超限"));
+}
+
+#[test]
+fn default_parse_zone_and_syslog_year_inference() {
+    use happylog::settings::{AppSettings, resolve_parse_zone};
+    let mut config: AppSettings = serde_json::from_value(json!({"timezone":"UTC"})).unwrap();
+    assert_eq!(config.default_parse_zone, "local");
+    assert_eq!(
+        resolve_parse_zone("local"),
+        chrono::Local::now().offset().to_string()
+    );
+    for (setting, offset) in [
+        ("UTC", "+00:00"),
+        ("UTC+8", "+08:00"),
+        ("UTC-5", "-05:00"),
+        ("UTC-12", "-12:00"),
+        ("UTC+14", "+14:00"),
+        ("+05:45", "+05:45"),
+    ] {
+        config.default_parse_zone = setting.into();
+        config.validate().unwrap();
+        assert_eq!(resolve_parse_zone(setting), offset);
+    }
+    for invalid in ["UTC8", "UTC-13", "UTC+15", "+24:00", "+0800", "unknown"] {
+        config.default_parse_zone = invalid.into();
+        assert!(config.validate().is_err());
+        assert_eq!(resolve_parse_zone(invalid), "+00:00");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("syslog");
+    std::fs::write(&path, "Dec 25 14:00:00 host svc: old\nJan  2 01:00:00 host svc: new\nFeb 29 01:00:00 host svc: leap\n").unwrap();
+    let dt = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(dt("2025-12-31T17:00:00Z").to_utc().into())
+        .unwrap();
+    let mut library = Library::default();
+    library.set_default_parse_zone(Some("+08:00".into()));
+    let ids = library.add(vec![path]);
+    let status = indexed(&mut library);
+    assert_eq!(status["files"][0]["effectiveZone"], "+08:00");
+    let rows = library.view(&ids, 0, false).unwrap();
+    for (index, expected) in [
+        "2025-12-25T14:00:00+08:00",
+        "2026-01-02T01:00:00+08:00",
+        "2024-02-29T01:00:00+08:00",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            rows[index]["stamp"],
+            dt(expected).timestamp_micros(),
+            "{rows}"
+        );
+    }
+    let id = library
+        .add_paste(
+            None,
+            "2026-01-01 08:00:00 INFO start\n2026-01-01T08:00:00Z INFO end".into(),
+        )
+        .unwrap();
+    let rows = library.preview(id, Default::default()).unwrap();
+    assert_eq!(
+        rows[0]["stamp"],
+        dt("2026-01-01T00:00:00Z").timestamp_micros()
+    );
+    assert_eq!(
+        rows[1]["stamp"],
+        dt("2026-01-01T08:00:00Z").timestamp_micros()
+    );
+    library
+        .update(
+            id,
+            "reload",
+            Some(happylog::Rule {
+                zone: "-05:00".into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(indexed(&mut library)["files"][1]["effectiveZone"], "-05:00");
+}
+
+#[test]
+fn static_append_allowed_but_truncate_and_workspace_rejected() {
+    use std::{fs, io::Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    let workspace = dir.path().join("before.happylog");
+    fs::write(&path, "INFO original").unwrap();
+    let mut library = Library::default();
+    let ids = library.add(vec![path.clone()]);
+    indexed(&mut library);
+    library.save_workspace(&workspace, json!({})).unwrap();
+    let tail = " continued\nINFO added\n";
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(tail.as_bytes())
+        .unwrap();
+    assert_eq!(library.status()["files"][0]["appended"], tail.len());
+    for rows in [
+        library.view(&ids, 0, false).unwrap(),
+        library.context(ids[0], 1).unwrap(),
+    ] {
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["raw"], "INFO original");
+    }
+    assert!(
+        library
+            .save_workspace(&workspace, json!({}))
+            .unwrap_err()
+            .contains("文件已变化")
+    );
+    fs::write(&path, "x").unwrap();
+    assert!(library.view(&ids, 0, false).is_err());
+    assert_eq!(library.status()["files"][0]["appended"], 0);
+}
+
 fn sample() -> Library {
     let mut library = Library::default();
     library.add(vec![

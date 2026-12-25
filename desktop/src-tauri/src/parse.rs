@@ -1,8 +1,8 @@
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, sync::LazyLock, time::SystemTime};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -17,12 +17,14 @@ pub struct Rule {
     pub unit: String,
     pub time_shift_ms: i64,
 }
+#[derive(Clone)]
 pub struct Parser {
     pub rule: Rule,
     pub header: Vec<String>,
     pub start: Option<Regex>,
     pattern: Option<Regex>,
     zone: FixedOffset,
+    reference_time: Option<DateTime<FixedOffset>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -254,8 +256,16 @@ fn normalize_http(fields: &mut BTreeMap<String, String>, rule: &Rule) {
 
 impl Parser {
     pub fn new(rule: Rule) -> Result<Self, String> {
+        Self::new_with_context(rule, None, None)
+    }
+
+    pub fn new_with_context(
+        rule: Rule,
+        default_zone: Option<&str>,
+        reference_modified: Option<SystemTime>,
+    ) -> Result<Self, String> {
         let zone = if rule.zone.is_empty() {
-            "+00:00"
+            default_zone.unwrap_or("+00:00")
         } else {
             &rule.zone
         };
@@ -267,13 +277,20 @@ impl Parser {
         {
             return Err("时间格式无效".into());
         }
+        let reference_time = reference_modified
+            .map(|value| DateTime::<chrono::Utc>::from(value).with_timezone(&zone));
         Ok(Self {
             zone,
             header: vec![],
             start: compile(&rule.start)?,
             pattern: compile(&rule.pattern)?,
             rule,
+            reference_time,
         })
+    }
+
+    pub fn effective_zone(&self) -> String {
+        self.zone.to_string()
     }
 
     pub fn joins(&self, line: &str, raw: &str) -> bool {
@@ -467,9 +484,29 @@ impl Parser {
             .first()
             .is_some_and(u8::is_ascii_alphabetic)
         {
-            let dt = NaiveDateTime::parse_from_str(&format!("1970 {value}"), "%Y %b %e %H:%M:%S")
-                .ok()?;
-            return self.zone.from_local_datetime(&dt).single();
+            let parse_year = |year| {
+                let local =
+                    NaiveDateTime::parse_from_str(&format!("{year} {value}"), "%Y %b %e %H:%M:%S")
+                        .ok()?;
+                self.zone.from_local_datetime(&local).single()
+            };
+            let Some(reference) = self.reference_time else {
+                return parse_year(1970);
+            };
+            let year = reference.year();
+            // Feb 29 may need the previous leap year, even across a skipped century.
+            let lookback = if value
+                .get(..3)
+                .is_some_and(|m| m.eq_ignore_ascii_case("Feb"))
+            {
+                8
+            } else {
+                1
+            };
+            return (year - lookback..=year)
+                .rev()
+                .filter_map(parse_year)
+                .find(|parsed| *parsed - reference <= chrono::Duration::hours(24));
         }
         let t = value.replace(',', ".").replace(" UTC", "Z");
         if let Ok(dt) = DateTime::parse_from_rfc3339(&t) {

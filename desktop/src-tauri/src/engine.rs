@@ -2,7 +2,7 @@ use crate::{Mark, Query, Result, Source};
 use memchr::{memchr_iter, memchr2_iter, memmem::Finder};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -88,13 +88,12 @@ fn blocks(sources: &[Arc<Source>], cancelled: &AtomicBool) -> Result<Vec<Block>>
             false
         };
         if splittable && !indexed && source.parser.single_line() {
-            let mut input = BufReader::with_capacity(
-                256 * 1024,
-                File::open(&source.path).map_err(|e| e.to_string())?,
-            );
+            let mut input = File::open(&source.path).map_err(|e| e.to_string())?;
             input
                 .seek(SeekFrom::Start(start.offset))
                 .map_err(|e| e.to_string())?;
+            let mut input =
+                BufReader::with_capacity(256 * 1024, input.take(source.size() - start.offset));
             let mut pos = start;
             loop {
                 if cancelled.load(Relaxed) {
@@ -243,7 +242,6 @@ impl Literal<'_> {
         cancel: &AtomicBool,
         mut accept: impl FnMut(Mark, u64, &str, bool) -> bool,
     ) -> Result<()> {
-        use std::io::Read;
         source.check()?;
         let mut pos = block.start;
         let until = block.until.min(source.size());

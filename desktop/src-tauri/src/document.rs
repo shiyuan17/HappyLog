@@ -39,7 +39,7 @@ impl<'data> Visitor<'data> for Array<'_> {
 }
 
 fn xml(
-    input: BufReader<std::fs::File>,
+    input: impl std::io::BufRead,
     emit: &mut dyn FnMut(&str) -> std::io::Result<()>,
 ) -> std::result::Result<(), Failure> {
     let mut reader = Reader::from_reader(input);
@@ -88,6 +88,32 @@ fn xml(
     Ok(())
 }
 
+// EVTX derives the chunk count by seeking to EOF. Keep that EOF fixed too.
+struct SnapshotFile {
+    input: std::io::Take<std::fs::File>,
+    size: u64,
+}
+impl Read for SnapshotFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.input.read(buf)
+    }
+}
+impl Seek for SnapshotFile {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let pos = match pos {
+            SeekFrom::End(delta) => SeekFrom::Start(
+                self.size
+                    .checked_add_signed(delta)
+                    .ok_or(std::io::ErrorKind::InvalidInput)?,
+            ),
+            other => other,
+        };
+        let offset = self.input.get_mut().seek(pos)?;
+        self.input.set_limit(self.size.saturating_sub(offset));
+        Ok(offset)
+    }
+}
+
 impl Document {
     pub fn disk_bytes(&self) -> u64 {
         self.file
@@ -113,11 +139,14 @@ impl Document {
             Ok(())
         };
         let mut decode = || -> std::result::Result<(), Failure> {
-            let mut input = std::fs::File::open(&source.path)?;
+            let mut input = SnapshotFile {
+                input: std::fs::File::open(&source.path)?.take(source.size()),
+                size: source.size(),
+            };
             input.seek(SeekFrom::Start(source.bom))?;
             match source.parser.rule.format.as_str() {
                 "evtx" => {
-                    let mut parser = evtx::EvtxParser::from_path(&source.path)?;
+                    let mut parser = evtx::EvtxParser::from_read_seek(input)?;
                     for item in parser.records() {
                         match item {
                             Ok(record) => emit(&record.data)?,

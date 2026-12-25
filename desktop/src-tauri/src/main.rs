@@ -770,6 +770,10 @@ async fn page(
         .map(masked)
 }
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the existing Tauri view_window IPC parameters"
+)]
 async fn view_window(
     state: State<'_, Store>,
     ids: Vec<u32>,

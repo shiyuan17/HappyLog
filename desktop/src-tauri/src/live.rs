@@ -369,7 +369,7 @@ fn tail(
     }
 }
 impl Source {
-    pub(crate) fn snapshot(id: u32, path: PathBuf, rule: Rule, rows: Snapshot) -> Result<Self> {
+    pub(crate) fn snapshot(id: u32, path: PathBuf, parser: Parser, rows: Snapshot) -> Self {
         let marks = rows
             .iter()
             .enumerate()
@@ -387,7 +387,7 @@ impl Source {
         };
         let ctl = Control::default();
         ctl.bytes.store(rows.len() as u64, Relaxed);
-        Ok(Self {
+        Self {
             identity: None,
             id,
             path,
@@ -395,13 +395,13 @@ impl Source {
             meta: None,
             encoding: UTF_8,
             bom: 0,
-            parser: Parser::new(rule)?,
+            parser,
             ctl,
             progress: Mutex::new(progress),
             document: Default::default(),
             watermark: Default::default(),
             snapshot: Some(rows),
-        })
+        }
     }
 }
 impl Library {
@@ -478,8 +478,9 @@ impl Library {
             format: "xml".into(),
             ..Default::default()
         };
-        let parser = Parser::new(rule.clone())?;
-        let (id, buffer) = self.attach(format!("Windows · {channel}").into(), rule, None)?;
+        let parser = Parser::new_with_context(rule, self.default_parse_zone.as_deref(), None)?;
+        let (id, buffer) =
+            self.attach(format!("Windows · {channel}").into(), parser.clone(), None)?;
         thread::spawn(move || {
             let result = happylog_probe::events::follow(
                 &channel,
@@ -511,14 +512,14 @@ impl Library {
     fn attach(
         &mut self,
         name: PathBuf,
-        rule: Rule,
+        parser: Parser,
         replace: Option<u32>,
     ) -> Result<(u32, Arc<Mutex<Buffer>>)> {
         let id = replace.unwrap_or_else(|| {
             self.serial += 1;
             self.serial
         });
-        let item = Arc::new(Source::snapshot(id, name, rule, vec![])?);
+        let item = Arc::new(Source::snapshot(id, name, parser, vec![]));
         if let Some(id) = replace {
             let index = self.find(id)?;
             self.raw_index.get_mut().unwrap().take();
@@ -543,15 +544,15 @@ impl Library {
         let mut guard = ChildGuard(child);
         let stdout = guard.0.stdout.take().ok_or("未连接标准输出")?;
         let stderr = guard.0.stderr.take();
-        let parser = Parser::new(rule.clone())?;
-        let errors = Parser::new(rule.clone())?;
-        let (id, buffer) = self.attach(name.into(), rule, None)?;
+        let parser = Parser::new_with_context(rule, self.default_parse_zone.as_deref(), None)?;
+        let (id, buffer) = self.attach(name.into(), parser.clone(), None)?;
         {
             let mut state = buffer.lock().unwrap();
             state.readers = 1 + usize::from(stderr.is_some());
             state.child = Some(guard);
         }
         if let Some(reader) = stderr {
+            let errors = parser.clone();
             let stream = buffer.clone();
             thread::spawn(move || receive(reader, stream, errors));
         }
@@ -559,8 +560,9 @@ impl Library {
         Ok(id)
     }
     pub fn pipe(&mut self, reader: impl Read + Send + 'static) -> Result<u32> {
-        let (id, buffer) = self.attach("标准输入".into(), Rule::default(), None)?;
-        let parser = Parser::new(Rule::default())?;
+        let parser =
+            Parser::new_with_context(Rule::default(), self.default_parse_zone.as_deref(), None)?;
+        let (id, buffer) = self.attach("标准输入".into(), parser.clone(), None)?;
         thread::spawn(move || receive(reader, buffer, parser));
         Ok(id)
     }
@@ -577,10 +579,13 @@ impl Library {
             SeekFrom::End(0)
         })
         .map_err(|error| error.to_string())?;
-        let rule = source.parser.rule.clone();
-        let parser = Parser::new(rule.clone())?;
+        let parser = Parser::new_with_context(
+            source.parser.rule.clone(),
+            self.default_parse_zone.as_deref(),
+            None,
+        )?;
         let encoding = source.encoding;
-        let (_, buffer) = self.attach(path.clone(), rule, Some(id))?;
+        let (_, buffer) = self.attach(path.clone(), parser.clone(), Some(id))?;
         buffer.lock().unwrap().encoding = Some(encoding);
         thread::spawn(move || {
             if let Err(error) = tail(path, file, buffer.clone(), parser) {
@@ -663,15 +668,12 @@ impl Library {
             let mut state = buffer.lock().unwrap();
             if !state.paused && state.revision != state.published {
                 let rows = state.rows.iter().cloned().collect();
-                *source = Arc::new(
-                    Source::snapshot(
-                        source.id,
-                        source.path.clone(),
-                        source.parser.rule.clone(),
-                        rows,
-                    )
-                    .unwrap(),
-                );
+                *source = Arc::new(Source::snapshot(
+                    source.id,
+                    source.path.clone(),
+                    source.parser.clone(),
+                    rows,
+                ));
                 let item = Arc::get_mut(source).unwrap();
                 item.watermark = (state.received, state.evicted, state.rotations);
                 item.encoding = state.encoding.unwrap_or(UTF_8);

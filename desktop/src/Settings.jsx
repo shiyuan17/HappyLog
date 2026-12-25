@@ -3,8 +3,10 @@ import {Panel} from './Tools'
 import {Privacy} from './Export'
 import {useT} from './i18n'
 
-export const defaults={font_family:'',font_size:13,timezone:'local',language:'zh-CN',cache_dir:'',cache_quota_mib:2048,live_max_rows:50000,live_max_bytes:16777216,
+export const defaults={font_family:'',font_size:13,timezone:'local',default_parse_zone:'local',language:'zh-CN',cache_dir:'',cache_quota_mib:2048,live_max_rows:50000,live_max_bytes:16777216,
   ai:{enabled:false,provider:'ollama',endpoint:'http://127.0.0.1:11434',model:'qwen2.5-coder:7b',timeout_secs:30}}
+export const zoneHours=Array.from({length:27},(_,index)=>index-12)
+const zones=zoneHours.map(n=>'UTC'+(n>0?'+'+n:n||''))
 export function normalized(value){
   const {api_key,...ai}=value?.ai??{}
   return {...defaults,...value,ai:{...defaults.ai,...ai}}
@@ -31,7 +33,12 @@ export default function Settings({settings,save,refresh,close}){
         <label>{t('字号')}<input type="number" required min="11" max="18" {...bind('font_size')}/></label>
         <label>{t('语言')}<select {...bind('language')}><option value="zh-CN">简体中文 (zh-CN)</option><option value="en-US">English (en-US)</option></select></label>
         <label>{t('时区')}<select {...bind('timezone')}><option value="local">{t('本地')}</option>
-          {Array.from({length:27},(_,index)=>index-12).map(n=><option key={n}>{'UTC'+(n>0?'+'+n:n||'')}</option>)}
+          {zones.map(zone=><option key={zone}>{zone}</option>)}
+        </select></label>
+        <label>{t('无时区日志默认解析时区')}<select aria-label={t('默认解析偏移')} {...bind('default_parse_zone')}>
+          <option value="local">{t('跟随本机')}</option>
+          {zones.map(zone=><option key={zone}>{zone}</option>)}
+          {draft.default_parse_zone!=='local'&&!zones.includes(draft.default_parse_zone)&&<option>{draft.default_parse_zone}</option>}
         </select></label>
       </div>
       <h3>{t('存储与实时流')}</h3>

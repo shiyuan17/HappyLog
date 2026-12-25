@@ -29,6 +29,7 @@ pub struct SessionManager {
     active_id: u64,
     serial: u64,
     limits: (usize, usize),
+    default_parse_zone: String,
 }
 impl Default for SessionManager {
     fn default() -> Self {
@@ -38,6 +39,7 @@ impl Default for SessionManager {
             active_id: 0,
             serial: 0,
             limits: (config.live_max_rows, config.live_max_bytes),
+            default_parse_zone: settings::resolve_parse_zone(&config.default_parse_zone),
         };
         manager.create_session(None).unwrap();
         manager
@@ -49,7 +51,11 @@ impl SessionManager {
         paths: Vec<std::path::PathBuf>,
         first_ready: impl FnOnce(),
     ) -> Vec<u32> {
-        let instance = store.lock().unwrap().active().instance.clone();
+        let (instance, zone) = {
+            let manager = store.lock().unwrap();
+            let library = manager.active();
+            (library.instance.clone(), library.default_parse_zone.clone())
+        };
         let scanned = crate::LogPaths::scan(paths);
         let mut warnings = scanned.warnings;
         let rules = crate::presets::list_rule_templates().unwrap_or_else(|error| {
@@ -66,7 +72,7 @@ impl SessionManager {
                 warnings: std::mem::take(&mut warnings),
                 ..Default::default()
             };
-            batch.prepare(&rules);
+            batch.prepare(&rules, zone.as_deref());
             {
                 let mut manager = store.lock().unwrap();
                 let Some(session) = manager
@@ -110,6 +116,7 @@ impl SessionManager {
     pub fn create_session(&mut self, title: Option<String>) -> Result<Value> {
         let mut library = Library {
             track_recent: true,
+            default_parse_zone: Some(self.default_parse_zone.clone()),
             ..Default::default()
         };
         library.set_live_limits(self.limits.0, self.limits.1)?;
@@ -135,9 +142,9 @@ impl SessionManager {
                 crate::Source::snapshot(
                     source.id,
                     source.path.clone(),
-                    source.parser.rule.clone(),
+                    source.parser.clone(),
                     rows.clone(),
-                )?
+                )
             } else {
                 source.check()?;
                 crate::Source::read(
@@ -145,6 +152,7 @@ impl SessionManager {
                     source.path.clone(),
                     source.parser.rule.clone(),
                     source.managed.clone(),
+                    self.active().default_parse_zone.as_deref(),
                 )?
             };
             next.push(std::sync::Arc::new(snapshot));
@@ -189,7 +197,11 @@ impl SessionManager {
     }
     pub fn apply_settings(&mut self, config: &AppSettings) -> Result<()> {
         self.limits = (config.live_max_rows, config.live_max_bytes);
+        self.default_parse_zone = settings::resolve_parse_zone(&config.default_parse_zone);
         for session in &mut self.sessions {
+            session
+                .library
+                .set_default_parse_zone(Some(self.default_parse_zone.clone()));
             session
                 .library
                 .set_live_limits(self.limits.0, self.limits.1)?;

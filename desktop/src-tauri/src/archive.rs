@@ -56,14 +56,44 @@ impl Bundle<'_> {
                 .push(format!("{} · 已拒绝不安全路径 {name}", self.name));
             return Ok(());
         }
-        if !super::is_log(Path::new(&name)) {
+        let path = Path::new(&name);
+        let compression = path.extension().unwrap_or_default().to_ascii_lowercase();
+        let nested = compression == "gz" || compression == "zst";
+        let logical = if nested {
+            path.with_extension("")
+        } else {
+            path.to_owned()
+        };
+        if !super::is_log(&logical) {
             return Ok(());
         }
         if size > ENTRY || size > self.remaining {
             return Err(limit());
         }
         let display = format!("{} :: {name}", self.name);
+        if nested {
+            return self.decompress(
+                logical.to_string_lossy().into_owned(),
+                display,
+                reader,
+                compression == "gz",
+            );
+        }
         self.copy(name, display, reader)
+    }
+    fn decompress(
+        &mut self,
+        logical: String,
+        name: String,
+        reader: impl Read,
+        gzip: bool,
+    ) -> io::Result<()> {
+        if gzip {
+            return self.copy(logical, name, MultiGzDecoder::new(reader));
+        }
+        let mut decoder = zstd::Decoder::new(reader)?;
+        decoder.window_log_max(27)?;
+        self.copy(logical, name, decoder)
     }
     fn copy(&mut self, logical: String, name: String, reader: impl Read) -> io::Result<()> {
         let (mut file, _) = crate::settings::cache_file()?;
@@ -144,12 +174,7 @@ pub fn expand(path: &Path, warnings: &mut Vec<String>) -> io::Result<Vec<Managed
         "gz" if logical.to_ascii_lowercase().ends_with(".tar") => {
             bundle.tar(MultiGzDecoder::new(file))?
         }
-        "gz" => bundle.copy(logical, name, MultiGzDecoder::new(file))?,
-        "zst" => {
-            let mut decoder = zstd::Decoder::new(file)?;
-            decoder.window_log_max(27)?;
-            bundle.copy(logical, name, decoder)?
-        }
+        kind @ ("gz" | "zst") => bundle.decompress(logical, name, file, kind == "gz")?,
         _ => return Err(io::Error::other("不支持此压缩格式")),
     }
     if bundle.files.is_empty() {

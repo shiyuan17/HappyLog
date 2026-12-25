@@ -89,6 +89,7 @@ function ruleSignature({fields={},...options}={}){
   const entries=values=>Object.entries(values).filter(([,value])=>value).sort()
   return JSON.stringify([entries(options),entries(fields)])
 }
+const affectsLineBoundaries=(oldRule={},newRule={})=>['format','start','encoding'].some(key=>(oldRule[key]||'')!==(newRule[key]||''))
 function Brand(){return <div className="brand"><img src={logo} width="31" height="31" alt=""/>HappyLog</div>}
 function Toast({toast,close,undo}){
   if(!toast)return null
@@ -237,6 +238,8 @@ function App({settings,saveSettings}){
   const [detailsOpen,setDetailsOpen]=useState(false)
   const selectedSnapshot=useRef(null)
   const [notifications,setNotifications]=useState([])
+  const [ignoredAppends,setIgnoredAppends]=useState({})
+  const [ignoredDecode,setIgnoredDecode]=useState({})
   const toast=notifications[0]
   function notify(message,options={}){
     setNotifications(queue=>queue.at(-1)?.message===message&&!options.bookmark?queue:[...queue,{message,...options}])
@@ -252,7 +255,8 @@ function App({settings,saveSettings}){
   const [bundle,setBundle]=useState(null)
   const origins=React.useMemo(()=>describeSources(files,metadata),[files,metadata])
   const grouped=group?files.filter(file=>metadata[file.id]?.[group.key]===group.value):[]
-  const subset=source?files.filter(file=>file.id===source):grouped.length?grouped:files
+  const activeGroup=!source&&grouped.length>0?group:null
+  const subset=source?files.filter(file=>file.id===source):activeGroup?grouped:files
   const profile=useProfile(subset,revision,sampleRestore,mode===0||mode===3)
   const preset=reading.preset==='auto'?(profile.http?'http':profile.json?'json':'general'):reading.preset
   const json=preset==='json'
@@ -506,7 +510,7 @@ function App({settings,saveSettings}){
   function capture(){
     return {...snapshot,markers,samples:profile.samples,source,selected,start,detailsOpen,scroll:list.current?.scrollTop,query:applied,
       edits:search.edits,history:search.history,dirty,workspaceName,baseline,baselineRow,split,sourceFilter,
-      previous:previous.current,initialRules:initialRules.current,atTail}
+      previous:previous.current,initialRules:initialRules.current,atTail,ignoredAppends,ignoredDecode}
   }
   async function session(command,args={},confirmed=false){
     if(transition.current||choosing||imports||command==='receive_files'&&document.querySelector('dialog[open]')){
@@ -581,6 +585,7 @@ function App({settings,saveSettings}){
       setMarkers(tab?.markers??[])
       setWorkspaceName(name||tab?.workspaceName||(tab?'未命名工作区':'当前工作区'))
       setSourceFilter('');setNotifications([])
+      setIgnoredAppends(tab?.ignoredAppends??{});setIgnoredDecode(tab?.ignoredDecode??{})
       const ids=status.files.map(item=>item.id)
       lastId.current=Math.max(0,...ids)
       pageFocus.current=null
@@ -819,9 +824,12 @@ function App({settings,saveSettings}){
   async function change(f,action,rule){
     await invoke('change',{id:f.id,action,rule})
     if(action!=='cancel'&&baselineRow?.id===f.id)setBaselineRow(null)
-    if(action!=='cancel')setNotifications(queue=>queue.filter(item=>!item.bookmark?.key.startsWith(f.id+'-')))
-    if(action!=='cancel')setMarks(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!key.startsWith(f.id+'-'))))
+    if(action==='remove'||action==='reload'&&(!rule||affectsLineBoundaries(f.rule,rule))){
+      setNotifications(queue=>queue.filter(item=>!item.bookmark?.key.startsWith(f.id+'-')))
+      setMarks(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!key.startsWith(f.id+'-'))))
+    }
     if(action!=='cancel'){
+      setIgnoredAppends(old=>{const next={...old};delete next[f.id];return next})
       if(rule){
         if(!initialRules.current.has(f.id))initialRules.current.set(f.id,ruleSignature(f.rule))
         previous.current[f.id]=f.rule
@@ -1029,6 +1037,10 @@ function App({settings,saveSettings}){
   ]
 
   const ruleSource=file??subset[0]
+  const sourceTitle=activeGroup?`${t(group.key==='host'?'主机':'环境')} · ${group.value} (${subset.length})`:subset.length===1?subset[0].name:t('全部日志')
+  const appended=subset.find(file=>!file.live&&file.appended>0&&ignoredAppends[file.id]!==file.appended)
+  const decodeIds=new Set(rows.filter(row=>row.issue?.includes('解码异常')).map(row=>row.id))
+  const decodeTarget=decodeIds.size>0&&subset.find(file=>decodeIds.has(file.id)&&!file.live&&file.encoding?.toUpperCase()!=='GB18030'&&!ignoredDecode[file.id])
   const parseRules=()=>{const item=subset.find(item=>!item.live);if(item)setRules(item)}
   const environments=Object.fromEntries(files.filter(item=>metadata[item.id]?.environment).map(item=>[item.id,metadata[item.id].environment]))
   const fork=(title,query,ids)=>session('fork_session',{title,ids,query})
@@ -1094,7 +1106,7 @@ function App({settings,saveSettings}){
         <SourceList {...{files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules}} actions={sourceHandlers}/>
       </aside>
       <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
-        <WorkspaceHeader brand={<Brand/>} source={subset.length===1?subset[0].name:t('全部日志')} dirty={dirty}
+        <WorkspaceHeader brand={<Brand/>} source={sourceTitle} sourceClear={activeGroup?()=>focusSource(null):null} dirty={dirty}
           drawer={drawer||!collapsed&&size.viewportWidth>920} toggleSources={()=>{if(!collapsed&&size.viewportWidth>920)setCollapsed(true);else setDrawer(!drawer)}}
           tabbar={tabbar} focused={focus} exit={focusReading}
           analysis={<>
@@ -1147,6 +1159,17 @@ function App({settings,saveSettings}){
           {stopped.length>0&&<button onClick={()=>stopped.forEach(item=>stream(item.id,'read'))}>{t('继续读取')}</button>}
           {search.behind>0&&applied.sort&&<button disabled={!!search.progress} onClick={()=>search.submit(applied,false)}>{t('刷新排序')}</button>}
           {!follow?<button onClick={latest}>{t('跳到最新')}</button>:receiving.length>0&&<button onClick={hold}>{t('暂停显示')}</button>}
+        </div>}
+        {appended&&<div className="ops-alert source-alert" role="status">
+          <span title={appended.path}>{origins[appended.id].name}</span> · {t('新增 {size}',{size:fmt(appended.appended)+' B'})}
+          <button onClick={()=>change(appended,'reload').catch(warn)}>{t('重新载入')}</button>
+          {canFollow(appended)&&<button onClick={()=>stream(appended.id,'history')}>{t('转为实时跟随')}</button>}
+          <button onClick={()=>setIgnoredAppends({...ignoredAppends,[appended.id]:appended.appended})}>{t('忽略')}</button>
+        </div>}
+        {decodeTarget&&<div className="ops-alert source-alert" role="status">
+          <span title={decodeTarget.path}>{origins[decodeTarget.id].name}</span> · {t('检测到解码异常，可能是 GB18030/GBK 编码')}
+          <button onClick={()=>change(decodeTarget,'reload',{...decodeTarget.rule,encoding:'gb18030'}).catch(warn)}>{t('以 GB18030 重新载入')}</button>
+          <button onClick={()=>setIgnoredDecode({...ignoredDecode,[decodeTarget.id]:true})}>{t('忽略')}</button>
         </div>}
         {streams.filter(item=>item.live.evicted||item.live.rotations||item.live.warning||item.live.ended).map(item=><div className="ops-alert" key={item.id} role="status">{item.name} · {item.live.ended?'接收结束 · ':''}{item.live.warning} 轮转/截断 {item.live.rotations||0} · 已淘汰 {item.live.evicted||0} 条</div>)}
         <div className={'reading-body '+(size.vertical?'side-detail':'bottom-detail')+(expanded||size.overlay?' overlay-detail':'')}>
@@ -1369,7 +1392,8 @@ function App({settings,saveSettings}){
     {channels&&<Channels run={(...args)=>{setTool('');setDrawer(false);stream(...args)}} close={()=>setChannels(false)}/>}
     {bundle&&<Evidence entry={bundle} ops={ops} marks={marks} fault={baselineRow?.stamp} close={()=>setBundle(null)}/>}
     {range&&<Export pack={()=>setBundle({...range,ranges:range.ranges??[],scope:range.selected||range.selectionCount?'selection':range.hits?'hits':'list'})} range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
-    {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
+    {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} affectsLineBoundaries={affectsLineBoundaries}
+      bookmarkCount={id=>Object.keys(marks).filter(key=>key.startsWith(id+'-')).length} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}
     </Suspense>
   </div></HighlightContext.Provider></Ops.Provider>

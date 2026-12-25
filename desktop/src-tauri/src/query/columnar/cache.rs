@@ -137,7 +137,7 @@ pub(crate) fn identify(source: &Source) -> Option<Identity> {
             .read_exact(&mut sample[index * len..(index + 1) * len])
             .ok()?;
     }
-    if change(&input).ok()? != token || source.check().is_err() {
+    if change(&input).ok()? != token || source.check_exact().is_err() {
         return None;
     }
     let rule = serde_json::to_vec(&source.parser.rule).ok()?;
@@ -149,6 +149,7 @@ pub(crate) fn identify(source: &Source) -> Option<Identity> {
         meta.created().ok(),
         token,
         source.encoding.name(),
+        source.parser.effective_zone(),
         rule,
         sample,
     );
@@ -407,7 +408,7 @@ impl Segment {
                 line.clear();
                 use std::io::BufRead;
                 let size = (&mut file)
-                    .take(crate::LIMIT + 1)
+                    .take((crate::LIMIT + 1).min(source.size().checked_sub(mark.offset)?))
                     .read_until(b'\n', &mut line)
                     .ok()?;
                 if size == 0 || size as u64 > crate::LIMIT {

@@ -1,4 +1,4 @@
-import {menu} from './menus'
+import {menu,sources} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
 
@@ -12,9 +12,9 @@ async function command(page,name){
   await input.fill(name)
   await input.press('Enter')
 }
-async function launch(page,live=false,large=false){
+async function launch(page,live=false,large=false,alerts={}){
   page.setDefaultTimeout(5000)
-  await page.addInitScript(({live,large})=>{
+  await page.addInitScript(({live,large,alerts})=>{
     const queries=new Map()
     const files=['gateway','database'].map((name,index)=>({id:index+1,name:'api.log',path:'/logs/'+name+'/api.log',
       encoding:'UTF-8',size:1200,count:index?2:1,done:true,rule:{format:'lines',fields:{}},
@@ -22,6 +22,10 @@ async function launch(page,live=false,large=false){
     const rows=['504 timeout','SQL query','SQL finish'].map((raw,index)=>({id:index?2:1,line:index||1,end:index||1,raw,message:raw,
       level:index?'INFO':'ERROR',time:'2026-01-02T10:21:07Z',stamp:1767349267000000+index*1000,trace:'A002',service:index?'db':'api',fields:{}}))
     if(large)files[1].size=3000000
+    files[0].effectiveZone='+08:00'
+    files[0].appended=alerts.appended
+    if(alerts.decode)rows[1].issue='解码异常，请检查编码'
+    window.appendBytes=bytes=>{files[0].appended=bytes}
     window.calls=[]
     const invoke=async(command,args={})=>{
       window.calls.push({command,...args})
@@ -29,6 +33,16 @@ async function launch(page,live=false,large=false){
       const list=query?.lane!=null?rows.filter(row=>query.ids.includes(row.id)):rows
       switch(command){
         case 'status':return {files,warnings:[]}
+        case 'preview':return rows.filter(row=>row.id===args.id)
+        case 'change':{
+          const file=files.find(file=>file.id===args.id)
+          if(args.action==='reload'){
+            file.appended=0
+            if(args.rule)file.rule=args.rule
+            if(file.rule.encoding)file.encoding=file.rule.encoding.toUpperCase()
+          }
+          return
+        }
         case 'list_sessions':return {active:1,sessions:[{id:1,title:'test'}]}
         case 'view_window':case 'view':
           if(args.rawList)return rows.map(row=>({...row,message:undefined,partial:true,detailIndex:row.line-1}))
@@ -52,10 +66,90 @@ async function launch(page,live=false,large=false){
       }
     }
     window.__TAURI__={core:{invoke:async(...args)=>structuredClone(await invoke(...args))}}
-  },{live,large})
+  },{live,large,alerts})
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.locator('.event').first()).toBeVisible()
 }
+test('仅校时保留书签备注，修改编码时按来源提醒并清除',async({page})=>{
+  await launch(page)
+  await page.locator('.event').first().click()
+  await page.keyboard.press('b')
+  await page.getByLabel('书签备注').fill('超时记录')
+  async function edit(){
+    await sources(page)
+    await page.locator('.source').first().hover()
+    await page.getByTitle('解析规则').first().click()
+  }
+  const dialog=page.locator('dialog.rules')
+  const warning=dialog.getByText(/清除本来源的 1 条书签/)
+  await edit()
+  await expect(dialog.getByLabel('缺省时区')).toHaveAttribute('placeholder','继承全局默认 (+08:00)')
+  await dialog.getByLabel('时钟偏移').fill('240')
+  await expect(warning).toHaveCount(0)
+  await button(page,'应用并重新解析').click()
+  await expect(page.getByLabel('有书签',{exact:true})).toHaveAttribute('title','书签：超时记录')
+  await expect(page.locator('.bookmark-note')).toHaveText('超时记录')
+  await edit()
+  await expect(dialog.getByLabel('时钟偏移')).toHaveValue('240')
+  await dialog.getByLabel('编码').selectOption('utf8')
+  await expect(warning).toBeVisible()
+  await dialog.getByLabel('日志来源').selectOption('2')
+  await dialog.getByRole('combobox',{name:'格式',exact:true}).selectOption('text')
+  await expect(warning).toHaveCount(0)
+  await dialog.getByLabel('日志来源').selectOption('1')
+  await expect(warning).toBeVisible()
+  await button(page,'应用并重新解析').click()
+  await expect(page.locator('.event').first()).toBeVisible()
+  await expect(page.getByLabel('有书签',{exact:true})).toHaveCount(0)
+  await expect(page.locator('.bookmark-note')).toHaveCount(0)
+})
+
+test('单来源主机分组和多来源环境分组在顶栏明确显示且可清除',async({page})=>{
+  await launch(page)
+  await command(page,'来源分组')
+  await page.getByPlaceholder('主机').first().fill('edge')
+  await page.getByPlaceholder('环境').first().fill('prod')
+  await page.getByPlaceholder('环境').last().fill('prod')
+  await button(page,'主机 · edge').click()
+  const title=page.locator('.source-picker span')
+  await expect(title).toHaveText('主机 · edge (1)')
+  await command(page,'来源分组')
+  await button(page,'环境 · prod').click()
+  await expect(title).toHaveText('环境 · prod (2)')
+  await button(page,'清除分组').click()
+  await expect(title).toHaveText('全部日志')
+})
+
+test('静态追加提示按新增大小忽略，继续增长后可重新载入',async({page})=>{
+  await launch(page,false,false,{appended:20})
+  const alert=page.locator('.source-alert')
+  await expect(alert).toContainText('gateway/api.log')
+  await expect(alert).toContainText('新增 20 B')
+  await button(alert,'忽略').click()
+  await expect(alert).toHaveCount(0)
+  await page.evaluate(()=>window.appendBytes(40))
+  await expect(alert).toContainText('新增 40 B')
+  await button(alert,'重新载入').click()
+  await expect(alert).toHaveCount(0)
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='change'))).toMatchObject({id:1,action:'reload'})
+})
+
+test('静态追加可转为实时跟随并读取已有内容',async({page})=>{
+  await launch(page,false,false,{appended:8})
+  await button(page,'转为实时跟随').click()
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='stream'))).toMatchObject({id:1,action:'history'})
+})
+
+test('解码异常仅为对应来源以 GB18030 重新载入',async({page})=>{
+  await launch(page,false,false,{decode:true})
+  await expect(page.locator('.source-alert')).toContainText('检测到解码异常，可能是 GB18030/GBK 编码')
+  await button(page,'以 GB18030 重新载入').click()
+  await expect(page.locator('.source-alert')).toHaveCount(0)
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='change'))).toMatchObject({
+    id:2,action:'reload',rule:{format:'lines',encoding:'gb18030'}
+  })
+})
+
 test('默认原文不启动逐文件的表格采样',async({page})=>{
   await launch(page)
   await expect(page.locator('.view-menu .menu-trigger')).toHaveText('原文')

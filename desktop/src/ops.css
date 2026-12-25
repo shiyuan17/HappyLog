@@ -14,6 +14,10 @@
 .app .event[data-marker]{height:auto;flex-shrink:0;position:relative;padding-top:22px;box-sizing:content-box}
 .app .event[data-marker]::before{content:"── " attr(data-marker) " ──";position:absolute;inset:0 0 auto;height:21px;line-height:21px;text-align:center;color:var(--accent);overflow:hidden;text-overflow:ellipsis}
 .ops-alert{padding:3px 10px;color:var(--danger);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
+.source-alert{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--side);color:var(--text)}
+.source-alert span{max-width:40%;overflow:hidden;text-overflow:ellipsis}
+.source-alert button{padding:4px;color:var(--hl-color-action-text)}
+.rules>small[role=alert]{padding:6px var(--pad)}
 .app .live-bar{flex-wrap:wrap;height:auto;min-height:30px}
 .app .live-bar select{font-size:12px;min-width:0}
 .tools.ops-parallel{width:96vw;max-width:96vw;height:88vh;max-height:90vh;padding:0 12px 12px;display:flex;flex-direction:column}
