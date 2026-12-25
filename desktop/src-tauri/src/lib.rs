@@ -300,6 +300,7 @@ impl Source {
         self.encoding == UTF_8
             && self.parser.single_line()
             && self.parser.header.is_empty()
+            && self.parser.rule.format != "iis_w3c"
             && self.snapshot.is_none()
     }
     fn walk_lines(
@@ -454,13 +455,13 @@ impl Source {
                 .strip_suffix("\r\n")
                 .or_else(|| decoded.strip_suffix('\n'))
                 .unwrap_or(&decoded);
-            if pos.line == 1 && !self.parser.header.is_empty() {
-                pos.line += 1;
-                pos.offset += data.len() as u64 + skipped;
-                mark = pos;
-                continue;
-            }
-            let join = pos.line > mark.line
+            let metadata = if self.parser.rule.format == "iis_w3c" {
+                line.starts_with('#') || line.trim().is_empty()
+            } else {
+                pos.line == 1 && !self.parser.header.is_empty()
+            };
+            let join = !metadata
+                && pos.line > mark.line
                 && self.parser.joins(line, &raw)
                 && !(mark.line == 1
                     && self
@@ -476,6 +477,12 @@ impl Source {
                 raw.clear();
                 truncated = false;
                 bad = false;
+            }
+            if metadata {
+                pos.line += 1;
+                pos.offset += data.len() as u64 + skipped;
+                mark = pos;
+                continue;
             }
             if !truncated {
                 if join {

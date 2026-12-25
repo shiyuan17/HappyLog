@@ -1,6 +1,106 @@
 use happylog::Library;
 use serde_json::{Value, json};
 
+#[test]
+fn new_ops_presets_detection_and_extraction() {
+    let sample = |format: &str, text: &str| {
+        let mut library = Library::default();
+        let id = library.add_paste(None, text.into()).unwrap();
+        let status = indexed(&mut library);
+        assert_eq!(status["files"][0]["rule"]["format"], format);
+        let rows = library.view(&[id], 0, false).unwrap();
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["issue"], "", "{row}");
+            assert!(row["stamp"].is_i64(), "{row}");
+        }
+        rows
+    };
+    let nginx = sample(
+        "nginx_error",
+        r#"2026/12/25 14:20:01 [error] 1234#0: *5678 upstream timed out (110: Connection timed out), client: 10.0.0.1, server: api.example.com, request: "GET /orders HTTP/1.1"
+2026/12/25 14:20:01 [crit] 1234#0: failed"#,
+    );
+    assert_eq!(nginx[0]["level"], "ERROR");
+    assert_eq!(nginx[1]["level"], "FATAL");
+    let fields = &nginx[0]["fields"];
+    assert_eq!(fields["pid"], "1234");
+    assert_eq!(fields["tid"], "0");
+    assert_eq!(fields["cid"], "5678");
+    assert_eq!(fields["ip"], "10.0.0.1");
+    assert_eq!(fields["request"], "GET /orders HTTP/1.1");
+    let iis = sample(
+        "iis_w3c",
+        "#Software: Microsoft Internet Information Services 10.0\n#Fields: date time c-ip cs-method cs-uri-stem sc-status time-taken\n2026-12-25 14:20:01 10.0.0.2 GET /orders 504 1234\n#Date: 2026-12-26\n2026-12-26 14:20:01 10.0.0.3 POST /items 200 45\n#End",
+    );
+    assert_eq!(iis.as_array().unwrap().len(), 2);
+    assert_eq!(iis[0]["line"], 3);
+    assert_eq!(iis[1]["line"], 5);
+    assert_eq!(iis[0]["stamp"], nginx[0]["stamp"]);
+    assert_eq!(iis[0]["fields"]["ip"], "10.0.0.2");
+    assert_eq!(iis[0]["fields"]["method"], "GET");
+    assert_eq!(iis[0]["fields"]["path"], "/orders");
+    assert_eq!(iis[0]["fields"]["status"], "504");
+    assert_eq!(iis[0]["ms"], 1234.);
+    let redis = sample(
+        "redis",
+        "1234:M 25 Dec 2026 14:20:01.123 * Background saving terminated with success\n1234:M 25 Dec 2026 14:20:01.124 # WARNING disk full",
+    );
+    assert_eq!(
+        redis[0]["stamp"],
+        nginx[0]["stamp"].as_i64().unwrap() + 123000
+    );
+    assert_eq!(redis[0]["fields"]["role"], "M");
+    assert_eq!(redis[0]["fields"]["pid"], "1234");
+    assert_eq!(redis[0]["level"], "INFO");
+    assert_eq!(redis[1]["level"], "WARN");
+    let warning = happylog::Parser::new(happylog::Rule {
+        format: "redis".into(),
+        ..Default::default()
+    })
+    .unwrap()
+    .event(1, 1, 1, 0, "# WARNING disk full".into());
+    assert_eq!(warning.level, "WARN");
+    assert_eq!(warning.message, "WARNING disk full");
+    assert!(warning.order.is_none());
+    let pg = sample(
+        "postgres",
+        "2026-12-25 14:20:01.123 UTC [1234] ERROR:  deadlock detected\n2026-12-25 22:20:01.123 +08 [2345] user@db LOG:  duration: 12.5 ms  statement: SELECT 1\n2026-12-25 22:20:01.123 CST [2345] DEBUG3:  done",
+    );
+    assert_eq!(pg[0]["stamp"], pg[1]["stamp"]);
+    assert_eq!(pg[1]["stamp"], pg[2]["stamp"]);
+    assert_eq!(pg[0]["level"], "ERROR");
+    assert_eq!(pg[0]["message"], "deadlock detected");
+    assert_eq!(pg[1]["fields"]["pid"], "2345");
+    assert_eq!(pg[1]["fields"]["sql"], "SELECT 1");
+    assert_eq!(pg[1]["ms"], 12.5);
+    assert_eq!(pg[2]["level"], "DEBUG");
+}
+
+#[test]
+fn cli_follow_argument_parsing() {
+    use happylog::session::parse_startup;
+    for flag in ["--follow", "-f"] {
+        let args = parse_startup(["app.log", flag, "--stdin", "-psn_1", "--", "-f"]);
+        assert!(args.stdin && args.follow);
+        assert_eq!(args.paths, ["app.log", "-f"].map(std::path::PathBuf::from));
+    }
+    assert!(!parse_startup(["-", "file.log"]).follow);
+    let root = tempfile::tempdir().unwrap();
+    let direct = root.path().join("app.log");
+    std::fs::write(&direct, "INFO hello\n").unwrap();
+    std::fs::write(root.path().join("other.log"), "log\n").unwrap();
+    let array = root.path().join("array.json");
+    std::fs::write(&array, "[{}]").unwrap();
+    let mut manager = happylog::SessionManager::default();
+    manager.open_cli(vec![root.path().into(), direct, array], true);
+    let status = manager.status();
+    let files = status["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for file in files {
+        assert_eq!(file["live"].is_object(), file["name"] == "app.log");
+    }
+}
+
 fn indexed(library: &mut Library) -> Value {
     let start = std::time::Instant::now();
     loop {

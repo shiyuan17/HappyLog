@@ -5,9 +5,33 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     ops::{Deref, DerefMut},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::Ordering::Relaxed,
 };
+
+#[derive(Default)]
+pub struct StartupArgs {
+    pub paths: Vec<PathBuf>,
+    pub stdin: bool,
+    pub follow: bool,
+}
+
+pub fn parse_startup(args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>) -> StartupArgs {
+    let mut result = StartupArgs::default();
+    let mut literal = false;
+    for arg in args {
+        let arg = arg.into();
+        match arg.to_str() {
+            _ if literal => result.paths.push(arg.into()),
+            Some("--") => literal = true,
+            Some("--stdin" | "-") => result.stdin = true,
+            Some("--follow" | "-f") => result.follow = true,
+            Some(value) if value.starts_with("-psn_") => {}
+            _ => result.paths.push(arg.into()),
+        }
+    }
+    result
+}
 
 pub struct Session {
     pub id: u64,
@@ -49,6 +73,35 @@ impl Default for SessionManager {
     }
 }
 impl SessionManager {
+    pub fn open_cli(&mut self, paths: Vec<PathBuf>, follow: bool) {
+        if !follow {
+            self.add(paths);
+            return;
+        }
+        let direct: std::collections::HashSet<_> = paths
+            .iter()
+            .filter(|path| path.is_file())
+            .filter_map(|path| path.canonicalize().ok())
+            .collect();
+        self.add(paths);
+        let targets: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|source| {
+                source.managed.is_none()
+                    && source.snapshot.is_none()
+                    && !source.structured()
+                    && direct.contains(&source.path)
+            })
+            .map(|source| source.id)
+            .collect();
+        for id in targets {
+            if let Err(error) = self.follow(id, true) {
+                self.warnings.push(format!("跟随来源 {id} 失败 · {error}"));
+            }
+        }
+    }
+
     pub fn import(
         store: &std::sync::Mutex<Self>,
         paths: Vec<std::path::PathBuf>,

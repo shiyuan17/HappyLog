@@ -9,6 +9,10 @@ use std::{
 
 static FORMATS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     [
+    ("nginx_error",r"(?s)^(?P<time>\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(?P<level>emerg|alert|crit|error|warn|notice|info|debug)\] (?P<pid>\d+)#(?P<tid>\d+):\s*(?:\*(?P<cid>\d+)\s+)?(?P<message>.*)$"),
+    ("redis",r"^(?P<pid>\d+):(?P<role>[A-Z])\s+(?P<time>\d{1,2} [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d(?:\.\d+)?) (?P<level>[.*#-])\s+(?P<message>.*)$"),
+    ("redis",r"^(?P<level>#)\s+(?P<message>WARNING\b.*)$"),
+    ("postgres",r"(?s)^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: (?:UTC|CST|[+-]\d\d(?::?\d\d)?))?) \[(?P<pid>\d+)\]\s+(?:(?P<user>[^\s@]+)@(?P<db>\S+)\s+)?(?P<level>PANIC|FATAL|ERROR|WARNING|LOG|INFO|NOTICE|DEBUG[1-5]):\s*(?P<message>.*)$"),
     ("nginx_access",r#"^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)(?: [^"]*)?" (?P<status>\d{3}) (?P<bytes>\d+|-)(?: "(?P<referer>[^"]*)" "(?P<ua>(?:\\.|[^"\\])*)")?(?: (?:request_time=|rt=)?(?P<request_time>[\d.]+))?"#),
     ("log4j",r"(?s)^\[?(?P<time>\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?)\]?\s+(?:\[(?P<first>[^\]]+)\]\s+)?(?P<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s+(?:\d+\s+---\s+)?(?:\[[^\]]+\]\s+)?\[(?P<thread>[^\]]+)\]\s+(?P<logger>[\w.$:-]+?)\s*[-:]\s*(?P<message>.*)$"),
     ("log4j",r"(?s)^\[?(?P<time>\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?)\]?\s+\[(?P<thread>[^\]]+)\]\s+(?P<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s+(?P<logger>[\w.$:-]+?)\s*[-:]\s*(?P<message>.*)$"),
@@ -22,6 +26,10 @@ static FORMATS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
 pub fn list_presets() -> Vec<&'static str> {
     vec![
         "nginx_access",
+        "nginx_error",
+        "iis_w3c",
+        "redis",
+        "postgres",
         "log4j",
         "syslog",
         "k8s_cri",
@@ -46,6 +54,9 @@ fn columns(format: &str, line: &str) -> Vec<String> {
 pub(crate) fn detect(sample: &str) -> String {
     let lines: Vec<_> = sample.lines().take(32).collect();
     for line in &lines {
+        if line.starts_with("#Fields:") {
+            return "iis_w3c".into();
+        }
         if let Some((name, _)) = FORMATS.iter().find(|(_, pattern)| pattern.is_match(line)) {
             return (*name).into();
         }
@@ -70,7 +81,15 @@ pub(crate) fn detect(sample: &str) -> String {
 }
 
 pub(crate) fn header(format: &str, sample: &str) -> Vec<String> {
-    if matches!(format, "csv" | "tsv") {
+    if format == "iis_w3c" {
+        sample
+            .lines()
+            .find_map(|line| line.strip_prefix("#Fields:"))
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect()
+    } else if matches!(format, "csv" | "tsv") {
         columns(format, sample.lines().next().unwrap_or(""))
     } else {
         vec![]
@@ -97,6 +116,27 @@ pub(crate) fn extract(
         let valid = values.len() == header.len();
         fields.extend(header.iter().cloned().zip(values));
         return valid;
+    }
+    if format == "iis_w3c" {
+        let mut values = raw.split_ascii_whitespace();
+        for column in header {
+            let Some(value) = values.next() else {
+                return false;
+            };
+            let key = match column.as_str() {
+                "cs-method" => "method",
+                "cs-uri-stem" => "path",
+                "sc-status" => "status",
+                "c-ip" => "ip",
+                "time-taken" => "duration_ms",
+                other => other,
+            };
+            fields.insert(key.into(), value.into());
+        }
+        if let (Some(date), Some(time)) = (fields.get("date"), fields.get("time")) {
+            fields.insert("time".into(), format!("{date} {time}"));
+        }
+        return !header.is_empty() && values.next().is_none();
     }
     if format == "mysql_slow" {
         static STATS: LazyLock<Regex> = LazyLock::new(|| {
@@ -134,6 +174,29 @@ pub(crate) fn extract(
             for name in pattern.capture_names().flatten() {
                 if let Some(value) = captures.name(name) {
                     fields.insert(name.into(), value.as_str().trim().into());
+                }
+            }
+            if matches!(format, "nginx_error" | "redis" | "postgres") {
+                let level = match &captures["level"] {
+                    "emerg" | "alert" | "crit" | "PANIC" | "FATAL" => "FATAL",
+                    "error" | "ERROR" => "ERROR",
+                    "warn" | "#" | "WARNING" => "WARN",
+                    "debug" | "." | "DEBUG1" | "DEBUG2" | "DEBUG3" | "DEBUG4" | "DEBUG5" => "DEBUG",
+                    _ => "INFO",
+                };
+                fields.insert("level".into(), level.into());
+            }
+            if format == "nginx_error" {
+                let message = &captures["message"];
+                if let Some((_, rest)) = message.split_once(", client: ") {
+                    let client = rest.split(',').next().unwrap().trim();
+                    fields.insert("client".into(), client.into());
+                    fields.insert("ip".into(), client.into());
+                }
+                if let Some((_, rest)) = message.split_once(", request: \"")
+                    && let Some((request, _)) = rest.split_once('"')
+                {
+                    fields.insert("request".into(), request.into());
                 }
             }
             return true;

@@ -181,6 +181,9 @@ impl Buffer {
         }
         self.line += 1;
         self.revision += 1;
+        if parser.rule.format == "iis_w3c" && (text.starts_with('#') || text.trim().is_empty()) {
+            return;
+        }
         let join = !self.break_event
             && parser.rule.format != "xml"
             && parser.continuation(text)
@@ -579,11 +582,12 @@ impl Library {
             SeekFrom::End(0)
         })
         .map_err(|error| error.to_string())?;
-        let parser = Parser::new_with_context(
+        let mut parser = Parser::new_with_context(
             source.parser.rule.clone(),
             self.default_parse_zone.as_deref(),
             None,
         )?;
+        parser.header.clone_from(&source.parser.header);
         let encoding = source.encoding;
         let (_, buffer) = self.attach(path.clone(), parser.clone(), Some(id))?;
         buffer.lock().unwrap().encoding = Some(encoding);

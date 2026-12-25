@@ -40,6 +40,7 @@ const Compare=lazy(()=>import('./Compare'))
 const Clusters=lazy(()=>import('./Clusters'))
 const Rules=lazy(()=>import('./Rules'))
 const Scenarios=lazy(()=>import('./Scenarios'))
+const Timeline=lazy(()=>import('./Timeline'))
 const Evidence=lazy(()=>import('./Evidence'))
 
 async function optional(command,args){
@@ -155,7 +156,7 @@ const SourceList=React.memo(function SourceList({files,sourceFilter,source,origi
     const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
     const busy=!f.done&&!f.cancelled&&!f.issue
     const act=action=>actions.current.change(f,action).catch(error=>actions.current.warn(String(error)))
-    return <div className={'source '+(source===f.id?'selected':'')} key={f.id} onClick={event=>{
+    return <div className={'source '+(source===f.id?'selected':'')} key={f.id} onContextMenu={event=>actions.current.sourceMenu(event,f)} onClick={event=>{
       if(!event.target.closest('button,input,select,a'))focusSource(f.id)
     }}>
       <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
@@ -184,7 +185,7 @@ const SourceList=React.memo(function SourceList({files,sourceFilter,source,origi
 function App({settings,saveSettings}){
   const t=useT()
   const sourceHandlers=useRef(null)
-  useLayoutEffect(()=>{sourceHandlers.current={focusSource,stream,change,warn}})
+  useLayoutEffect(()=>{sourceHandlers.current={focusSource,stream,change,warn,sourceMenu}})
   const [marks,setMarks]=useState({})
   const [saved,setSaved]=useState([])
   const restored=useRef(null)
@@ -821,7 +822,33 @@ function App({settings,saveSettings}){
     try{await invoke(command);await refresh()}catch(e){warn(String(e))}
     finally{if(picker)setChoosing(false)}
   }
-  async function change(f,action,rule){
+  function sourceMenu(event,file){
+    event.preventDefault()
+    const copy=async value=>notify(t(await copyToClipboard(value)?'已复制':'复制失败'))
+    setContext({x:event.clientX,y:event.clientY,actions:[
+      [t('复制完整路径'),file.path&&(()=>copy(file.path))],
+      [t('复制文件名'),()=>copy(file.name)],
+      [t('关闭其他来源'),files.length>1&&(()=>closeOthers(file)),true]
+    ]})
+  }
+  async function closeOthers(keep,confirmed=false){
+    const others=files.filter(file=>file.id!==keep.id)
+    if(!confirmed&&(dirty||others.some(file=>file.live||file.id===baselineRow?.id))){
+      setConfirm({message:'关闭其他来源会停止其实时流并丢弃相关未保存记录，不会删除文件。继续？',onConfirm:()=>closeOthers(keep,true)})
+      return
+    }
+    if(transition.current)return
+    transition.current=true
+    try{
+      for(const file of others)await change(file,'remove',undefined,true)
+    }catch(reason){warn(String(reason))}
+    finally{
+      transition.current=false
+      focusSource(keep.id);setSourceFilter('');setRows([]);setRevision(value=>value+1)
+      await refresh().catch(reason=>warn(String(reason)))
+    }
+  }
+  async function change(f,action,rule,deferRefresh=false){
     await invoke('change',{id:f.id,action,rule})
     if(action!=='cancel'&&baselineRow?.id===f.id)setBaselineRow(null)
     if(action==='remove'||action==='reload'&&(!rule||affectsLineBoundaries(f.rule,rule))){
@@ -837,6 +864,13 @@ function App({settings,saveSettings}){
       if(action==='remove'){
         delete previous.current[f.id]
         initialRules.current.delete(f.id)
+        setMetadata(old=>{const next={...old};delete next[f.id];return next})
+        setMarkers(old=>old.flatMap(marker=>{
+          const lines={...marker.lines}
+          delete lines[f.id]
+          return Object.keys(lines).length?[{...marker,lines}]:[]
+        }))
+        if(deferRefresh)return
       }
       if(action==='remove'&&source&&source!==f.id)return refresh()
       focusSource(action==='remove'&&source===f.id?null:source)
@@ -915,6 +949,16 @@ function App({settings,saveSettings}){
       pick(rows[offset])
       requestAnimationFrame(()=>list.current?.children[offset]?.focus())
     }else page(index-index%PAGE,index%PAGE,true)
+  }
+  function locateRecord(row){
+    if(!row)return
+    setTool('')
+    locate({kind:'line',id:row.id,line:row.line}).catch(()=>{
+      focusSource(row.id)
+      search.restore({...initial,pins:[[row.id,row.line]]},false)
+      restored.current={start:0,selected:keyOf(row),detailsOpen:true}
+      setRevision(value=>value+1)
+    })
   }
   async function findError(kind){
     try{await locate({kind})}
@@ -1026,6 +1070,7 @@ function App({settings,saveSettings}){
     <button className="icon optional-tool" title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>
   </>
   const commands=[
+    ['故障时间线',panel('timeline'),'','incident timeline'],
     ['打开文件',()=>open('choose'),'Ctrl/⌘+O','Ctrl+O'],['打开文件夹',()=>open('choose_folder')],['打开工作区',()=>workspace('open')],['保存工作区',()=>workspace('save')],
     ['粘贴日志',showPaste,'Ctrl/⌘+V','Ctrl+V'],['新建标签页',newTab],['切换主题',toggleTheme],
     ['切换中英文',()=>saveSettings({language:settings.language==='zh-CN'?'en-US':'zh-CN'}).catch(reason=>warn(String(reason))),'','语言 简体中文'],
@@ -1123,6 +1168,7 @@ function App({settings,saveSettings}){
             <button disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}><IconChartBar/>{t('调用分析')}</button>
             <button disabled={!!search.progress||unavailable} onClick={panel('clusters')}><IconFiles/>{t('异常聚类')}</button>
             <button onClick={panel('compare')}><IconColumns/>{t('对比')}</button>
+            <button onClick={panel('timeline')}><IconHistory/>{t('故障时间线')}</button>
             <button onClick={panel('scenarios')}><IconFileText/>{t('排障模板')}</button>
             <button onClick={panel('parallel')}><IconColumns/>{t('并排阅读')}</button>
           </>}
@@ -1267,6 +1313,7 @@ function App({settings,saveSettings}){
       </main>
     </>}
     {tool==='parallel'&&<Parallel files={files} origins={origins} close={closeTool}/>}
+    {tool==='timeline'&&<Timeline {...{rows,origins,baselineRow,marks,markers}} locate={locateRecord} close={closeTool}/>}
     <Suspense fallback={null}>
     {tool==='scenarios'&&<Scenarios saved={saved} canParse={subset.length===1&&!subset[0].live} close={closeTool} apply={async config=>{
       if(config.parser){
@@ -1305,16 +1352,7 @@ function App({settings,saveSettings}){
         <button className="btn primary">{t('打开粘贴内容')}</button>
       </form>
     </Panel>}
-    {tool==='compare'&&<Compare files={files} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={row=>{
-      if(!row)return
-      setTool('')
-      locate({kind:'line',id:row.id,line:row.line}).catch(()=>{
-        focusSource(row.id)
-        search.restore({...initial,pins:[[row.id,row.line]]},false)
-        restored.current={start:0,selected:keyOf(row),detailsOpen:true}
-        setRevision(value=>value+1)
-      })
-    }}/>}
+    {tool==='compare'&&<Compare files={files} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={locateRecord}/>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={()=>setTool('')}/>}
     {tool==='workspace'&&<Panel title={t('管理工作区')} close={()=>setTool('')}>
       {recent.length>0&&<RecentList {...recentProps}/>}
@@ -1380,7 +1418,7 @@ function App({settings,saveSettings}){
           ...(tabs?[['在新标签页查看',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line],openTab:true})]]:[])]:[]),
         ...(tabs&&!context.selection?[[t('在新标签页搜索'),text&&(()=>fork('关联搜索',{...initial,text},ops.ids))]]:[]),
         ...(row.stamp!=null?[...[30,60,300].map(seconds=>['查看前后 '+(seconds===30?'30 秒':seconds/60+' 分钟'),()=>search.submit({...applied,range:[row.stamp-seconds*1e6,row.stamp+seconds*1e6+1]}),seconds===30]),
-          ['设为故障时间',()=>{setBaselineRow(row);notify('故障时间已标记')},true]]:[]),
+          [t('设为故障时间'),()=>{setBaselineRow(row);notify(t('故障时间已标记'))},true]]:[]),
         ['导出相关证据',()=>setBundle({scope:'selection',selected:[row.id,row.line],ids:[row.id],stamp:row.stamp})]
       ]
     }} actions={context.batch?[

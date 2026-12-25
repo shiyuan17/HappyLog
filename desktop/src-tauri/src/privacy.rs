@@ -126,7 +126,7 @@ pub fn clean(text: &str) -> String {
     POLICY.read().unwrap().local.clean(text)
 }
 
-pub(crate) fn clean_strict(text: &str) -> String {
+pub fn clean_strict(text: &str) -> String {
     POLICY.read().unwrap().strict.clean(text)
 }
 

@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+use happylog::session::{StartupArgs, parse_startup};
 use happylog::{
     ExportPlan, ExportRequest, ExportStatus, Query, Rule, SessionManager, ai, masked, providers,
     settings,
@@ -112,16 +113,16 @@ async fn ai_execute(request: ai::AiExecuteRequest) -> Result<Value, String> {
 }
 
 #[derive(Default)]
-struct OpenFiles(Mutex<Vec<Vec<PathBuf>>>);
-fn enqueue(app: &AppHandle, paths: Vec<PathBuf>) {
+struct OpenFiles(Mutex<Vec<StartupArgs>>);
+fn enqueue(app: &AppHandle, request: StartupArgs) {
     if let Some(window) = app.get_webview_window("main")
         && window.is_visible().unwrap_or(false)
     {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    if !paths.is_empty() {
-        app.state::<OpenFiles>().0.lock().unwrap().push(paths);
+    if !request.paths.is_empty() {
+        app.state::<OpenFiles>().0.lock().unwrap().push(request);
         let _ = app.emit("happylog://open-files", ());
     }
 }
@@ -137,7 +138,7 @@ async fn receive_files(
     let mut manager = state.lock().unwrap();
     let mut views = serde_json::Map::new();
     let mut errors = Vec::new();
-    for paths in pending {
+    for StartupArgs { paths, follow, .. } in pending {
         let (workspaces, logs): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
             path.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("happylog"))
@@ -156,12 +157,21 @@ async fn receive_files(
         }
         if !logs.is_empty() {
             manager.create_session(None)?;
-            manager.add(logs);
+            manager.open_cli(logs, follow);
         }
     }
     Ok(serde_json::json!({"tabs":manager.list_sessions(),"views":views,"errors":errors}))
 }
 
+#[tauri::command]
+fn mask_timeline(entries: Vec<[String; 3]>) -> Vec<[String; 3]> {
+    entries
+        .into_iter()
+        .map(|entry| {
+            entry.map(|text| happylog::privacy::clean_strict(&happylog::strip_ansi(&text)))
+        })
+        .collect()
+}
 #[tauri::command]
 fn validate_expression(expression: String) -> Value {
     match happylog::filter::validate(&expression) {
@@ -888,14 +898,11 @@ fn main() {
         .manage(OpenFiles::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let root = PathBuf::from(cwd);
-            enqueue(
-                app,
-                args.into_iter()
-                    .skip(1)
-                    .filter(|arg| !arg.starts_with('-'))
-                    .map(|arg| root.join(arg))
-                    .collect(),
-            );
+            let mut request = parse_startup(args.into_iter().skip(1));
+            for path in &mut request.paths {
+                *path = root.join(&*path);
+            }
+            enqueue(app, request);
         }))
         .setup(|app| {
             #[cfg(windows)]
@@ -906,23 +913,19 @@ fn main() {
                 app.handle().exit(1);
                 return Ok(());
             }
-            let mut paths = vec![];
+            let request = parse_startup(std::env::args_os().skip(1));
             let state = app.state::<Store>();
             let mut manager = state.lock().unwrap();
-            for arg in std::env::args_os().skip(1) {
-                if arg == "-" || arg == "--stdin" {
-                    manager.pipe(std::io::stdin())?;
-                } else if !arg.to_string_lossy().starts_with("-psn_") {
-                    paths.push(PathBuf::from(arg))
-                }
+            if request.stdin {
+                manager.pipe(std::io::stdin())?;
             }
-            if paths.iter().any(|path| {
+            if request.paths.iter().any(|path| {
                 path.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("happylog"))
             }) {
-                app.state::<OpenFiles>().0.lock().unwrap().push(paths);
+                app.state::<OpenFiles>().0.lock().unwrap().push(request);
             } else {
-                manager.add(paths);
+                manager.open_cli(request.paths, request.follow);
             }
             Ok(())
         })
@@ -974,6 +977,7 @@ fn main() {
             ai_prepare,
             ai_execute,
             validate_expression,
+            mask_timeline,
             facet_values,
             query_metrics,
             cancel_metrics,
@@ -1051,6 +1055,7 @@ fn main() {
         ai_prepare,
         ai_execute,
         validate_expression,
+        mask_timeline,
         facet_values,
         query_metrics,
         cancel_metrics,
@@ -1107,9 +1112,13 @@ fn main() {
             if let tauri::RunEvent::Opened { urls } = &event {
                 enqueue(
                     app,
-                    urls.iter()
-                        .filter_map(|url| url.to_file_path().ok())
-                        .collect(),
+                    StartupArgs {
+                        paths: urls
+                            .iter()
+                            .filter_map(|url| url.to_file_path().ok())
+                            .collect(),
+                        ..Default::default()
+                    },
                 );
             }
             if matches!(event, tauri::RunEvent::Exit) {

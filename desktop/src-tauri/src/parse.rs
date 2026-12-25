@@ -315,6 +315,9 @@ impl Parser {
                     | "syslog"
                     | "k8s_cri"
                     | "nginx_access"
+                    | "nginx_error"
+                    | "redis"
+                    | "iis_w3c"
             )
     }
     pub fn continuation(&self, s: &str) -> bool {
@@ -476,6 +479,20 @@ impl Parser {
         if let Some(parsed) = self.ascii_time(value) {
             return Some(parsed);
         }
+        if self.rule.format == "postgres"
+            && let Some((local, zone)) = value.rsplit_once(' ')
+        {
+            match zone {
+                "CST" => return self.ascii_time(&format!("{local}+08:00")),
+                offset if offset.starts_with(['+', '-']) => {
+                    return DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f %#z").ok();
+                }
+                _ => {}
+            }
+        }
+        if let Ok(local) = NaiveDateTime::parse_from_str(value, "%d %b %Y %H:%M:%S%.f") {
+            return self.zone.from_local_datetime(&local).single();
+        }
         if let Ok(dt) = DateTime::parse_from_str(value, "%d/%b/%Y:%H:%M:%S %z") {
             return Some(dt);
         }
@@ -587,8 +604,13 @@ impl Parser {
                 Ok(obj) if obj.is_object() => flatten(&obj, "", &mut fields),
                 _ => issue = "JSON 行无效".into(),
             }
-        } else if !matches!(self.rule.format.as_str(), "csv" | "tsv" | "mysql_slow") {
-            if let Some(c) = TS.captures(raw.trim_start()) {
+        } else if !matches!(
+            self.rule.format.as_str(),
+            "csv" | "tsv" | "mysql_slow" | "iis_w3c"
+        ) {
+            if self.rule.format != "postgres"
+                && let Some(c) = TS.captures(raw.trim_start())
+            {
                 fields.insert("timestamp".into(), c[1].into());
             }
             if let Some(c) = LEVEL.captures(raw.lines().next().unwrap_or("")) {

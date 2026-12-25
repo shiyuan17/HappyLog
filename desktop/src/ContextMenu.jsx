@@ -53,7 +53,7 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
     filterItem('include','仅看此值','仅看{field} · {value}'),
     filterItem('exclude','排除此值','排除{field} · {value}'),
     ['设为时间起点',timed&&(()=>range(true)),true],['设为时间终点',timed&&(()=>range(false))],
-    ['设为 Δt 基准行',timed&&!json&&baseline],['清除 Δt 基准',clear],
+    [translate('设为 Δt 基准行'),timed&&!json&&baseline],[translate('清除 Δt 基准'),clear],
     ...(field?[['复制单元格',value!=null&&(()=>copy(value)),true]]:[]),
     ...(hide?[['隐藏此列',hide]]:[]),
     ['复制整行',()=>copy(row.raw),!field],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),

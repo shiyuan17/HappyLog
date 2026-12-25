@@ -161,6 +161,59 @@ fn settings() {
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
 #[test]
+fn ssh_direct_user_host_and_port_validation() {
+    let ssh = provider("ssh").unwrap();
+    let target = json!({"host":"user@10.0.0.1","port":2222,"path":"/a b"});
+    let command = ssh.build_command(&target).unwrap();
+    let args: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(
+        args.windows(4)
+            .any(|part| part == ["-p", "2222", "--", "user@10.0.0.1"])
+    );
+    for option in [
+        "BatchMode=yes",
+        "PreferredAuthentications=publickey",
+        "ConnectTimeout=8",
+    ] {
+        assert!(args.contains(&option));
+    }
+    assert!(
+        ssh.build_command(&json!({"host":"user@2001:db8::1","port":"22","path":"/log"}))
+            .is_ok()
+    );
+    for port in [
+        json!(0),
+        json!(70000),
+        json!("22;id"),
+        json!(-1),
+        json!(1.5),
+    ] {
+        assert!(
+            ssh.build_command(&json!({"host":"box","port":port,"path":"/log"}))
+                .is_err()
+        );
+    }
+    for host in [
+        "-bad",
+        "user@-bad",
+        "host name",
+        " box",
+        "x;id",
+        "x|id",
+        "user@@box",
+        "user@",
+    ] {
+        assert!(
+            ssh.build_command(&json!({"host":host,"path":"/log"}))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn providers() {
     let Some(dir) = isolated("providers") else {
         return;

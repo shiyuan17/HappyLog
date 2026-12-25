@@ -31,12 +31,22 @@ async function launch(page,live=false,large=false,alerts={}){
     const invoke=async(command,args={})=>{
       window.calls.push({command,...args})
       const query=queries.get(args.token)
-      const list=query?.lane!=null?rows.filter(row=>query.ids.includes(row.id)):rows
+      const list=query?.ids?rows.filter(row=>query.ids.includes(row.id)):rows
       switch(command){
         case 'status':return {files,warnings:[]}
+        case 'context':{
+          if(alerts.unavailable)throw Error('记录已变化')
+          return rows.filter(row=>row.id===args.id&&row.line===args.line)
+        }
+        case 'validate_expression':return {ok:!args.expression.endsWith('=')}
+        case 'mask_timeline':return args.entries.map(entry=>entry.map(text=>text.replace(/token=\S+/g,'token=••••')))
+        case 'list_providers':return [{id:'ssh',available:true,description:'OpenSSH'}]
+        case 'discover_provider':return args.options.dir==='/var/log'?['nginx/']:['error.log']
+        case 'attach_provider':return 1
         case 'preview':return rows.filter(row=>row.id===args.id)
         case 'change':{
           const file=files.find(file=>file.id===args.id)
+          if(args.action==='remove')files.splice(files.indexOf(file),1)
           if(args.action==='reload'){
             file.appended=0
             if(args.rule)file.rule=args.rule
@@ -46,9 +56,9 @@ async function launch(page,live=false,large=false,alerts={}){
         }
         case 'list_sessions':return {active:1,sessions:[{id:1,title:'test'}]}
         case 'view_window':case 'view':
-          if(args.rawList)return rows.map(row=>({...row,message:undefined,partial:true,detailIndex:row.line-1}))
+          if(args.rawList)return rows.filter(row=>args.ids.includes(row.id)).map(row=>({...row,message:undefined,partial:true,detailIndex:row.line-1}))
           if(args.limit===1)return rows.filter(row=>row.id===args.ids[0]).slice(args.start,args.start+1)
-          return rows
+          return rows.filter(row=>args.ids.includes(row.id))
         case 'search':queries.set(args.token,args.query);return
         case 'poll_query':return {summary:{count:list.length,hits:query.find?1:0,firstStamp:list[0].stamp,lastStamp:list.at(-1).stamp,facets:{},bins:[],errors:[],
           ...(query.related?{instances:[{anchor:[1,1],count:3}],source_ids:[1,2]}:{})}}
@@ -358,4 +368,156 @@ test('复现标记按接收位置筛选，滚动窗口随时间前进',async({pa
   await button(page,'从现在开始标记').click()
   await button(page,'仅显示标记之后').click()
   await expect.poll(()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1).query.after_lines)).toEqual({'1':4,'2':4})
+})
+
+test('故障时间线按 T0 显示书签偏移、复制脱敏 Markdown 并定位',async({page})=>{
+  await launch(page)
+  await page.context().grantPermissions(['clipboard-read','clipboard-write'])
+  const events=page.locator('.event')
+  await events.first().click({button:'right'})
+  await page.getByRole('menuitem',{name:'设为故障时间'}).click()
+  await events.nth(1).click()
+  await page.keyboard.press('b')
+  await page.getByLabel('书签备注').fill('检查订单 token=hidden')
+  await menu(page,'analysis','故障时间线')
+  const dialog=page.getByRole('dialog',{name:'故障时间线'})
+  const nodes=dialog.locator('.timeline-node')
+  await expect(nodes.first()).toContainText('T0')
+  await expect(nodes.nth(1)).toContainText('T+1ms')
+  await expect(nodes.nth(1)).toContainText('检查订单')
+  await button(dialog,'复制为 Markdown 时间线').click()
+  await expect(dialog.getByRole('status')).toHaveText('已复制')
+  const text=await page.evaluate(()=>navigator.clipboard.readText())
+  for(const value of ['T0','T+1ms','database/api.log:1','检查订单','SQL query','token=••••'])expect(text).toContain(value)
+  expect(text).not.toContain('hidden')
+  await nodes.nth(1).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(()=>page.evaluate(()=>window.calls.find(call=>call.command==='locate')?.target)).toMatchObject({kind:'line',id:2,line:1})
+})
+
+test('SSH 直接主机与端口在子目录、上级和接入时保持一致',async({page})=>{
+  await launch(page)
+  await command(page,'扩展日志源')
+  await button(page,'SSH 远程').click()
+  const host='user@10.0.0.1'
+  await page.getByLabel('主机别名或 user@host').fill(host)
+  await page.getByPlaceholder('22',{exact:true}).fill('2222')
+  await button(page,'浏览目录').click()
+  await button(page,'nginx/').click()
+  await expect(page.getByLabel('远程目录')).toHaveValue('/var/log/nginx')
+  await button(page,'error.log').click()
+  await expect(page.getByLabel('远程路径')).toHaveValue('/var/log/nginx/error.log')
+  await button(page,'上级目录 (..)').click()
+  await expect(button(page,'nginx/')).toBeVisible()
+  await expect(page.getByLabel('远程目录')).toHaveValue('/var/log')
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='discover_provider').map(call=>call.options)))
+    .toEqual(['/var/log','/var/log/nginx','/var/log'].map(dir=>({host,port:2222,dir})))
+  await button(page,'接入实时流').click()
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='attach_provider'))).toMatchObject({provider:'ssh',target:{host,port:2222,path:'/var/log/nginx/error.log'}})
+})
+
+test('自定义排障模板 v2 可保存、删除、校验导入和应用',async({page})=>{
+  await launch(page)
+  await command(page,'排障模板')
+  const dialog=page.getByRole('dialog',{name:'排障模板'})
+  const name='订单慢请求',expression='service = "api" AND duration >= {threshold}ms'
+  await button(dialog,'新建自定义场景').click()
+  await dialog.getByLabel('模板名称').fill(name)
+  await dialog.getByLabel('筛选表达式或关键词').fill(expression)
+  await dialog.getByLabel('高亮关键词或正则').fill('timeout|504')
+  await dialog.getByLabel('正则',{exact:true}).check()
+  await dialog.getByLabel('表格布局').selectOption('http')
+  await dialog.getByLabel('慢调用 ms').fill('765')
+  await button(dialog,'保存编辑').click()
+  await expect(button(dialog,name)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await command(page,'排障模板')
+  await button(dialog,name).click()
+  await dialog.getByText('导入 / 导出 JSON').click()
+  await button(dialog,'导出完整自定义模板 (v2)').click()
+  const data=dialog.getByLabel('模板 JSON')
+  await expect(data).not.toHaveValue('')
+  const value=JSON.parse(await data.inputValue())
+  expect(value).toEqual({version:2,name,layout:'http',threshold:765,highlight:true,custom:true,expression,highlightText:'timeout|504',highlightRegex:true})
+  await button(dialog,'删除模板').click()
+  await expect(button(dialog,name)).toHaveCount(0)
+  for(const patch of [{expression:'service ='},{name:'a'.repeat(81)},{highlightRegex:1},{highlightText:'['}]){
+    await data.fill(JSON.stringify({...value,...patch}))
+    await button(dialog,'导入 JSON').click()
+    await expect(dialog.getByRole('status')).toBeVisible()
+    await expect(dialog.getByLabel('模板名称')).toHaveValue('系统启动失败')
+  }
+  await data.fill(JSON.stringify(value))
+  await button(dialog,'导入 JSON').click()
+  await expect(dialog.getByLabel('模板名称')).toHaveValue(name)
+  await expect(dialog.getByLabel('筛选表达式或关键词')).toHaveValue(expression)
+  await expect(dialog.getByLabel('高亮关键词或正则')).toHaveValue('timeout|504')
+  await button(dialog,'应用场景').click()
+  await expect.poll(()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1)?.query.expression))
+    .toBe('service = "api" AND duration >= 765ms')
+  await expect(dialog).toHaveCount(0)
+})
+
+test('来源右键复制完整路径、文件名并只关闭其他来源',async({page})=>{
+  await launch(page)
+  await page.context().grantPermissions(['clipboard-read','clipboard-write'])
+  await sources(page)
+  await page.locator('.source .select').last().click()
+  await expect(page.locator('.event')).toHaveCount(2)
+  await sources(page)
+  const action=async name=>{
+    await page.locator('.source').last().click({button:'right'})
+    await page.getByRole('menuitem',{name,exact:true}).click()
+  }
+  await action('复制完整路径')
+  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('/logs/database/api.log')
+  await action('复制文件名')
+  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('api.log')
+  await action('关闭其他来源')
+  await expect(page.locator('.source')).toHaveCount(1)
+  await expect(page.locator('.event')).toHaveCount(2)
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='change'))).toMatchObject([{id:1,action:'remove'}])
+})
+
+for(const unavailable of [false,true]){
+  test(unavailable?'时间线读取失败时保留备注并标注无时间':'时间线补齐当前来源之外的书签',async({page})=>{
+    await launch(page,false,false,{unavailable})
+    await page.locator('.event').first().click()
+    await page.keyboard.press('b')
+    await page.getByLabel('书签备注').fill('跨来源书签')
+    await sources(page)
+    await page.locator('.source .select').last().click()
+    await expect(page.locator('.event')).toHaveCount(2)
+    await page.locator('.event').last().click({button:'right'})
+    await page.getByRole('menuitem',{name:'设为 Δt 基准行'}).click()
+    await command(page,'故障时间线')
+    const nodes=page.locator('.timeline-node')
+    const record=nodes.nth(unavailable?1:0)
+    await expect(record).toContainText('跨来源书签')
+    await expect(record).toContainText(unavailable?'无时间':'T-2ms')
+    await expect(record).toContainText(unavailable?'记录不可用':'504 timeout')
+    expect(await page.evaluate(()=>window.calls.find(call=>call.command==='context'&&call.radius===0))).toMatchObject({id:1,line:1})
+  })
+}
+
+test('实时复现标记按来源展示接收行号，关闭其他实时来源需确认',async({page})=>{
+  await launch(page,true)
+  await command(page,'复现标记')
+  await page.getByLabel('复现备注').fill('重试请求')
+  await button(page,'从现在开始标记').click()
+  await expect(page.getByLabel('标记备注')).toHaveValue('重试请求')
+  await page.keyboard.press('Escape')
+  await command(page,'故障时间线')
+  const nodes=page.locator('.timeline-node')
+  await expect(nodes).toHaveCount(2)
+  await expect(nodes.first()).toContainText('T0')
+  await expect(nodes.first()).toContainText('重试请求')
+  await expect(nodes.last()).toContainText('database/api.log:4')
+  await page.keyboard.press('Escape')
+  await sources(page)
+  await page.locator('.source').first().click({button:'right'})
+  await page.getByRole('menuitem',{name:'关闭其他来源'}).click()
+  await expect(page.getByRole('dialog')).toContainText('不会删除文件')
+  await button(page,'取消').click()
+  await expect(page.locator('.source')).toHaveCount(2)
 })

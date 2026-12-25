@@ -122,6 +122,11 @@ fn ssh(command: &mut Command, options: &Value) -> Result<()> {
     if options.get("password").is_some() {
         return Err("仅支持本机 SSH 密钥".into());
     }
+    let host = identifier(options["host"].as_str().unwrap_or_default(), "_@:")?;
+    if let Some((user, address)) = host.split_once('@') {
+        identifier(user, "_")?;
+        identifier(address, "_:")?;
+    }
     command.args([
         "-o",
         "BatchMode=yes",
@@ -129,9 +134,27 @@ fn ssh(command: &mut Command, options: &Value) -> Result<()> {
         "PreferredAuthentications=publickey",
         "-o",
         "ConnectTimeout=8",
-        "--",
-        identifier(field(options, "host"), "_@")?,
     ]);
+    let port = match &options["port"] {
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::String(text) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
+            Some(text.parse::<u16>().map_err(|_| "端口无效")?)
+        }
+        value => Some(
+            value
+                .as_u64()
+                .and_then(|number| u16::try_from(number).ok())
+                .ok_or("端口无效")?,
+        ),
+    };
+    if let Some(port) = port {
+        if port == 0 {
+            return Err("端口无效".into());
+        }
+        command.arg("-p").arg(port.to_string());
+    }
+    command.args(["--", host]);
     Ok(())
 }
 fn output(command: &mut Command) -> Result<String> {
@@ -210,7 +233,10 @@ impl StreamProvider for Builtin {
                 }
                 items.push(json!({"name":self.cli()}))
             }
-            Ssh if field(options, "host").is_empty() => return Ok(json!(ssh_hosts()?)),
+            Ssh if options.get("password").is_some() => return Err("仅支持本机 SSH 密钥".into()),
+            Ssh if options.get("host").is_none() || options["host"] == "" => {
+                return Ok(json!(ssh_hosts()?));
+            }
             Ssh => {
                 ssh(&mut command, options)?;
                 let dir = quote_remote(field(options, "dir"))?;

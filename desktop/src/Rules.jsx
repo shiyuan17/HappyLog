@@ -4,7 +4,8 @@ import {useT} from './i18n'
 import {zoneHours} from './Settings'
 
 const invoke=window.__TAURI__.core.invoke
-const titles={nginx_access:'Nginx / Apache',log4j:'Log4j / Spring Boot',syslog:'Syslog',k8s_cri:'Kubernetes CRI',csv:'CSV',tsv:'TSV',mysql_slow:'MySQL 慢查询'}
+const titles={nginx_access:'Nginx / Apache',nginx_error:'Nginx 错误日志',iis_w3c:'IIS W3C 访问日志',redis:'Redis 服务日志',postgres:'PostgreSQL 数据库日志',
+  log4j:'Log4j / Spring Boot',syslog:'Syslog',k8s_cri:'Kubernetes CRI',csv:'CSV',tsv:'TSV',mysql_slow:'MySQL 慢查询'}
 
 function Templates({rule,setRule}){
   const [list,update]=useState([])
@@ -100,14 +101,14 @@ export default function Rules({files, initial, close, apply, previous, bookmarkC
       }}>{files.map(f=><option key={f.id} value={f.id}>{f.path}</option>)}</select></label>
       <Templates rule={rule} setRule={setRule}/>
       <label>内置格式预设<select value={presets.includes(rule.format)?rule.format:''} onChange={event=>setRule({...rule,format:event.target.value,start:'',pattern:'',fields:{},time_format:'',unit:''})}>
-        <option value="">自动识别</option>{presets.map(name=><option key={name} value={name}>{titles[name]||name}</option>)}
+        <option value="">自动识别</option>{presets.map(name=><option key={name} value={name}>{t(titles[name]||name)}</option>)}
       </select></label>
       <div className="pair">
         <label>格式<select {...input('format')}>
           <option value="">自动识别</option><option value="text">文本 · 多行合并</option>
           <option value="lines">文本 · 每行一条</option><option value="jsonl">JSON Lines</option>
           <option value="array">JSON 数组</option><option value="xml">XML</option>
-          {presets.map(name=><option key={name} value={name}>{titles[name]||name}</option>)}
+          {presets.map(name=><option key={name} value={name}>{t(titles[name]||name)}</option>)}
           {file.rule.format==='evtx'&&<option value="evtx">Windows EVTX</option>}
         </select></label>
         <label>编码<select {...input('encoding')}>

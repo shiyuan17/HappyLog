@@ -8,6 +8,15 @@
 .ops-form{padding:12px 18px;overflow:auto;min-height:0}
 .ops-form pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;font:inherit}
 .ops-form :is(button,input,select){max-width:100%}
+.scenario-fields{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin-block:16px}
+.scenario-fields label:not(:last-child){display:grid;gap:4px;flex:1 1 220px;min-width:0}
+.scenario-fields input{min-width:0}
+.timeline-node{display:grid;grid-template-columns:108px minmax(0,1fr);align-items:start;width:100%;text-align:left;padding:12px 8px;white-space:normal;overflow-wrap:anywhere;border-bottom:1px solid var(--edge)}
+.timeline-node:hover,.timeline-node:focus-visible{background:var(--hover)}
+.timeline-node strong{color:var(--hl-color-action-text)}
+.timeline-node time,.timeline-node strong{font-variant-numeric:tabular-nums}
+.timeline-node b,.timeline-node small{display:block;margin-top:4px}
+.timeline-node small{color:var(--muted);font:12px/1.5 var(--mono)}
 .app .context-menu{max-height:calc(100vh - 12px);overflow:auto}
 .ops-badge{font-size:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:180px}
 .app .event[data-baseline=true]{box-shadow:inset 3px 0 var(--accent)}
