@@ -52,6 +52,10 @@ function decodeContainer(token){
 
 function prettyJson(raw){
   try{JSON.parse(raw)}catch{return raw}
+  return indentJson(raw)
+}
+
+function indentJson(raw){
   let depth=0,previous='',display=''
   const indent=()=>'\n'+'  '.repeat(depth)
   for(const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/g)){
@@ -68,7 +72,7 @@ function prettyJson(raw){
 }
 
 export function formattedPayload({header,body},depth=0){
-  const display=prettyJson(body)
+  const display=indentJson(body)
   const expanded=depth>=3?display:display.replace(/"(?:\\.|[^"\\])*"/g,(token,index)=>{
     const inner=decodeContainer(token)
     if(!inner||display[index+token.length]===':')return token
@@ -78,28 +82,60 @@ export function formattedPayload({header,body},depth=0){
   return header.trimEnd()+(header?'\n':'')+expanded
 }
 
-function PayloadBody({body,depth=0}){
-  const display=React.useMemo(()=>prettyJson(body),[body])
+const embeddedPageLines=200
+const eagerPreviewLimit=8
+
+function embeddedPages(display){
+  const pages=[]
+  let start=0,lines=0
+  for(let index=display.indexOf('\n');index!==-1;index=display.indexOf('\n',index+1)){
+    if(++lines<embeddedPageLines)continue
+    pages.push(display.slice(start,index+1))
+    start=index+1
+    lines=0
+  }
+  if(start<display.length)pages.push(display.slice(start))
+  return pages
+}
+
+const PayloadBody=React.memo(function PayloadBody({body,depth=0}){
+  const [limit,setLimit]=React.useState(1)
+  const pages=React.useMemo(()=>{
+    const display=indentJson(body)
+    return depth?embeddedPages(display):[display]
+  },[body,depth])
+  return <>
+    {pages.slice(0,limit).map((display,index)=><PayloadPage key={index} display={display} depth={depth}/>)}
+    {limit<pages.length&&<button className="btn" onClick={()=>setLimit(limit+1)}>加载更多（剩余 {pages.length-limit} 页）</button>}
+  </>
+})
+
+const PayloadPage=React.memo(function PayloadPage({display,depth}){
   const parts=[]
-  let offset=0
+  let offset=0,previews=0
   if(depth<3)for(const match of display.matchAll(/"(?:\\.|[^"\\])*"/g)){
-    const inner=decodeContainer(match[0])
-    if(!inner||display[match.index+match[0].length]===':')continue
-    const start=display.lastIndexOf('\n',match.index)+1
     const end=match.index+match[0].length
+    if(display[end]===':')continue
+    const inner=decodeContainer(match[0])
+    if(!inner)continue
+    const start=display.lastIndexOf('\n',match.index)+1
+    const eager=previews<eagerPreviewLimit&&inner.text.length<=1024&&inner.count<=32
+    if(eager)previews++
     parts.push(<React.Fragment key={offset}>{markedSyntax(display.slice(offset,start),null,'json')}</React.Fragment>)
-    parts.push(<NestedBody key={end} inner={inner} label={display.slice(start,match.index)} depth={depth}/>)
+    parts.push(<NestedBody key={end} inner={inner} label={display.slice(start,match.index)} depth={depth} eager={eager}/>)
     offset=end+(display[end]===','?1:0)
     if(display[offset]==='\n')offset++
   }
   return <>{parts}{markedSyntax(display.slice(offset),null,'json')}</>
-}
+})
 
-function NestedBody({inner,label,depth}){
-  const [open,setOpen]=React.useState(depth===0&&inner.text.length<=16384&&inner.count<=100)
-  return <details className="embedded-json" open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary>{jsonTokens(label.trimStart())}内嵌 JSON · {inner.array?'数组':'对象'} ({inner.count})</summary>
-    {open&&<PayloadBody body={inner.text} depth={depth+1}/>}
+function NestedBody({inner,label,depth,eager}){
+  const initiallyOpen=depth===0&&inner.text.length<=16384&&inner.count<=100
+  const [mounted,setMounted]=React.useState(initiallyOpen||eager)
+  const mount=mounted?undefined:()=>setMounted(true)
+  return <details className="embedded-json" open={initiallyOpen}>
+    <summary onClick={mount}>{jsonTokens(label.trimStart())}内嵌 JSON · {inner.array?'数组':'对象'} ({inner.count})</summary>
+    {mounted&&<PayloadBody body={inner.text} depth={depth+1}/>}
   </details>
 }
 
@@ -267,7 +303,7 @@ export function FormattedPreview({raw,hint,marks,plain=false,payload}){
     <PayloadBody body={payload.body}/>
   </div>
   if(payload&&marks?.length){
-    const display=payload.header.trimEnd()+(payload.header?'\n':'')+prettyJson(payload.body)
+    const display=payload.header.trimEnd()+(payload.header?'\n':'')+indentJson(payload.body)
     const mapped=mapMarks(text,display,marks)
     return <pre className="formatted-preview" data-format="json">{markedSyntax(mapped===null?text:display,mapped??marks,'json')}</pre>
   }
