@@ -417,6 +417,51 @@ test('滚动缓存预读并校验版本，跨窗读取落后时只提交最后�
   expect(await page.evaluate(()=>window.bufferReads.some(read=>read.start>=300))).toBe(false)
 })
 
+test('多来源原文预读命中立即填充视口，校验后复制完整长行',async({page})=>{
+  await page.evaluate(async()=>{
+    const core=window.__TAURI__.core
+    const invoke=core.invoke
+    const [file]=(await invoke('status')).files
+    window.testFiles=Array.from({length:10},(_,index)=>({...file,id:index+1,count:40,done:true}))
+    window.fullLine='正文'.repeat(3000)+' END'
+    core.invoke=async(command,args)=>{
+      if(command!=='view_window')return invoke(command,args)
+      if(args.reuseEpoch){
+        await new Promise(resolve=>{window.validate=resolve})
+        return {reuse:true}
+      }
+      const rows=await invoke(command,args)
+      if(!args.rawList||!args.buffered){
+        if(args.limit===1&&args.start===39)rows[0]={...rows[0],raw:window.fullLine}
+        return rows
+      }
+      if(args.limit>64)window.warmed=args.limit
+      return {start:args.start,pageEpoch:[1,0],rows:rows.map(row=>({
+        ...row,raw:row.line===40?window.fullLine.slice(0,2048):row.raw,
+        message:undefined,partial:true,detailIndex:row.line-1,previewOnly:row.line===40
+      }))}
+    }
+  })
+  await page.waitForFunction(()=>window.calls.some(call=>call.command==='view_window'&&call.args.ids.length===10))
+  await workspaceMenu(page,'view','原文')
+  const list=page.locator('.virtual-list')
+  await expect(list.locator('[data-key="1-40"] .truncated')).toHaveCount(1)
+  await list.evaluate(node=>{node.scrollTop=21*32})
+  await page.waitForFunction(()=>window.warmed)
+  await list.evaluate(node=>{node.scrollTop=39*32})
+  await page.waitForFunction(()=>window.validate)
+  await expect(list).toHaveAttribute('aria-busy','true')
+  await expect(list.locator('[data-key="1-75"]')).toHaveCount(1)
+  const row=list.locator('[data-key="1-40"]')
+  await expect(row).toBeInViewport()
+  await expect(row).toHaveCSS('pointer-events','none')
+  await page.evaluate(()=>window.validate())
+  await expect(list).toHaveAttribute('aria-busy','false')
+  await row.click({button:'right'})
+  await page.getByRole('menuitem',{name:'复制整行',exact:true}).click()
+  await page.waitForFunction(()=>window.copied===window.fullLine)
+})
+
 for(const sources of [1,20]){
   test(`${sources===1?'索引中':'多来源'}连续拖动时只读取在途窗口和最终落点`,async({page})=>{
     const list=page.locator('.virtual-list')
@@ -442,6 +487,15 @@ for(const sources of [1,20]){
     await expect(list).toHaveAttribute('aria-rowcount','25673')
     await list.evaluate(node=>{node.scrollTop=5000*32})
     await page.waitForFunction(()=>!!window.releaseWindow)
+    await expect(page.locator('.scroll-position')).toBeVisible()
+    await expect(page.locator('.scroll-position')).toContainText(/5,?001/)
+    await expect(list).toHaveAttribute('data-held','')
+    expect(await list.evaluate(node=>{
+      const top=node.getBoundingClientRect().top
+      return node.firstElementChild.getBoundingClientRect().top<=top
+        &&node.lastElementChild.getBoundingClientRect().bottom>=top+node.clientHeight
+        &&getComputedStyle(node,'::after').backgroundImage==='none'
+    })).toBe(true)
     await list.evaluate(async node=>{
       for(const index of [10000,18000,13000,25673]){
         node.scrollTop=index*32
@@ -451,6 +505,8 @@ for(const sources of [1,20]){
     await page.evaluate(()=>window.releaseWindow())
     await expect(list).toHaveAttribute('aria-busy','false')
     await expect(list.locator('[data-key="1-25673"]')).toBeInViewport()
+    await expect(page.locator('.scroll-position')).toBeHidden()
+    await expect(list).not.toHaveAttribute('data-held','')
     await expect(page.locator('footer .window-status')).toHaveCount(0)
     expect(await page.evaluate(()=>window.reads)).toEqual([5000-16,25673-64])
   })

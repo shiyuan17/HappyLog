@@ -54,7 +54,17 @@ fn raw_windows_follow_file_order_and_mask_policy() {
             assert_eq!(masked(detail)[0], full[index]);
         }
     }
+    let first = library.raw_window(&ids, 0, 8).unwrap();
+    let page = first.buffered(None).unwrap();
+    let epoch = serde_json::from_value(page["pageEpoch"].clone()).unwrap();
+    assert_eq!(page["rows"][1]["previewOnly"], true);
+    let preview = page["rows"][1]["raw"].as_str().unwrap();
+    assert_eq!(preview.chars().count(), 2048);
+    assert!(!page.to_string().contains("private"));
+    let full = first.read().unwrap();
+    assert!(full[1]["raw"].as_str().unwrap().chars().count() > 2048);
     let old = library.raw_window(&ids, 0, 1).unwrap();
+    assert_eq!(old.buffered(Some(epoch)).unwrap()["reuse"], true);
     assert!(old.read().unwrap().to_string().contains("sample"));
     privacy_config(Some(PrivacyConfig {
         custom_keys: vec!["account".into()],
@@ -64,8 +74,13 @@ fn raw_windows_follow_file_order_and_mask_policy() {
     assert!(!library.current_raw_window(&old));
     assert!(old.read().is_err());
     let updated = library.raw_window(&ids, 0, 1).unwrap();
+    let fresh = updated.buffered(Some(epoch)).unwrap();
+    assert_ne!(fresh["pageEpoch"], page["pageEpoch"]);
+    assert!(!fresh.to_string().contains("sample"));
+    let current = serde_json::from_value(fresh["pageEpoch"].clone()).unwrap();
     assert!(!updated.read().unwrap().to_string().contains("sample"));
     fs::write(&paths[0], "short").unwrap();
+    assert!(updated.buffered(Some(current)).is_err());
     assert!(updated.read().is_err());
     let status = library.status();
     assert!(status["files"][0]["issue"].is_string());

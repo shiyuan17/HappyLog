@@ -255,10 +255,12 @@ dialog textarea{width:100%;min-width:0;resize:vertical;border:1px solid var(--bo
  .virtual-list::after{height:attr(data-after px, 0px)}
 }
 .window-status{display:inline-flex;align-items:center;gap:6px;color:var(--secondary);animation:show-query 150ms step-end}
-.virtual-list[aria-busy=true]>.event{pointer-events:none}
-.virtual-list[aria-busy=true]::before,.virtual-list[aria-busy=true]::after{
-  background:repeating-linear-gradient(0deg,transparent 0 calc(var(--row) - 1px),var(--edge) calc(var(--row) - 1px) var(--row));
-}
+.virtual-list[aria-busy=true]>.event,.virtual-list[data-held]>.event{pointer-events:none;user-select:none}
+.virtual-list[data-held]>.event{translate:0 var(--frame-offset);opacity:.54}
+.scroll-position{position:absolute;right:32px;top:50%;transform:translateY(-50%);z-index:3;pointer-events:none;
+  padding:6px 10px;background:var(--raised);border:1px solid var(--border);border-radius:6px;box-shadow:var(--hl-shadow-2);
+  color:var(--main);font-variant-numeric:tabular-nums;animation:show-query 150ms step-end}
+.virtual-list[data-held]+.scroll-position{animation:none}
 .overview-ruler{display:block;width:10px;flex:none;background:var(--side);position:relative;overflow:hidden;padding:0;cursor:crosshair}
 .overview-ruler i{position:absolute;left:0;width:100%;height:3px;background:var(--red)}
 .overview-ruler .pin{background:var(--blue);z-index:1;width:55%}

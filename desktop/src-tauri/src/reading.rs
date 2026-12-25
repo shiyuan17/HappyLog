@@ -2,9 +2,11 @@ use crate::{Library, Result, Source, privacy};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const CACHE_BYTES: usize = 4 << 20;
+static NEXT_INDEX: AtomicU64 = AtomicU64::new(1);
 
 struct Page {
     start: usize,
@@ -14,6 +16,7 @@ struct Page {
 }
 
 pub(super) struct Index {
+    generation: u64,
     ids: Vec<u32>,
     ends: Vec<(usize, Arc<Source>)>,
     pages: Mutex<VecDeque<Page>>,
@@ -48,6 +51,7 @@ impl Library {
                 return None;
             }
             *slot = Some(Arc::new(Index {
+                generation: NEXT_INDEX.fetch_add(1, Ordering::Relaxed),
                 ids: ids.to_vec(),
                 ends,
                 pages: Mutex::default(),
@@ -96,6 +100,30 @@ impl RawWindow {
     }
 
     pub fn read(&self) -> Result<Value> {
+        self.read_checked(None)
+    }
+
+    pub fn buffered(&self, reuse: Option<(u64, u64)>) -> Result<Value> {
+        let mut rows = self.read_checked(reuse)?;
+        if rows.is_null() {
+            return Ok(json!({"reuse":true}));
+        }
+        for row in rows.as_array_mut().unwrap() {
+            if let Some(raw) = row["raw"].as_str()
+                && raw.len() > 2048
+                && let Some((end, _)) = raw.char_indices().nth(2048)
+            {
+                row["raw"] = Value::String(raw[..end].to_owned());
+                row["previewOnly"] = Value::Bool(true);
+            }
+        }
+        let mut page = json!({"start":self.start,"pageEpoch":[self.index.generation,self.epoch]});
+        page["rows"] = rows;
+        self.check_epoch()?;
+        Ok(page)
+    }
+
+    fn read_checked(&self, reuse: Option<(u64, u64)>) -> Result<Value> {
         self.check_epoch()?;
         let ends = &self.index.ends;
         let first = ends.partition_point(|(end, _)| *end <= self.start);
@@ -104,6 +132,10 @@ impl RawWindow {
         let sources = &ends[first..(last + 1).min(ends.len())];
         for (_, source) in sources {
             source.check()?;
+        }
+        if reuse == Some((self.index.generation, self.epoch)) {
+            self.check_epoch()?;
+            return Ok(Value::Null);
         }
         let mut pages = self.index.pages.lock().unwrap();
         pages.retain(|page| page.epoch == self.epoch);

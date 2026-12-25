@@ -406,13 +406,6 @@ function App({settings,saveSettings}){
   const acrossDays=result?.bins?.length?day(result.origin)!==day(result.origin+(result.bins.length-1)*result.width):
     new Set(rows.filter(row=>row.stamp!=null).map(row=>day(row.stamp))).size>1
   const file=files.find(f=>f.id===current?.id)
-  const displayedRows=React.useMemo(()=>json?rows:rows.map((row,index)=>{
-    const base=baselineRow?.stamp??rows[index-1]?.stamp
-    return {...row,_origin:origins[row.id]?.name,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
-  }),[json,rows,baselineRow,origins])
-  const visibleRows=keyboardRows&&mode===0&&!wrap&&!detailsOpen&&!loading&&count>2*PAGE&&pageLimit<rows.length
-    &&!rows.some(row=>marks[keyOf(row)])&&rows.indexOf(current)<pageLimit
-    ?displayedRows.slice(0,pageLimit):displayedRows
   function updateSidebarWidth(value){
     const width=clampSidebar(value)
     setSidebarWidth(width)
@@ -683,13 +676,22 @@ function App({settings,saveSettings}){
   const bufferScope=JSON.stringify([revision,result?.token,chronological,count,listColumns,rawList,
     subset.map(file=>[file.id,file.count,file.done,file.cached,file.rule,file.issue,!!file.live])])
   const buffer=React.useMemo(()=>{
-    if(rawList||streams.length||subset.length>8||!count||!result&&subset.some(file=>!file.done))return null
+    if(streams.length||!count||!result&&subset.some(file=>!file.done))return null
     return result
       ?createWindowBuffer('query_window',{token:result.token,hit:null,columns:JSON.parse(listColumns)},count)
-      :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological},count)
+      :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological,rawList},count)
   },[bufferScope])
-  const preloadWindow=React.useMemo(()=>buffer&&((start,size,direction)=>
-    queueWindow(()=>buffer(start,size,direction,{warm:true}),true)),[buffer,queueWindow])
+  const preloadWindow=React.useMemo(()=>buffer&&((start,size,direction,ahead)=>
+    queueWindow(()=>buffer.load(start,size,direction,{warm:true,ahead}),true)),[buffer,queueWindow])
+  const scrollPreview=loading&&scrollTarget?.start===start&&scrollTarget.scope===bufferScope&&scrollTarget.preview
+  const frame=scrollPreview||rows
+  const displayedRows=React.useMemo(()=>json?frame:frame.map((row,index)=>{
+    const base=baselineRow?.stamp??frame[index-1]?.stamp
+    return {...row,_origin:origins[row.id]?.name,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
+  }),[json,frame,baselineRow,origins])
+  const visibleRows=keyboardRows&&mode===0&&!wrap&&!detailsOpen&&!loading&&count>2*PAGE&&pageLimit<rows.length
+    &&!rows.some(row=>marks[keyOf(row)])&&rows.indexOf(current)<pageLimit
+    ?displayedRows.slice(0,pageLimit):displayedRows
   useEffect(()=>{
     if(follow)setStart(Math.max(0,Math.floor((count-1)/PAGE)*PAGE))
     else if(start>=count&&start>0)setStart(0)
@@ -754,7 +756,8 @@ function App({settings,saveSettings}){
     const isCurrent=()=>!stale&&scrollRequest.current===scroll
     function read(){
       if(!isCurrent())return null
-      if(buffered&&buffer)return buffer(start,limit,scroll.direction,scroll)
+      if(buffered&&buffer)return buffer.load(start,limit,scroll.direction,scroll)
+      if(rawList&&buffer)return buffer.load(start,limit,1,{fast:true})
       return result?invokeWindow('query_window',args)
         :invokeWindow('view_window',{ids:subset.map(file=>file.id),start,limit,chronological,rawList})
     }
@@ -885,6 +888,8 @@ function App({settings,saveSettings}){
     const repeated=!!pendingPage.current
     pendingPage.current=null
     if(pos===start)return
+    scrollRequest.current=null
+    setLoading(false)
     if(streams.length)hold()
     const direction=Math.abs(pos-origin)===PAGE?Math.sign(pos-origin):0
     if(direction&&index!=null&&pageScope&&!restored.current&&!loading){
@@ -905,6 +910,8 @@ function App({settings,saveSettings}){
         prefetchPage(pos+direction*PAGE,data)
         committedPage.current={scope:pageScope,start:pos,rows:next}
         pageFocus.current={start:pos,key:keyOf(target)}
+        scrollRequest.current=null
+        setLoading(false)
         scrolling.current=false
         const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
         const viewport=list.current?.clientHeight
@@ -1260,14 +1267,14 @@ function App({settings,saveSettings}){
                 onLostPointerCapture={()=>{resizeColumn.current=null}}/>
             </button>)}
         </div></div>}
-        <VirtualList {...{rows,start,count,compact,overview,marks,follow,loading}} onPreload={preloadWindow} header={mode===0?tableHeader:null}
+        <VirtualList rows={frame} preview={scrollPreview} {...{start,count,compact,overview,marks,follow,loading}} onPreload={preloadWindow} header={mode===0?tableHeader:null}
           layoutKey={JSON.stringify([mode,wrap,compact,preset,summaryLayout])} dynamic={wrap||mode!==0}
-          deferred={rows.length-visibleRows.length} expandPage={expandPage}
+          deferred={frame.length-visibleRows.length} expandPage={expandPage}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
-          onWindow={(next,size,direction,fast)=>{
+          onWindow={(next,size,direction,fast,ahead)=>{
             if(!detailsOpen)clearPick(true)
             pageFocus.current=null
-            scrollRequest.current={start:next,size,direction,fast,scope:bufferScope}
+            scrollRequest.current={start:next,size,direction,fast,ahead,scope:bufferScope,preview:buffer?.peek(next,size)}
             scrolling.current=true;requestScroll(scrollRequest.current);setLoading(true);setJumping(0);setStart(next)
           }}
           className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>

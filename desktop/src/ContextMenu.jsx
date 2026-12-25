@@ -3,6 +3,7 @@ import React,{useLayoutEffect,useRef} from 'react'
 import {cellValue} from './Events'
 import {copyToClipboard} from './Tools'
 import {useT} from './i18n'
+import {invokeWindow} from './VirtualList'
 
 export default function ContextMenu({x,y,row={},field,json,extra,close,filter,range,baseline,clear,bookmark,hide,notify,actions,selection,includeText,excludeText,findText,highlight,searchTab}){
   const ref=useRef(null)
@@ -33,6 +34,14 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
     items[(items.indexOf(document.activeElement)+(event.key==='ArrowUp'?-1:1)+items.length)%items.length].focus()
   }
   async function copy(text){notify(translate(await copyToClipboard(String(text))?'已复制':'复制失败'))}
+  async function copyRow(){
+    if(!row.previewOnly)return copy(row.raw)
+    try{
+      const [full]=await invokeWindow('view_window',{ids:[row.id],start:row.detailIndex,limit:1,chronological:false})
+      if(full?.id!==row.id||full.line!==row.line||full.partial)throw Error('记录位置失效，请重新查询')
+      await copy(full.raw)
+    }catch(reason){notify(String(reason))}
+  }
   const timed=row.stamp!=null
   function filterItem(group,title,explicit){
     const action=target&&(()=>filter(group,key,target))
@@ -56,7 +65,7 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
     [translate('设为 Δt 基准行'),timed&&!json&&baseline],[translate('清除 Δt 基准'),clear],
     ...(field?[['复制单元格',value!=null&&(()=>copy(value)),true]]:[]),
     ...(hide?[['隐藏此列',hide]]:[]),
-    ['复制整行',()=>copy(row.raw),!field],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),
+    ['复制整行',copyRow,!field],...(row.trace?[['复制 Trace ID',()=>copy(row.trace)]]:[]),
     ['添加或移除书签',bookmark],...(extra?.(value)??[])
   ]
   return <div ref={ref} className="context-menu" role="menu" onKeyDown={navigate}>

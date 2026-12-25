@@ -735,7 +735,7 @@ impl Library {
             return Ok(false);
         }
         let output = output.lock().unwrap();
-        if output.live.is_some() || output.sources.len() > 8 {
+        if output.live.is_some() {
             return Ok(false);
         }
         for source in &output.sources {

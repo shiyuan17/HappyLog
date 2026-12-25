@@ -1054,14 +1054,16 @@ impl Library {
         reuse: Option<(u64, u64)>,
     ) -> Result<Value> {
         let epoch = privacy::generation();
-        let stable = ids.len() <= 8
-            && ids.iter().all(|id| {
-                self.sources.iter().any(|source| {
-                    source.id == *id
-                        && source.snapshot.is_none()
-                        && source.check().is_ok()
-                        && source.progress.lock().unwrap().done
-                })
+        let selected: std::collections::HashSet<_> = ids.iter().copied().collect();
+        let mut sources = self
+            .sources
+            .iter()
+            .filter(|source| selected.contains(&source.id));
+        let stable = sources.clone().count() == ids.len()
+            && sources.all(|source| {
+                source.snapshot.is_none()
+                    && source.progress.lock().unwrap().done
+                    && source.check().is_ok()
             });
         if stable && reuse == Some((0, epoch)) && epoch == privacy::generation() {
             return Ok(json!({"reuse":true}));
