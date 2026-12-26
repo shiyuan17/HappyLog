@@ -270,7 +270,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     }else if(!draft.text&&!applied.text&&!edits)setApplied({...applied,field})
     else update({field})
   }
-  return {applied,draft,scope,update,changeScope,clearField,composition:{
+  return {applied,draft,scope,update,live:files.some(file=>file.live),changeScope,clearField,composition:{
     onCompositionStart:()=>{composing.current=true;unschedule()},
     onCompositionEnd:()=>{composing.current=false;update({},350)}
   },restoreTab:(rows,changes)=>{setHistory(rows);pendingEdits.current=changes},edits,setEdits,previous,history,clearHistory:()=>setHistory([]),restore:(options,clearHistory=true)=>{restore.current=options;if(clearHistory)setHistory([])},result:active,choices,progress,error,hit,setHit,submit,cancel,sort,toggle,clearLevels,chips,
@@ -611,7 +611,50 @@ function SearchScope({field,knownFields,open,onOpenChange,change}){
     </Popover.Portal>
   </Popover.Root>
 }
-export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,setMode,chart,setChart,view,zone,openRules,sampleFields}){
+export function useChart(search,focused,chart,setChart){
+  const [requested,setRequested]=useState(null)
+  const {result,progress}=search
+  const hasBins=!!result?.bins?.length
+  const showChart=!focused&&(search.canGenerate?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0)))
+  const generate=()=>search.submit(search.applied,false,true)
+  function toggleChart(){
+    setChart(!showChart)
+    if(!showChart&&search.canGenerate){
+      setRequested(search.scope)
+      if(!progress)generate()
+    }
+  }
+  useEffect(()=>{if(result)setRequested(null)},[result])
+  return {showChart,toggleChart,generate,setChart,hasBins}
+}
+
+function FilterStrip({search,knownFields,http}){
+  const translate=useT()
+  const {result,applied,progress,draft,choices}=search
+  const levels=[...new Set([...Object.keys(result?.levels??{}),...applied.include.level??[],...applied.exclude.level??[]])]
+  const methods=http||knownFields.includes('method')||applied.include.method||applied.exclude.method
+  const classes=draft.httpClasses??[]
+  const status=methods||knownFields.includes('status')||knownFields.includes('StatusCode')||classes.length
+  if(!levels.length&&!methods&&!status&&!search.canGenerate)return null
+  return <div className="filter-strip">
+    <div className="legend" role="group" aria-label={translate('日志级别')}>
+      <strong>{translate('日志级别')}</strong>
+      <button disabled={!!progress} aria-pressed={!applied.include.level&&!applied.exclude.level} onClick={search.clearLevels}>{translate('全部')}</button>
+      {(levels.length?levels:commonLevels).map(level=><button disabled={!!progress} key={level} aria-pressed={!!applied.include.level?.includes(level)}
+        onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level}{result?.levels[level]!=null&&<small>{fmt(result.levels[level])}</small>}</button>)}
+    </div>
+    {methods&&<div role="group" aria-label={translate('请求方法')}><strong>{translate('请求方法')}</strong>
+      {[...new Set([...commonMethods,...choices.method??[],...applied.include.method??[]])].map(method=><button key={method} disabled={!!progress}
+        aria-pressed={!!applied.include.method?.includes(method)} onClick={()=>search.toggle('include','method',method)}>{method}</button>)}
+    </div>}
+    {!!status&&<div role="group" aria-label={translate('状态码')}><strong>{translate('状态码')}</strong>
+      {[2,3,4,5].map(code=><button key={code} disabled={!!progress} aria-pressed={classes.includes(code)}
+        onClick={()=>search.update({httpClasses:classes.includes(code)?classes.filter(value=>value!==code):[...classes,code]})}>{code}xx</button>)}
+    </div>}
+  </div>
+}
+
+export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,setMode,chart,view,zone,openRules,sampleFields,http}){
   const t=useT()
   const [metrics,setMetrics]=useState(false)
   const [expanded,setExpanded]=useState(false)
@@ -687,18 +730,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
     applyQuick(search,expression)
   }
   const pinnedExpression=(Object.hasOwn(quickTitles,pinned)||pinned==='server')&&quickExpression(pinned)
-  const hasBins=!!result?.bins?.length
-  const [requested,setRequested]=useState(null)
-  const showChart=!focused&&(search.canGenerate?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0)))
-  const generate=()=>submit(applied,false,true)
-  function toggleChart(){
-    setChart(!showChart)
-    if(!showChart&&search.canGenerate){
-      setRequested(search.scope)
-      if(!progress)generate()
-    }
-  }
-  useEffect(()=>{if(result)setRequested(null)},[result])
+  const {showChart,hasBins,generate,setChart}=chart
   const trends=metrics&&hasBins
   const analysis=useMetrics(result,showChart&&trends)
   const timeOpen=panel==='time'
@@ -728,9 +760,8 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
         </Popover.Root>
         <Popover.Root open={timeOpen} onOpenChange={changePanel('time')}>
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
-          <Popover.Portal container={wrap.current}><TimeRange filtered={search.filtered} sourceLast={search.sourceLast} zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range})}} close={()=>setPanel('')}/></Popover.Portal>
+          <Popover.Portal container={wrap.current}><TimeRange live={search.live} filtered={search.filtered} sourceLast={search.sourceLast} zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range,rolling:null})}} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
-        {!focused&&<button type="button" className="distribution-toggle" title={t('图表')} aria-expanded={showChart} onClick={toggleChart}><IconChartHistogram/><span>{t('图表')}</span></button>}
         <div className="reading-tabs">
           {['表格','原文','键值'].map((name,index)=><button key={name} type="button" aria-pressed={mode===index} onClick={()=>setMode(index)}>{t(name)}</button>)}
         </div>
@@ -798,16 +829,20 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
       <button className={trends||!hasBins?'push':''} title={t('收起图表')} onClick={()=>setChart(false)}><IconX/></button>
     </div>}
     {showChart&&trends&&<MetricsChart result={result} apply={apply} metrics={analysis}/>}
-    {showChart&&!trends&&<Timeline {...{search,result,expanded,openRules,generate}} key={result?.token} apply={range=>apply({range})}/>}
+    {showChart&&!trends&&<Timeline {...{search,result,expanded,openRules,generate}} key={result?.token} apply={range=>apply({range,rolling:null})}/>}
+    {!focused&&<FilterStrip {...{search,knownFields,http}}/>}
 
   </>
 }
 
-function TimeRange({sourceLast,filtered,apply,applied,result,close,zone}){
+function TimeRange({live,sourceLast,filtered,apply,applied,result,close,zone}){
   const t=useT()
   const [error,setError]=useState('')
   const origin=result?.bins?.length?result.origin:null
   const latest=result?.lastStamp??(origin!=null?origin+result.bins.length*result.width-1:null)
+  const [basis,choose]=useState(live?'now':filtered?'match':'log')
+  const logEnd=filtered?sourceLast:latest
+  const ends={log:logEnd,match:filtered?latest:null,now:Date.now()*1000}
   const until=latest==null?null:Math.ceil((latest+1)/1000)*1000
   const local=value=>value==null?'':day(value)+'T'+clock(value)
   const initialFrom=local(applied?.[0]??result?.firstStamp??origin)
@@ -826,11 +861,17 @@ function TimeRange({sourceLast,filtered,apply,applied,result,close,zone}){
     <form className="range" onSubmit={submit}>
     <div className="inline"><strong>{t('时间范围')}</strong><small className="push">{zone==='local'?t('本地时间'):zone}</small></div>
     {result?.firstStamp!=null&&latest!=null&&<small>{filtered?'当前匹配首末时间':t('日志首末时间')}<br/>{dateTime(result.firstStamp)} – {dateTime(latest)}</small>}
+    <label>{t('时间基准')}<select value={basis} onChange={event=>choose(event.target.value)}>
+      <option value="log" disabled={logEnd==null}>{t('日志末尾')}</option>
+      {filtered&&<option value="match" disabled={latest==null}>{t('当前匹配末尾')}</option>}
+      <option value="now">{t('当前时间')}</option>
+    </select></label>
+    <small>{ends[basis]==null?t('暂无时间统计，请选择当前时间或手动填写'):t('截至')+' '+dateTime(ends[basis])}</small>
     <div className="presets">
-    {latest!=null&&[15,60].map(minutes=>
-      <button key={minutes} type="button" onClick={()=>apply([until-minutes*60000000,until])}>{filtered?'当前匹配末':'日志末'} {minutes} 分钟</button>)}
-    {filtered&&sourceLast!=null&&[15,60].map(minutes=><button key={'full-'+minutes} type="button" onClick={()=>apply([sourceLast+1-minutes*60000000,sourceLast+1])}>来源日志末 {minutes} 分钟</button>)}
-    {[15,60].map(minutes=><button key={'now-'+minutes} type="button" onClick={()=>{const now=Date.now()*1000;apply([now-minutes*60000000,now])}}>最近 {minutes} 分钟</button>)}
+    {[5,15,30,60].map(minutes=><button key={minutes} type="button" disabled={ends[basis]==null} onClick={()=>{
+      const end=basis==='now'?Date.now()*1000:ends[basis]+1
+      apply([end-minutes*60000000,end])
+    }}>{minutes} {t('分钟')}</button>)}
     </div>
     <label>{t('起点')} <input type="datetime-local" name="from" step="0.001" defaultValue={initialFrom} required/></label>
     <label>{t('终点（不含）')} <input type="datetime-local" name="to" step="0.001" defaultValue={initialTo} required/></label>
@@ -860,10 +901,6 @@ function Timeline({result,apply,search,expanded,openRules,generate}){
     return Math.min(bins.length-1,Math.max(0,Math.floor((event.clientX-box.left)*bins.length/box.width)))
   }
   return <section className={'timeline'+(expanded?' expanded':'')}>
-    <div className="legend">
-      {result&&<button disabled={!!search.progress} aria-pressed={!search.applied.include.level&&!search.applied.exclude.level} onClick={search.clearLevels}>全部</button>}
-      {Object.entries(result?.levels??{}).map(([level,value])=><button disabled={!!search.progress} key={level} aria-pressed={!!search.applied.include.level?.includes(level)} onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level} <small>{fmt(value)}</small></button>)}
-    </div>
     {!bins.length?<div className="bars empty-chart">
       {!result?(search.progress?<span role="status">{t('正在统计…')}</span>:<button onClick={generate}>{t('重新统计')}</button>):result.count?<span>无可用时间 {openRules&&<button onClick={openRules}>{t('解析规则')}</button>}</span>:'没有匹配记录'}
     </div>:<div className="bars" onPointerDown={event=>{

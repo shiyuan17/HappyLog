@@ -23,6 +23,8 @@ fn default_true() -> bool {
 #[serde(default)]
 pub struct PrivacyConfig {
     #[serde(default = "default_true")]
+    pub mask_reading: bool,
+    #[serde(default = "default_true")]
     pub mask_params: bool,
     pub phone: bool,
     pub email: bool,
@@ -36,6 +38,7 @@ pub struct PrivacyConfig {
 impl Default for PrivacyConfig {
     fn default() -> Self {
         Self {
+            mask_reading: false,
             mask_params: true,
             phone: false,
             email: false,
@@ -128,6 +131,29 @@ pub fn clean(text: &str) -> String {
 
 pub fn clean_strict(text: &str) -> String {
     POLICY.read().unwrap().strict.clean(text)
+}
+
+pub(crate) fn mask_reading() -> bool {
+    POLICY.read().unwrap().local.config.mask_reading
+}
+
+fn sanitize_value(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(sanitize_value),
+        Value::Object(fields) => fields.values_mut().for_each(sanitize_value),
+        Value::String(text) if text.chars().any(char::is_control) => *text = sanitize(text),
+        _ => {}
+    }
+}
+
+pub fn reading(mut value: Value) -> Value {
+    let policy = POLICY.read().unwrap().local.clone();
+    if policy.config.mask_reading {
+        policy.redact(&mut value, false, false);
+    } else {
+        sanitize_value(&mut value);
+    }
+    value
 }
 
 pub(crate) fn clean_slice(before: &str, text: &str, after: &str) -> String {
@@ -450,11 +476,14 @@ pub fn masked(mut value: Value) -> Value {
 }
 
 pub(crate) fn mask_raw_row(row: &mut Value) {
-    POLICY
-        .read()
-        .unwrap()
-        .local
-        .redact_value(row, false, false, true, 0);
+    let policy = POLICY.read().unwrap().local.clone();
+    if policy.config.mask_reading {
+        policy.redact_value(row, false, false, true, 0);
+    } else {
+        row.as_object_mut().unwrap().remove("message");
+        row.as_object_mut().unwrap().remove("fields");
+        sanitize_value(row);
+    }
     row["fields"] = serde_json::json!({});
 }
 

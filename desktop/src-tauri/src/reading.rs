@@ -197,3 +197,169 @@ impl RawWindow {
         Ok(result)
     }
 }
+
+pub struct ReaderView {
+    sources: Vec<Arc<Source>>,
+    instance: Arc<()>,
+    epoch: u64,
+}
+impl Library {
+    pub fn reader_view(&self, ids: &[u32]) -> ReaderView {
+        ReaderView {
+            sources: self.selected_sources(ids),
+            instance: self.instance.clone(),
+            epoch: privacy::generation(),
+        }
+    }
+    pub fn current_reader_view(&self, view: &ReaderView) -> bool {
+        view.epoch == privacy::generation()
+            && Arc::ptr_eq(&self.instance, &view.instance)
+            && view
+                .sources
+                .iter()
+                .all(|old| self.sources.iter().any(|s| Arc::ptr_eq(old, s)))
+    }
+}
+impl ReaderView {
+    pub fn read(
+        &self,
+        start: usize,
+        limit: usize,
+        chronological: bool,
+        buffered: bool,
+        reuse: Option<(u64, u64)>,
+        kv: bool,
+    ) -> Result<Value> {
+        let stable = buffered
+            && !self.sources.is_empty()
+            && self.sources.iter().all(|s| {
+                s.snapshot.is_none() && s.progress.lock().unwrap().done && s.check().is_ok()
+            });
+        if stable && reuse == Some((0, self.epoch)) {
+            return Ok(json!({"reuse":true}));
+        }
+        let mut rows = privacy::reading(Library::view_sources(
+            self.sources.clone(),
+            start,
+            limit,
+            chronological,
+        )?);
+        if kv {
+            for (i, row) in rows.as_array_mut().unwrap().iter_mut().enumerate() {
+                compact_fields(row, None);
+                row["viewRank"] = json!(start + i);
+            }
+        }
+        if !buffered {
+            return Ok(rows);
+        }
+        let mut page = json!({"start":start});
+        page["rows"] = rows;
+        if stable {
+            page["pageEpoch"] = json!([0, self.epoch]);
+        }
+        Ok(page)
+    }
+}
+
+pub(crate) fn compact_fields(row: &mut Value, pattern: Option<&regex::Regex>) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let Some(fields) = row["fields"].as_object_mut() else {
+        return;
+    };
+    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut candidates = Vec::new();
+    let mut omitted = 0;
+    for (key, value) in std::mem::take(fields) {
+        let text = value.as_str().unwrap_or_default();
+        let hit = pattern.is_some_and(|re| re.is_match(text));
+        if let Some(idx) = key.find(['.', '['])
+            && idx > 0
+        {
+            let child = key[idx..]
+                .trim_start_matches('.')
+                .split_inclusive(['.', ']'])
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('.');
+            groups
+                .entry(key[..idx].to_owned())
+                .or_default()
+                .insert(child.to_owned());
+            if !hit {
+                continue;
+            }
+        }
+        let priority = match key.to_ascii_lowercase().replace(['_', '-'], "").as_str() {
+            "timestamp" | "@timestamp" | "time" | "datetime" => 1,
+            "level" | "severity" | "loglevel" => 2,
+            "method" | "requestmethod" => 3,
+            "path" | "url" | "route" | "uri" => 4,
+            "status" | "statuscode" | "httpstatus" => 5,
+            "ms" | "duration" | "durationms" | "elapsed" | "elapsedms" | "latencyms" => 6,
+            "trace" | "traceid" | "requestid" | "spanid" | "id" => 7,
+            "message" | "msg" | "info" => 8,
+            _ => 9,
+        };
+        candidates.push((
+            if hit {
+                0
+            } else if text.is_empty() || text == "null" {
+                10
+            } else {
+                priority
+            },
+            key,
+            value,
+        ));
+    }
+    candidates.sort_by_key(|entry| entry.0);
+    for (_, key, value) in candidates {
+        if fields.len() >= 16 {
+            omitted += 1;
+            continue;
+        }
+        fields.insert(key, value);
+    }
+    let mut summaries = Vec::new();
+    for (key, entries) in groups {
+        if summaries.len() >= 6 {
+            omitted += 1;
+            continue;
+        }
+        summaries.push(json!([
+            key,
+            entries.len(),
+            entries.iter().all(|s| s.starts_with('['))
+        ]));
+    }
+    row["kvGroups"] = Value::Array(summaries);
+    row["kvMore"] = json!(omitted);
+    row["partial"] = json!(true);
+    for key in ["raw", "message"] {
+        if let Some(text) = row[key].as_str()
+            && let Some((end, _)) = text.char_indices().nth(2048)
+        {
+            row[key] = Value::String(text[..end].to_owned());
+            row["previewOnly"] = Value::Bool(true);
+        }
+    }
+}
+
+#[test]
+fn key_value_summary_keeps_hits_and_counts_children() {
+    let mut row = json!({"raw":"x".repeat(5000),"message":"response","fields":{
+        "Data[0].key":"needle", "Data[0].value":"hide","Data[1].value":"hide",
+        "meta.count":"0","meta.ready":"false","level":"INFO","Time":"0","ok":"false"
+    }});
+    compact_fields(&mut row, Some(&regex::Regex::new("needle").unwrap()));
+    assert_eq!(
+        row["kvGroups"],
+        json!([["Data", 2, true], ["meta", 2, false]])
+    );
+    assert_eq!(row["fields"]["Data[0].key"], "needle");
+    assert_eq!(row["fields"]["ok"], "false");
+    assert_eq!(row["fields"]["Time"], "0");
+    assert_eq!(row["previewOnly"], true);
+    assert!(!row.to_string().contains("hide"));
+}

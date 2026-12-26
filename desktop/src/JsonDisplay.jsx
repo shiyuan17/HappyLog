@@ -5,16 +5,21 @@ import {copyToClipboard} from './Tools'
 
 export function fieldTone(key,value){
   const field=key.toLowerCase().replace(/[_-]/g,'')
+  if(value==null||value===''||value==='null')return 'json-null'
+  if(/^(time|ts|@?timestamp|datetime)$/.test(field)&&/\d\d:\d\d|\d{10}/.test(value))return 'log-time'
+  if(/^(method|requestmethod)$/.test(field))return 'log-method'
+  if(/^(url|path|uri|route|target)$/.test(field))return 'log-path'
   if(/^(level|severity|loglevel)$/.test(field)&&/^(info|error|fatal|warn|debug|trace)$/i.test(value))return String(value).toUpperCase()
   if(/^(rootcause(type)?|exception(type)?|error(code)?|vendorcode|sqlstate)$/.test(field))return 'json-error'
-  if(/^(trace(id)?|requestid|spanid)$/.test(field))return 'json-id'
-  if(/^(status(code)?|httpstatus)$/.test(field))return value>=500?'ERROR':value>=400?'WARN':''
+  if(field==='id'&&/^\d+$/.test(value))return 'json-number'
+  if(/^(trace(id)?|id|requestid|spanid|userid|correlationid|ip|clientip|remoteaddr)$/.test(field))return 'json-id'
+  if(/^(status(code)?|httpstatus)$/.test(field)&&/^[2-5]\d\d$/.test(value))return ['http-ok','INFO','WARN','ERROR'][Math.floor(Number(value)/100)-2]
   if(/^(duration(ms)?|latencyms|elapsedms)$/.test(field)&&/^\d+(\.\d+)?(ms|s)?$/.test(value)){
     const duration=parseFloat(value)*(/[\d]s$/.test(value)?1000:1)
     return duration>=3000?'ERROR':duration>=1000?'WARN':''
   }
   if(/^(message|msg)$/.test(field))return 'json-message'
-  return ''
+  return /^-?\d+(?:\.\d+)?$/.test(value)?'json-number':''
 }
 
 export function jsonTokens(text){

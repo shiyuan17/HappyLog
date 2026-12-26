@@ -44,6 +44,15 @@ fn completion_projection_and_masked_cache_follow_the_snapshot() {
         serde_json::from_value::<(u64, u64)>(page["pageEpoch"].clone()).unwrap()
     };
     let epoch = page_epoch(&library);
+    let request = library.reader_query(2).unwrap();
+    let local = request.read(0, 64, None, None, None, true).unwrap();
+    assert_eq!(local["rows"][0]["fields"]["token"], "private");
+    assert_eq!(local["rows"][0]["partial"], true);
+    assert!(library.current_reader_query(&request));
+    let view = library.reader_view(&ids);
+    let rows = view.read(0, 64, false, false, None, true).unwrap();
+    assert_eq!(rows[1]["viewRank"], 1);
+    assert_eq!(rows[1]["fields"]["token"], "private");
     let full = library.buffered_window(2, 0, 192, None, None).unwrap();
     assert_eq!(full["pageEpoch"], json!(epoch));
     assert_eq!(full["rows"][0]["fields"]["note"], "first");
@@ -59,11 +68,21 @@ fn completion_projection_and_masked_cache_follow_the_snapshot() {
     assert!(library.validate_prefetched(2, epoch).unwrap());
     assert!(!library.validate_prefetched(1, epoch).unwrap());
     privacy_config(Some(PrivacyConfig {
+        mask_reading: true,
         custom_keys: vec!["account".into()],
         ..Default::default()
     }))
     .unwrap();
     assert!(!library.validate_prefetched(2, epoch).unwrap());
+    assert!(!library.current_reader_view(&view));
+    assert!(!library.current_reader_query(&request));
+    let protected = library
+        .reader_query(2)
+        .unwrap()
+        .read(0, 64, None, None, Some(epoch), true)
+        .unwrap();
+    assert_eq!(protected["rows"][0]["fields"]["token"], "••••");
+    assert_eq!(protected["rows"][0]["fields"]["account"], "••••");
     let fresh = library
         .buffered_view(&ids, 0, 64, false, Some(direct_epoch))
         .unwrap();

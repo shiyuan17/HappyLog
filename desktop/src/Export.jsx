@@ -18,14 +18,15 @@ export function Privacy({refresh}){
       const lines=list=>list.map(value=>value.trim()).filter(Boolean)
       const saved=await invoke('privacy_config',{config:{...config,custom_keys:lines(config.custom_keys),custom_patterns:lines(config.custom_patterns)}})
       setConfig(saved)
-      refresh()
+      refresh(saved)
       notify(t('脱敏设置已保存并生效'))
     }catch(reason){notify(String(reason))}
   }
   return <details className="privacy">
     <summary>{t('脱敏设置')}</summary>
     {config&&<>
-      <p>{t('内置凭据始终遮盖。应用后自动保存脱敏设置。脱敏证据包和排障报告始终遮盖参数与凭据。')}</p>
+      <label className="check"><input type="checkbox" checked={!!config.mask_reading} onChange={event=>setConfig({...config,mask_reading:event.target.checked})}/>{t('本机阅读脱敏')}</label>
+      <p>{t('关闭时，列表、详情和复制可能包含敏感原值。导出默认脱敏，AI、证据包和报告始终脱敏。')}</p>
       <label className="check"><input type="checkbox" checked={config.mask_params??true} onChange={event=>setConfig({...config,mask_params:event.target.checked})}/>{t('本机阅读时遮盖参数字段（params / bindings）')}</label>
       <div className="pair">{Object.entries({phone:'手机号',email:'邮箱',id_card:'身份证号',bank_card:'银行卡号',private_ip:'内网 IP'}).map(([key,title])=>
         <label className="check" key={key}><input type="checkbox" checked={config[key]} onChange={event=>setConfig({...config,[key]:event.target.checked})}/>{t(title)}</label>)}</div>
@@ -112,7 +113,7 @@ export default function Export({range,close,clear,refresh,pack}){
         </select></label>
         <h3>生成排障报告 · 全部匹配记录与书签（强制脱敏）</h3>
         <div className="lineup"><button className="btn" onClick={()=>report('md')}>Markdown 报告</button><button className="btn" onClick={()=>report('html')}>HTML 报告</button></div>
-        <Privacy refresh={()=>{refresh();retry(value=>value+1)}}/>
+        <Privacy refresh={config=>{refresh(config);retry(value=>value+1)}}/>
         {preview&&<>
           <h3>已固定 {preview.total.toLocaleString()} 条 · 首条脱敏预览</h3>
           <pre>{preview.first.raw.slice(0,800)}{preview.first.raw.length>800?'…':''}</pre>

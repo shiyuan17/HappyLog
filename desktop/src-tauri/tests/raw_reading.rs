@@ -29,6 +29,19 @@ fn raw_windows_follow_file_order_and_mask_policy() {
         assert!(begin.elapsed() < Duration::from_secs(20));
         thread::sleep(Duration::from_millis(5));
     }
+    let original = library.raw_window(&ids, 0, 1).unwrap();
+    assert!(
+        original.read().unwrap()[0]["raw"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+    privacy_config(Some(PrivacyConfig {
+        mask_reading: true,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert!(original.read().is_err());
     for start in [0, 1, 18, 19, 20, 37, 38, 500] {
         let window = library.raw_window(&ids, start, 8).unwrap();
         let full = masked(library.view_window(&ids, start, 8, false).unwrap());
@@ -67,6 +80,7 @@ fn raw_windows_follow_file_order_and_mask_policy() {
     assert_eq!(old.buffered(Some(epoch)).unwrap()["reuse"], true);
     assert!(old.read().unwrap().to_string().contains("sample"));
     privacy_config(Some(PrivacyConfig {
+        mask_reading: true,
         custom_keys: vec!["account".into()],
         ..Default::default()
     }))

@@ -13,13 +13,13 @@ import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArr
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
-import {initial,QuickLinks,SearchBar,useSearch,day,selectionFilter} from './Search'
+import {initial,QuickLinks,SearchBar,useSearch,useChart,day,selectionFilter} from './Search'
 import {Row,Detail,keyOf,useDetailSize} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
 import './style.css'
 import './search.css'
 import './workspace.css'
-import VirtualList,{invokeWindow,createWindowBuffer,createWindowQueue} from './VirtualList'
+import VirtualList,{invokeWindow,createWindowBuffer,createWindowQueue,payloadBytes,bufferBudget} from './VirtualList'
 import {useSelection,SelectionBar} from './Selection'
 import {summaryDefaults} from './JsonDisplay'
 import {HIGHLIGHT_COLORS,VIRTUAL_ROW_HEIGHT} from './tokens.js'
@@ -215,11 +215,16 @@ function App({settings,saveSettings}){
   const scrollRequest=useRef(null)
   const [queueWindow]=useState(createWindowQueue)
   const [scrollTarget,requestScroll]=useState(null)
+  const [readFailure,setReadFailure]=useState(null)
+  const lastPage=useRef(null)
+  const [retryRead,retry]=React.useReducer(attempt=>attempt+1,0)
   const resizeColumn=useRef(null)
   const draggingColumn=useRef(null)
   const [light,setLight]=useState(document.documentElement.dataset.theme!=='dark')
   const [compact,setCompact]=useState(true)
-  const [collapsed,setCollapsed]=useState(()=>localStorage.sidebarCollapsed==='true')
+  const [maskReading,setMaskReading]=useState(!!settings.privacy?.mask_reading)
+  useEffect(()=>setMaskReading(!!settings.privacy?.mask_reading),[settings])
+  const [collapsed,setCollapsed]=useState(()=>localStorage.sidebarCollapsed!=='false')
   const [drawer,setDrawer]=useState(false)
   function collapseSidebar(value){
     localStorage.sidebarCollapsed=String(value)
@@ -347,6 +352,10 @@ function App({settings,saveSettings}){
     pageFocus.current=null;setStart(0);setJumping(1);list.current?.scrollTo(0,0)
   },warn,!!range||!!bundle)
   const {result,applied,unavailable}=search
+  const chart=useChart(search,focus,reading.chartOpen,chartOpen=>{
+    localStorage.chartOpen=String(chartOpen)
+    patchReading({chartOpen})
+  })
   const columns=profile.ready?{service:profile.service,duration:profile.duration,trace:profile.trace,...result?.columns}:result?.columns??{service:true,trace:true,duration:true}
   const hits=applied.locate?result?.hits??0:0
   const canSplit=hits>0||Object.keys(marks).length>0
@@ -389,15 +398,18 @@ function App({settings,saveSettings}){
   const chronological=result?applied.sort==='time':subset.length>1&&subset.every(f=>f.cached)
   const batch=useSelection({rows,start,count,result,subset,revision,chronological,fields,json,origins,notify,marks,updateMarks,search})
   const current=rows.find(r=>keyOf(r)===selected)??(selectedSnapshot.current&&keyOf(selectedSnapshot.current)===selected?selectedSnapshot.current:null)
+  const kv=mode===2
   const listColumns=mode===0&&!json&&!streams.length?JSON.stringify(fields.map(([key])=>key)):null
   const [loadedDetail,setLoadedDetail]=useState(null)
   const detail=current?.partial&&loadedDetail?.origin===current?loadedDetail.row:current
   useEffect(()=>{
     setLoadedDetail(null)
     if(!detailsOpen||!current?.partial)return
-    if(current.detailIndex==null&&current.detailToken!==result?.token)return
+    if(current.detailIndex==null&&current.viewRank==null&&current.detailToken!==result?.token)return
     let stale=false
-    const request=current.detailIndex!=null
+    const request=current.viewRank!=null
+      ?invokeWindow('view_window',{ids:subset.map(file=>file.id),start:current.viewRank,limit:1,chronological}).then(rows=>({rows}))
+      :current.detailIndex!=null
       ?invokeWindow('view_window',{ids:[current.id],start:current.detailIndex,limit:1,chronological:false}).then(rows=>({rows}))
       :invokeWindow('query_window',{token:current.detailToken,start:current.detailRank,limit:1,hit:null})
     request
@@ -597,7 +609,7 @@ function App({settings,saveSettings}){
       const localMeta=Object.fromEntries(Object.entries(state.metadata??{}).filter(([key])=>ids.includes(+key)))
       setMetadata(localMeta);setGroup(state.group??null)
       const loaded={metadata:localMeta,
-        wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??(localStorage.sidebarCollapsed==='true'),mode:state.mode??1,
+        wrap:!!state.wrap,highlights:state.highlights??[],reading:readingState(state),compact:state.compact??true,collapsed:state.collapsed??(localStorage.sidebarCollapsed!=='false'),mode:state.mode??1,
         marks:Object.fromEntries(Object.entries(state.marks??{}).filter(([key])=>ids.includes(Number(key.split('-')[0])))),
         saved:(state.saved??[]).map(item=>({...item,query:{...initial,...item.query}})),
         sidebarWidth:clampSidebar(Number(state.sidebarWidth)||sidebarWidth)
@@ -680,13 +692,13 @@ function App({settings,saveSettings}){
   const pageScope=result&&listColumns&&subset.length<=8&&!unavailable
     ?JSON.stringify([signature,revision,listColumns]):null
   const rawList=mode===1&&!result&&!chronological&&!streams.length
-  const bufferScope=JSON.stringify([revision,result?.token,chronological,count,listColumns,rawList,
+  const bufferScope=JSON.stringify([revision,result?.token,chronological,count,listColumns,rawList,kv,
     subset.map(file=>[file.id,file.count,file.done,file.cached,file.rule,file.issue,!!file.live])])
   const buffer=React.useMemo(()=>{
     if(streams.length||!count||!result&&subset.some(file=>!file.done))return null
     return result
-      ?createWindowBuffer('query_window',{token:result.token,hit:null,columns:JSON.parse(listColumns)},count)
-      :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological,rawList},count)
+      ?createWindowBuffer('query_window',{token:result.token,hit:null,kv,columns:JSON.parse(listColumns)},count)
+      :createWindowBuffer('view_window',{ids:subset.map(file=>file.id),chronological,rawList,kv},count)
   },[bufferScope])
   const preloadWindow=React.useMemo(()=>buffer&&((start,size,direction,ahead)=>
     queueWindow(()=>buffer.load(start,size,direction,{warm:true,ahead}),true)),[buffer,queueWindow])
@@ -731,13 +743,13 @@ function App({settings,saveSettings}){
   function prefetchPage(ahead,data){
     adjacent.current=null
     if(!data.pageEpoch||ahead<0||ahead>=count||prefetchBusy.current
-      ||!data.rows.every(row=>row.raw?.length<=4096))return
+      ||payloadBytes(data.rows)>bufferBudget)return
     const slot={scope:pageScope,data:null}
     adjacent.current=slot
     prefetchBusy.current=true
     invokeWindow('query_window',{token:result.token,start:ahead,limit:PAGE,hit:null,columns:JSON.parse(listColumns)})
       .then(page=>{
-        if(adjacent.current===slot&&page.start===ahead&&page.pageEpoch&&page.rows.every(row=>row.raw?.length<=4096)){
+        if(adjacent.current===slot&&page.start===ahead&&page.pageEpoch&&payloadBytes(page.rows)<=bufferBudget){
           slot.data=page
         }
       }).catch(()=>{}).finally(()=>{prefetchBusy.current=false})
@@ -747,11 +759,12 @@ function App({settings,saveSettings}){
     let stale=false
     const committed=committedPage.current
     committedPage.current=null
-    if(pageScope&&committed?.scope===pageScope&&committed.start===start&&committed.rows===rows)return
+    if(committed?.scope===bufferScope&&committed.start===start&&committed.rows===rows)return
+    setReadFailure(null)
     adjacent.current=null
     const restore=restored.current
     if(restore&&!result)return
-    if(!count){restored.current=null;setRows([]);setLoading(false);return}
+    if(!count){scrollRequest.current=null;restored.current=null;lastPage.current=null;setRows([]);setLoading(false);return}
     if(restore&&restore.start<count&&restore.start!==start){setStart(restore.start);return}
     const hit=jumping&&applied.locate&&result?.hits?search.hit:null
     const scroll=scrollTarget===scrollRequest.current?scrollTarget:null
@@ -759,14 +772,14 @@ function App({settings,saveSettings}){
     const isScroll=scroll?.start===start&&hit==null
     const buffered=isScroll&&scroll.scope===bufferScope
     const limit=buffered?scroll.size:PAGE
-    const args=result&&{token:result.token,start,limit,hit,columns:JSON.parse(listColumns)}
+    const args=result&&{token:result.token,start,limit,hit,kv,columns:JSON.parse(listColumns)}
     const isCurrent=()=>!stale&&scrollRequest.current===scroll
     function read(){
       if(!isCurrent())return null
       if(buffered&&buffer)return buffer.load(start,limit,scroll.direction,scroll)
       if(rawList&&buffer)return buffer.load(start,limit,1,{fast:true})
       return result?invokeWindow('query_window',args)
-        :invokeWindow('view_window',{ids:subset.map(file=>file.id),start,limit,chronological,rawList})
+        :invokeWindow('view_window',{ids:subset.map(file=>file.id),start,limit,chronological,rawList,kv})
     }
     const request=queueWindow(read)
     request.then(data=>{
@@ -775,6 +788,7 @@ function App({settings,saveSettings}){
       setLoading(false)
       const next=result?queryRows(data):data
       setKeyboardRows(false)
+      lastPage.current={scope:bufferScope,start:data.start??start,rows:next}
       setRows(next)
       const matching=next.find(row=>keyOf(row)===selected)
       if(matching)selectedSnapshot.current=matching
@@ -799,11 +813,30 @@ function App({settings,saveSettings}){
       }
     }).catch(err=>{
       if(!isCurrent())return
-      scrollRequest.current=null
-      setLoading(false);setRows([]);warn(String(err))
+      stopReading(String(err))
     })
     return ()=>{stale=true}
-  },[signature,start,revision,search.hit,jumping,unavailable,listColumns,scrollTarget,rawList])
+  },[signature,start,revision,search.hit,jumping,unavailable,listColumns,scrollTarget,rawList,kv,retryRead])
+  function stopReading(error){
+    queueWindow.cancel()
+    scrollRequest.current=null
+    requestScroll(null)
+    setLoading(false)
+    const previous=lastPage.current
+    const restore=previous?.scope===bufferScope&&previous.rows===rows
+    if(restore){
+      committedPage.current=previous
+      setStart(previous.start)
+    }else setRows([])
+    if(error)setReadFailure({scope:bufferScope,start,error})
+  }
+  function privacyChanged(config){
+    queueWindow.cancel()
+    lastPage.current=adjacent.current=pendingPage.current=scrollRequest.current=null
+    requestScroll(null);setLoading(false);setContext(null);setTail(null);setBaselineRow(null)
+    clearPick();setRows([]);setRevision(value=>value+1)
+    if(config)setMaskReading(config.mask_reading)
+  }
   const lastSelection=useRef(null)
   useLayoutEffect(()=>{
     const changed=lastSelection.current!==selected
@@ -915,7 +948,7 @@ function App({settings,saveSettings}){
         const target=next.at(Math.min(index,next.length-1))
         if(data.start!==pos||!target)throw Error('记录位置失效，请重新查询')
         prefetchPage(pos+direction*PAGE,data)
-        committedPage.current={scope:pageScope,start:pos,rows:next}
+        lastPage.current=committedPage.current={scope:bufferScope,start:pos,rows:next}
         pageFocus.current={start:pos,key:keyOf(target)}
         scrollRequest.current=null
         setLoading(false)
@@ -1197,7 +1230,7 @@ function App({settings,saveSettings}){
             <button className="btn" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/>{t('导出')}</button>
             <button className="btn primary" onClick={()=>open('choose')}><IconFolderOpen/>{t('打开日志')}</button>
           </div>}
-          tabbar={tabbar} focused={focus} exit={focusReading}
+          tabbar={tabbar} focused={focus} exit={focusReading} chart={chart}
           analysis={<>
             <button disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}><IconChartBar/>{t('调用分析')}</button>
             <button disabled={!!search.progress||unavailable} onClick={panel('dedup')}><IconCopy/>{t('日志去重')}</button>
@@ -1222,7 +1255,7 @@ function App({settings,saveSettings}){
             <button onClick={panel('shortcuts')}><IconKeyboard/>{t('快捷键说明')}</button>
           </>}/>
         <SearchBar key={revision} {...{search,jump,findRef,saved}} sampleFields={availableJson} historyPanel={panel('queries')} zone={settings.timezone} openRules={subset.some(file=>!file.live)?()=>setRules(subset.find(file=>!file.live)):null}
-          focused={focus} mode={mode} setMode={setMode} chart={reading.chartOpen} setChart={chartOpen=>{localStorage.chartOpen=String(chartOpen);patchReading({chartOpen})}}
+          focused={focus} mode={mode} setMode={setMode} chart={chart} http={preset==='http'||rows.some(row=>row.fields?.method)}
           view={<><ViewMenu mode={mode} preset={preset} manual={reading.preset!=='auto'} choose={(index,key)=>{setMode(index);if(key)patchReading({preset:key})}}>
             {mode===0&&<button type="button" onClick={panel('columns')}><IconColumns/>{t(json?'JSON 字段设置':'表格列')}</button>}
             <button type="button" aria-pressed={compact} onClick={()=>setCompact(!compact)}><IconLineHeight/>{t('紧凑行高')}</button>
@@ -1296,7 +1329,10 @@ function App({settings,saveSettings}){
                 onLostPointerCapture={()=>{resizeColumn.current=null}}/>
             </button>)}
         </div></div>}
-        <VirtualList rows={frame} preview={scrollPreview} {...{start,count,compact,overview,marks,follow,loading}} onPreload={preloadWindow} header={mode===0?tableHeader:null}
+        {readFailure?.scope===bufferScope&&<div className="read-error" role="alert">{readFailure.error}
+          <button onClick={()=>{setStart(readFailure.start);retry()}}>{t('重试')}</button>
+        </div>}
+        <VirtualList onCancel={()=>stopReading()} rows={frame} preview={scrollPreview} {...{start,count,compact,overview,marks,follow,loading}} onPreload={preloadWindow} header={mode===0?tableHeader:null}
           layoutKey={JSON.stringify([mode,wrap,compact,preset,summaryLayout])} dynamic={wrap||mode!==0}
           deferred={frame.length-visibleRows.length} expandPage={expandPage}
           jump={position=>locate({kind:'position',position}).catch(reason=>warn(String(reason)))}
@@ -1312,7 +1348,7 @@ function App({settings,saveSettings}){
               event.preventDefault()
               const range=window.getSelection()
               const selection=range?.containsNode(event.currentTarget,true)?range.toString().trim():''
-              setContext({selection,batch:batch.has(start+i),json,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})
+              setContext({selection,batch:batch.has(start+i),json:json&&!kv,column:event.target.closest("[data-column]")?.dataset.column,x:event.clientX,y:event.clientY,row:r,field:event.target.closest("[data-field]")?.dataset.field})
             }}
             onClick={event=>{
               if(follow)hold()
@@ -1325,7 +1361,7 @@ function App({settings,saveSettings}){
               else pick(r,true,start+i)
             }} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(follow)hold();pick(r,true,start+i)}else move(e,i)}}/>)}
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
-            !rows.length&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button>
+            !rows.length&&!readFailure&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button>
               {applied.range&&<button onClick={()=>search.submit({...applied,range:null})}>扩大至全时段</button>}
               {subset.some(item=>!item.live)&&<button onClick={parseRules}>检查解析规则</button>}</>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
         </VirtualList>
@@ -1335,7 +1371,7 @@ function App({settings,saveSettings}){
           locate(local<0?{kind:'line',id:row.id,line:row.line}:{kind:'position',position:start+local}).catch(reason=>warn(String(reason)))
         }}/>}
         </div>
-        {detailsOpen&&detail&&file&&<Detail size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
+        {detailsOpen&&detail&&file&&<Detail maskReading={maskReading} size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
           onSelectionMenu={(event,selection)=>setContext({selection,x:event.clientX,y:event.clientY,actions:[]})}
           query={search.filtered?applied:null} r={detail} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
           actions={<>{tabs&&settings.ai?.enabled&&<button title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>}
@@ -1368,12 +1404,12 @@ function App({settings,saveSettings}){
       setRename(null)
     }}><input required name="title" defaultValue={rename.title} aria-label={t('标签页')}/><button className="btn primary">{t('确定')}</button></form></Panel>}
     {tool==='palette'&&<CommandPalette commands={commands} close={closeTool}/>}
-    {tool==='settings'&&<Settings settings={settings} save={saveSettings} close={closeTool} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}}/>}
+    {tool==='settings'&&<Settings settings={settings} save={saveSettings} close={closeTool} refresh={privacyChanged}/>}
     {tool==='recent'&&<Panel title={t('最近打开')} className="recent-panel" close={closeTool}>
       {recent.length?<RecentList {...recentProps} standalone/>:<p className="empty">{t('暂无最近打开记录')}</p>}
     </Panel>}
     {tool==='providers'&&<Providers close={closeTool} attached={async id=>{await refresh();focusSource(id);closeTool()}}/>}
-    {tool==='ai'&&<AiAssistant close={closeTool} settings={settings} configure={panel('settings')} sample={current?.raw??rows[0]?.raw??''}
+    {tool==='ai'&&<AiAssistant close={closeTool} settings={settings} configure={panel('settings')} sample={detail?.raw??rows[0]?.raw??''}
       apply={ruleSource&&!ruleSource.live?async rule=>{await change(ruleSource,'reload',rule);closeTool()}:null}
       filter={expression=>{search.submit({...initial,expression});closeTool()}}/>}
     {tool==='paste'&&<Panel title={t('粘贴日志')} close={()=>setTool('')}>
@@ -1442,7 +1478,7 @@ function App({settings,saveSettings}){
       setLayout={next=>{setSummaryLayout(next);localStorage.happylogSummaryFields=JSON.stringify(next)}} close={()=>setTool('')}/>
       :<ColumnPanel candidates={json?availableJson:undefined} layout={layout} resetOrder={baseLayouts[preset]} setLayout={setLayout} close={()=>setTool('')}/>)}
     {tool==='highlights'&&<Highlights rules={highlights} rows={rows} close={()=>setTool('')} onChange={setHighlights}/>}
-    {context&&<ContextMenu {...context}
+    {context&&<ContextMenu {...context} viewIds={subset.map(file=>file.id)} chronological={chronological}
       includeText={text=>search.submit(selectionFilter(applied,text))}
       excludeText={text=>search.submit(selectionFilter(applied,text,true))}
       findText={text=>findRef.current?.(text)} highlight={highlightSelection}
@@ -1451,6 +1487,7 @@ function App({settings,saveSettings}){
       const row=context.row
       const text=String(value??row.message??row.raw??'')
       return [
+        ...(kv&&context.field?[[t('加入表格'),()=>addColumn(context.field)]]:[]),
         ...(row.trace?[['仅查看本次请求',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line]})],
           ...(tabs?[['在新标签页查看',()=>setAnalysis({trace:row.trace,anchor:[row.id,row.line],openTab:true})]]:[])]:[]),
         ...(tabs&&!context.selection?[[t('在新标签页搜索'),text&&(()=>fork('关联搜索',{...initial,text},ops.ids))]]:[]),
@@ -1461,7 +1498,7 @@ function App({settings,saveSettings}){
     }} actions={context.batch?[
       ['复制选中原文',()=>batch.apply('raw')],['复制选中 JSON',()=>batch.apply('json')],['复制表格列',()=>batch.apply('columns')],
       ['添加书签',()=>batch.apply('add')],['移除书签',()=>batch.apply('remove')],['仅看选中',()=>batch.apply('only')],['导出选中',prepareExport]
-    ]:context.actions} hide={fields.length>1&&context.field?()=>{
+    ]:context.actions} hide={mode===0&&fields.length>1&&context.field?()=>{
       const key=context.column||context.field
       setLayout({...layout,hidden:[...layout.hidden,key]})
     }:null} close={()=>setContext(null)} notify={notify}
@@ -1487,7 +1524,7 @@ function App({settings,saveSettings}){
     {dragging&&<div className="drop-overlay" role="status">{t('释放以导入日志文件或文件夹')}</div>}
     {channels&&<Channels run={(...args)=>{setTool('');setDrawer(false);stream(...args)}} close={()=>setChannels(false)}/>}
     {bundle&&<Evidence entry={bundle} ops={ops} marks={marks} fault={baselineRow?.stamp} close={()=>setBundle(null)}/>}
-    {range&&<Export pack={()=>setBundle({...range,ranges:range.ranges??[],scope:range.selected||range.selectionCount?'selection':range.hits?'hits':'list'})} range={range} refresh={()=>{clearPick();setRows([]);setRevision(value=>value+1)}} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
+    {range&&<Export pack={()=>setBundle({...range,ranges:range.ranges??[],scope:range.selected||range.selectionCount?'selection':range.hits?'hits':'list'})} range={range} refresh={privacyChanged} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} affectsLineBoundaries={affectsLineBoundaries}
       bookmarkCount={id=>Object.keys(marks).filter(key=>key.startsWith(id+'-')).length} apply={(f,r)=>change(f,'reload',r)} close={()=>setRules(null)}/>}
     {analysis!==null&&<Analysis initial={analysis} files={files} scope={subset} query={applied} close={()=>setAnalysis(null)}/>}

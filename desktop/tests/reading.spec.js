@@ -39,7 +39,8 @@ test('窄窗保留已选条件入口，可展开和移除',async({page})=>{
   await start(page)
   await page.setViewportSize({width:731,height:600})
   await page.locator('.time-toggle').click()
-  await page.getByText('最近 15 分钟',{exact:true}).click()
+  await page.getByLabel('时间基准').selectOption('now')
+  await page.getByText('15 分钟',{exact:true}).click()
   const tags=page.locator('.tag-list .tag')
   const more=page.getByRole('button',{name:'已选条件'})
   await expect(tags).toBeVisible()
@@ -211,8 +212,27 @@ async function start(page,mixed=false){
   await menu(page,'view','自动选择预设')
   await expect(page.locator('.event').first()).toBeVisible()
 }
+test('顶栏收图后快捷条件仍可组合，键值保留字段操作',async({page})=>{
+  await start(page)
+  await expect(page.locator('.workspace-header .distribution-toggle')).toBeVisible()
+  const strip=page.locator('.filter-strip')
+  await strip.getByText('GET',{exact:true}).click()
+  await strip.getByText('POST',{exact:true}).click()
+  await strip.getByText('5xx',{exact:true}).click()
+  await expect.poll(()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').at(-1).args.query)).toMatchObject({
+    include:{method:['GET','POST']},expression:'(status >= 500 AND status < 600)'
+  })
+  await menu(page,'view','键值')
+  const row=page.locator('.event').first()
+  await expect(row.locator('.kv-group')).toHaveText('user {1}')
+  await expect(row.locator('.kv .ERROR')).toHaveText('504')
+  await row.locator('[data-field=path]').click({button:'right'})
+  await expect(page.getByRole('menuitem',{name:'加入表格'})).toBeVisible()
+})
 test('工作区侧栏、阅读方式、耗时条和专注状态',async({page})=>{
   await start(page)
+  await expect(page.locator('aside')).toBeHidden()
+  await sources(page,true)
   await expect(page.locator('.header-actions .primary')).toBeVisible()
   await expect(page.locator('.app')).toHaveCSS('background-color','rgb(255, 255, 255)')
   await page.locator('.reading-tabs').getByText('原文').click()
@@ -244,9 +264,10 @@ test('工作区侧栏、阅读方式、耗时条和专注状态',async({page})=>
 test('UI-01/04/06/10/14/18 · HTTP 表格密度、模式和详情',async({page})=>{
   await start(page)
   await expect(page.locator('.view-menu')).toContainText('HTTP')
-  await expect(page.locator('aside')).toBeVisible()
+  await expect(page.locator('aside')).toBeHidden()
   await expect(page.locator('.timeline')).toHaveCount(0)
   await expect(page.locator('.request-cell').nth(6)).toHaveText('Request received')
+  await expect(page.locator('.request-cell .log-path').first()).toHaveText('/api/orders/0')
   const dimensions=await page.evaluate(()=>{
     const rows=[...document.querySelectorAll('.event')].map(row=>row.getBoundingClientRect())
     const bottom=document.querySelector('.list').getBoundingClientRect().bottom

@@ -155,7 +155,7 @@ test('空进度和级别连续切换不会破坏界面',async({page})=>{
   await page.goto(server.resolvedUrls.local[0])
   await menu(page,'view','自动选择预设')
   await chart(page)
-  const strip=page.locator('.timeline .legend')
+  const strip=page.locator('.filter-strip .legend')
   await expect(strip).toBeVisible()
   await page.evaluate(async()=>{
     await document.fonts.ready
@@ -248,7 +248,7 @@ test('关键词、级别多选、空列和悬浮统计随查询同步',async({pa
   await input.fill('Document')
   await input.press('Enter')
   await chart(page)
-  const strip=page.locator('.timeline .legend')
+  const strip=page.locator('.filter-strip .legend')
   await strip.locator('.INFO').click()
   await expect(page.locator('.event')).toHaveCount(1)
   await expect(page.locator('.head button')).toHaveCount(3)
@@ -426,7 +426,7 @@ test('跨页方向键保持焦点，表格用本地时间',async({browser})=>{
   await page.goto(server.resolvedUrls.local[0])
   await menu(page,'view','自动选择预设')
   await chart(page)
-  await expect(page.locator('.timeline .legend .INFO')).toBeVisible()
+  await expect(page.locator('.filter-strip .legend .INFO')).toBeVisible()
   await expect(page.getByText('生成时间图和字段统计')).toHaveCount(0)
   await page.getByTitle('收起图表').click()
   await chart(page)
