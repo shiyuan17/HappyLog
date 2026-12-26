@@ -1,0 +1,48 @@
+name: Linux CLI
+on:
+  workflow_dispatch:
+  push:
+    paths: ['cli/**', 'desktop/src-tauri/**', 'phase1/src/**', '.github/workflows/linux-cli.yml']
+  pull_request:
+    paths: ['cli/**', 'desktop/src-tauri/**', 'phase1/src/**', '.github/workflows/linux-cli.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: cli
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+      - if: endsWith(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --target "$TARGET" -- -D warnings
+      - run: cargo test --locked --release --target "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - run: python3 tests/terminal.py "target/$TARGET/release/happylog"
+      - run: |
+          cp "target/$TARGET/release/happylog" .
+          sha256sum happylog > SHA256SUMS
+          tar -czf "happylog-$TARGET.tar.gz" happylog README.md SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: happylog-${{ matrix.target }}
+          path: cli/happylog-${{ matrix.target }}.tar.gz
