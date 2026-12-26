@@ -12,6 +12,7 @@ fn custom_and_optional_masks_are_atomic() {
     assert_eq!(event["raw"], "\x1b[31mERROR\x1b[0m token=•••• status=500");
     assert_eq!(event["fields"]["status"], "500");
     let config = PrivacyConfig {
+        mask_reading: true,
         mask_params: true,
         phone: true,
         email: true,

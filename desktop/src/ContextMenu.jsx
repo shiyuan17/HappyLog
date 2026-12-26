@@ -5,7 +5,7 @@ import {copyToClipboard} from './Tools'
 import {useT} from './i18n'
 import {invokeWindow} from './VirtualList'
 
-export default function ContextMenu({x,y,row={},field,json,extra,close,filter,range,baseline,clear,bookmark,hide,notify,actions,selection,includeText,excludeText,findText,highlight,searchTab}){
+export default function ContextMenu({viewIds,chronological,x,y,row={},field,json,extra,close,filter,range,baseline,clear,bookmark,hide,notify,actions,selection,includeText,excludeText,findText,highlight,searchTab}){
   const ref=useRef(null)
   const translate=useT()
   const value=field&&(json?jsonCell:cellValue)(row,field)
@@ -37,7 +37,9 @@ export default function ContextMenu({x,y,row={},field,json,extra,close,filter,ra
   async function copyRow(){
     if(!row.previewOnly)return copy(row.raw)
     try{
-      const [full]=await invokeWindow('view_window',{ids:[row.id],start:row.detailIndex,limit:1,chronological:false})
+      const [full]=row.detailToken!=null
+        ?(await invokeWindow('query_window',{token:row.detailToken,start:row.detailRank,limit:1,hit:null})).rows
+        :await invokeWindow('view_window',row.viewRank!=null?{ids:viewIds,start:row.viewRank,limit:1,chronological}:{ids:[row.id],start:row.detailIndex,limit:1,chronological:false})
       if(full?.id!==row.id||full.line!==row.line||full.partial)throw Error('记录位置失效，请重新查询')
       await copy(full.raw)
     }catch(reason){notify(String(reason))}

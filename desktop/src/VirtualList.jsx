@@ -26,36 +26,62 @@ export async function invokeWindow(command,args,prefetched=null){
       }
       if(Array.isArray(query?data?.rows:data))return data
     }catch(reason){
-      if(name===names.at(-1)||window.__TAURI__.window&&!/unknown|not found|not registered|unsupported|未注册|不存在|window/i.test(String(reason)))throw reason
+      if(name===names.at(-1)||!/(?:unknown|not found|not registered|unsupported|未注册|不存在|unexpected (?:command|invoke))/i.test(String(reason)))throw reason
     }
   }
   throw Error('无法读取记录窗口')
 }
 
 export function createWindowQueue(){
-  let busy=false,queued=null
-  async function run(job){
-    busy=true
-    try{job.resolve(await job.read())}
-    catch(reason){job.reject(reason)}
-    finally{
-      busy=false
+  let active=null,queued=null,warming=false
+  function run(job){
+    active=job
+    const finish=(callback,value)=>{
+      if(active!==job)return
+      clearTimeout(job.timer)
+      active=null
+      callback(value)
       const next=queued
       queued=null
       if(next)run(next)
     }
+    job.timer=setTimeout(()=>finish(job.reject,Error('读取超时')),10000)
+    Promise.resolve().then(job.read).then(data=>finish(job.resolve,data),err=>finish(job.reject,err))
   }
-  return (read,warm=false)=>new Promise((resolve,reject)=>{
-    const job={read,resolve,reject}
-    if(!busy)return run(job)
-    if(warm)return resolve()
+  function enqueue(read,warm=false){
+    if(warm){
+      if(active||warming)return Promise.resolve()
+      warming=true
+      return Promise.resolve().then(read).finally(()=>{warming=false})
+    }
+    return new Promise((resolve,reject)=>{
+      const job={read,resolve,reject}
+      if(!active)return run(job)
+      queued?.resolve(null)
+      queued=job
+    })
+  }
+  enqueue.cancel=()=>{
+    clearTimeout(active?.timer)
+    active?.resolve(null)
     queued?.resolve(null)
-    queued=job
-  })
+    active=queued=null
+  }
+  return enqueue
+}
+
+export const bufferBudget=4*1024*1024
+export function payloadBytes(value){
+  if(typeof value==='string')return 16+value.length*2
+  if(!value||typeof value!=='object')return 8
+  let bytes=32
+  for(const key in value)bytes+=16+key.length*2+payloadBytes(value[key])
+  return bytes
 }
 
 export function createWindowBuffer(command,base,count){
   const pages=[]
+  let ticket=0,lastStored=0
   const covers=(page,start,size)=>page.start<=start&&page.start+page.limit>=Math.min(count,start+size)
   const find=(start,size)=>pages.find(page=>covers(page,start,size))
   function peek(start,size){
@@ -72,13 +98,17 @@ export function createWindowBuffer(command,base,count){
     const back=direction<0?Math.max(0,limit-size-31):0
     const begin=exact?start:Math.max(0,Math.floor((start-back)/32)*32)
     const args={...base,start:begin,limit,buffered:true}
+    const id=++ticket
     const data=await invokeWindow(command,args,cached)
     const page=Array.isArray(data)?{start:begin,rows:data}:data
-    if(page!==cached){
+    if(page!==cached&&id>lastStored){
+      lastStored=id
       if(cached||pages.length&&String(pages[0].pageEpoch)!==String(page.pageEpoch))pages.length=0
-      if(page.pageEpoch&&page.rows.every(row=>row.raw?.length<=4096)){
-        pages.unshift({...page,limit:page.rows.length})
-        if(pages.length>6)pages.pop()
+      const bytes=page.pageEpoch&&payloadBytes(page.rows)
+      if(bytes&&bytes<=bufferBudget){
+        pages.unshift({...page,bytes,limit:page.rows.length})
+        let used=pages.reduce((sum,item)=>sum+item.bytes,0)
+        while(used>bufferBudget||pages.length>12)used-=pages.pop().bytes
       }
     }
     const offset=start-page.start
@@ -133,12 +163,18 @@ function viewportAnchor(list,start,stride,count){
   return {index:start+index,inset:offset-list.children[index].offsetTop}
 }
 
-export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,preview,follow,header,deferred=0,expandPage,layoutKey,dynamic,onPreload,...props}){
+export default function VirtualList({ref,children,rows,start,count,compact,overview,marks,jump,onWindow,loading,preview,follow,header,deferred=0,expandPage,layoutKey,dynamic,onPreload,onCancel,...props}){
   const translate=useT()
   const height=compact?VIRTUAL_ROW_HEIGHT.compact:VIRTUAL_ROW_HEIGHT.comfortable
   const virtual=count>64&&!follow
   const pending=useRef(null)
   const position=useRef(null)
+  const [slow,setSlow]=React.useState(false)
+  useLayoutEffect(()=>{
+    if(!loading){setSlow(false);return}
+    const timer=setTimeout(()=>setSlow(true),1000)
+    return ()=>clearTimeout(timer)
+  },[loading])
   const displayedStart=loading&&!preview&&pending.current?.next===start?pending.current.from:start
   const [estimate,setEstimate]=React.useState(null)
   const anchorRef=useRef(null)
@@ -183,7 +219,7 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const {next,size}=windowFor(anchor,direction)
     if(next===start&&(loading||size<=Math.max(64,rows.length)||pending.current?.size===size))return
     const list=ref.current
-    pending.current={from:pending.current?.from??displayedStart,next,size,anchor,maxScroll:list.scrollHeight-list.clientHeight}
+    pending.current={from:pending.current?.from??displayedStart,next,size,anchor,back:pending.current?.back??lastFrame.current,maxScroll:list.scrollHeight-list.clientHeight}
     lastScroll.current=list.scrollTop
     holdFrame(list,anchor)
     onWindow(next,size,direction,fast,ahead)
@@ -201,7 +237,7 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     else list.style.removeProperty('--frame-offset')
     list.toggleAttribute('data-held',!!shift)
     const index=anchor.index+1
-    position.current.textContent=`${translate('定位中')} · ${index.toLocaleString()} / ${count.toLocaleString()} · ${Math.round(index/count*100)}%`
+    position.current.textContent=translate('目标位置')+' · '+index.toLocaleString()+' / '+count.toLocaleString()
   }
   function restoreAnchor(list,anchor){
     const row=list.children[anchor.index-start]
@@ -241,6 +277,8 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
         requestWindow(anchor)
         return
       }
+    }else if(request?.from===start&&!follow){
+      list.scrollTop=request.back
     }else if(!follow){
       const previous=anchorRef.current
       if(!previous||previous.start!==start||!restoreAnchor(list,previous))list.scrollTop=top
@@ -258,10 +296,13 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
     const observer=new ResizeObserver(()=>{
       const previous=anchorRef.current
       if(previous?.start===start&&list.scrollTop===lastScroll.current)restoreAnchor(list,previous)
-      if(dynamic&&virtual&&estimate?.key!==layoutKey){
+      if(dynamic&&virtual){
         const last=list.lastElementChild
         const average=(last.offsetTop+last.offsetHeight-list.firstElementChild.offsetTop)/list.childElementCount
-        if(average>=height)setEstimate({key:layoutKey,height:Math.round(average)})
+        const current=estimate?.key===layoutKey?estimate.height:null
+        if(average>=height&&(!current||Math.abs(average-current)>current*.2&&estimate.start!==start)){
+          setEstimate({key:layoutKey,start,height:Math.round(current?current*.75+average*.25:average)})
+        }
       }
       ensureCoverage(list)
     })
@@ -312,6 +353,11 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
   }
   return <div className="virtual-shell">
     <div {...props} ref={ref} data-virtual-list="true" aria-rowcount={count} aria-busy={loading}
+      onFocusCapture={event=>{
+        const list=event.currentTarget
+        const row=event.target.closest('[data-key]')
+        if(row&&(row.offsetTop<list.scrollTop||row.offsetTop+row.offsetHeight>list.scrollTop+list.clientHeight))lastInput.current='key'
+      }}
       onKeyDownCapture={event=>{
         if(loading&&['Enter',' ','ArrowUp','ArrowDown'].includes(event.key)){
           event.preventDefault()
@@ -326,7 +372,9 @@ export default function VirtualList({ref,children,rows,start,count,compact,overv
       data-before={top} data-after={bottom}
       style={typedSpacers?undefined:{'--before':top+'px','--after':bottom+'px'}} onScroll={scroll}>{children}</div>
 
-    <span ref={position} className="scroll-position" hidden={!loading||!pending.current}/>
+    <div className="scroll-position" hidden={!loading||!pending.current||!slow}>
+      <span ref={position}/>{onCancel&&<button onClick={onCancel}>{translate('取消定位')}</button>}
+    </div>
     {overview&&<Overview {...{count,rows,marks,jump}} start={displayedStart}/>}
   </div>
 }

@@ -345,6 +345,8 @@ struct Job {
 #[cfg(test)]
 type Window = Box<dyn Fn(usize, usize) -> Vec<u64> + Send + Sync>;
 
+type PagePositions = (usize, Option<usize>, Vec<(usize, Mark, bool)>);
+
 pub(crate) struct Output {
     pub(crate) columns: Option<Arc<columnar::ColumnarResult>>,
     pub(crate) db: Connection,
@@ -803,45 +805,158 @@ impl Library {
         let mut page = output
             .page_limit(start, hit, limit.clamp(1, 512), true)
             .map_err(|error| error.to_string())?;
-        if let Some(visible) = visible {
+        decorate_window(&mut page, visible, output.pattern.as_ref());
+        Ok(page)
+    }
+
+    pub fn reader_query(&self, token: u64) -> Result<ReaderQuery> {
+        let (slot, output) = self
+            .queries
+            .iter()
+            .find_map(|q| {
+                let (active, output) = q.current.as_ref()?;
+                (*active == token).then_some((q, output))
+            })
+            .ok_or("结果已更新")?;
+        Ok(ReaderQuery {
+            snapshot: slot.snapshot,
+            output: output.clone(),
+            epoch: crate::privacy::generation(),
+        })
+    }
+
+    pub fn current_reader_query(&self, request: &ReaderQuery) -> bool {
+        request.epoch == crate::privacy::generation()
+            && self.queries.iter().any(|q| {
+                q.snapshot == request.snapshot
+                    && q.current
+                        .as_ref()
+                        .is_some_and(|(_, out)| Arc::ptr_eq(out, &request.output))
+            })
+    }
+}
+
+pub struct ReaderQuery {
+    output: Arc<Mutex<Output>>,
+    snapshot: u64,
+    epoch: u64,
+}
+
+impl ReaderQuery {
+    pub fn read(
+        &self,
+        start: usize,
+        limit: usize,
+        hit: Option<usize>,
+        columns: Option<&[String]>,
+        reuse: Option<(u64, u64)>,
+        kv: bool,
+    ) -> Result<Value> {
+        let output = self.output.lock().unwrap();
+        let epoch = (self.snapshot, self.epoch);
+        let stable = output.live.is_none();
+        if stable && hit.is_none() && reuse == Some(epoch) {
+            let sources = output.sources.clone();
+            drop(output);
+            for source in sources {
+                source.check()?;
+            }
+            return Ok(json!({"reuse":true}));
+        }
+        let limit = limit.clamp(1, 512);
+        let pattern = output.pattern.clone();
+        let mut page =
+            if stable && output.summary["profile"] != true && output.summary.get("stats").is_none()
+            {
+                let (start, focus, positions) = output
+                    .positions(start, hit, limit)
+                    .map_err(|err| err.to_string())?;
+                let sources = output.sources.clone();
+                let cache = output.cache.clone();
+                drop(output);
+                let rows = if crate::privacy::mask_reading()
+                    && let Some(cache) = cache
+                {
+                    cache
+                        .pages
+                        .read(&sources, positions, start)
+                        .map_err(|err| err.to_string())?
+                } else {
+                    let rows = page::read(&sources, positions).map_err(|err| err.to_string())?;
+                    crate::privacy::reading(Value::Array(rows))
+                        .as_array_mut()
+                        .map(std::mem::take)
+                        .unwrap()
+                };
+                page::response(rows, start, focus)
+            } else {
+                let page = output
+                    .page_limit(start, hit, limit, false)
+                    .map_err(|err| err.to_string())?;
+                drop(output);
+                crate::privacy::reading(page)
+            };
+        let visible = columns.map(|keys| {
+            keys.iter()
+                .map(String::as_str)
+                .chain(["method", "path"])
+                .collect()
+        });
+        if kv {
             for row in page["rows"].as_array_mut().unwrap() {
-                if let Some(fields) = row["fields"].as_object_mut() {
-                    let count = fields.len();
-                    fields.retain(|key, _| visible.contains(key.as_str()));
-                    if count != fields.len() {
-                        row["partial"] = json!(true);
-                    }
-                }
+                crate::reading::compact_fields(row, pattern.as_ref());
             }
         }
-        if let Some(regex) = &output.pattern {
-            let marks = |text: &str| {
-                regex
-                    .find_iter(text)
-                    .filter(|part| !part.is_empty())
-                    .take(200)
-                    .map(|part| [part.start(), part.end()])
-                    .collect::<Vec<_>>()
-            };
-            for row in page["rows"].as_array_mut().unwrap() {
-                if row["matched"] != true {
-                    continue;
-                }
-                row["marks"] = json!(marks(&crate::strip_ansi(row["raw"].as_str().unwrap())));
-                if row["message"] != row["raw"] {
-                    row["messageMarks"] = json!(marks(row["message"].as_str().unwrap()));
-                }
-                let mut fields = json!({});
-                for (name, value) in row["fields"].as_object().unwrap().iter().take(40) {
-                    let ranges = marks(value.as_str().unwrap());
-                    if !ranges.is_empty() {
-                        fields[name] = json!(ranges);
-                    }
-                }
-                row["fieldMarks"] = fields;
-            }
+        decorate_window(&mut page, visible.as_ref(), pattern.as_ref());
+        if stable && hit.is_none() && limit >= PAGE {
+            page["pageEpoch"] = json!(epoch);
         }
         Ok(page)
+    }
+}
+
+fn decorate_window(
+    page: &mut Value,
+    visible: Option<&std::collections::HashSet<&str>>,
+    pattern: Option<&regex::Regex>,
+) {
+    if let Some(visible) = visible {
+        for row in page["rows"].as_array_mut().unwrap() {
+            if let Some(fields) = row["fields"].as_object_mut() {
+                let count = fields.len();
+                fields.retain(|key, _| visible.contains(key.as_str()));
+                if count != fields.len() {
+                    row["partial"] = json!(true);
+                }
+            }
+        }
+    }
+    if let Some(regex) = pattern {
+        let marks = |text: &str| {
+            regex
+                .find_iter(text)
+                .filter(|part| !part.is_empty())
+                .take(200)
+                .map(|part| [part.start(), part.end()])
+                .collect::<Vec<_>>()
+        };
+        for row in page["rows"].as_array_mut().unwrap() {
+            if row["matched"] != true {
+                continue;
+            }
+            row["marks"] = json!(marks(&crate::strip_ansi(row["raw"].as_str().unwrap())));
+            if row["message"] != row["raw"] {
+                row["messageMarks"] = json!(marks(row["message"].as_str().unwrap()));
+            }
+            let mut fields = json!({});
+            for (name, value) in row["fields"].as_object().unwrap().iter().take(40) {
+                let ranges = marks(value.as_str().unwrap());
+                if !ranges.is_empty() {
+                    fields[name] = json!(ranges);
+                }
+            }
+            row["fieldMarks"] = fields;
+        }
     }
 }
 
@@ -1701,13 +1816,12 @@ impl Output {
     pub(crate) fn page(&self, start: usize, hit: Option<usize>) -> Fallible<Value> {
         self.page_limit(start, hit, PAGE, false)
     }
-    pub(crate) fn page_limit(
+    fn positions(
         &self,
         mut start: usize,
         hit: Option<usize>,
         limit: usize,
-        masked: bool,
-    ) -> Fallible<Value> {
+    ) -> Fallible<PagePositions> {
         let mut focus = None;
         if let Some(number) = hit {
             let position: usize = self.db.query_row(
@@ -1739,6 +1853,16 @@ impl Output {
                 .query_map(params![start.min(i64::MAX as usize), limit],position)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        Ok((start, focus, positions))
+    }
+    pub(crate) fn page_limit(
+        &self,
+        start: usize,
+        hit: Option<usize>,
+        limit: usize,
+        masked: bool,
+    ) -> Fallible<Value> {
+        let (start, focus, positions) = self.positions(start, hit, limit)?;
         if masked
             && self.live.is_none()
             && self.summary["profile"] != true

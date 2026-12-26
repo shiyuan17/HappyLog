@@ -17,8 +17,16 @@ export const keyOf = r=>r.id+'-'+r.line
 const lines = r=>r.line===r.end?r.line:r.line+'–'+r.end
 const time = r=>r.time.match(/\d\d:\d\d:\d\d(?:[.,]\d+)?/)?.[0]||r.time||'—'
 function highlight(text){
-  return text.split(/(\b(?:INFO|WARN|ERROR|FATAL|DEBUG|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN|DELETE|GET|POST|PUT|PATCH|2\d\d OK)\b)/g)
-    .map((part,index)=>index%2?<b className={part.startsWith('2')?'http-ok':part} key={index}>{part}</b>:part)
+  const token=/(\b(?:(?:\d{4}[-/]\d\d[-/]\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|INFO|WARN|ERROR|FATAL|DEBUG|TRACE|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN|DELETE|GET|POST|PUT|PATCH|HEAD|OPTIONS|null)\b|(?:https?:\/\/|(?<!\w)\/)[^\s"'<>]*|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?<=\bid[=:]|\b(?:trace|request|span)[_-]?id[=:])[\w-]+|\b[a-f0-9]{12,}\b|\b\d+(?:\.\d+)?\b)/gi
+  return text.split(token).map((part,index)=>{
+    if(index%2===0)return part
+    const upper=part.toUpperCase()
+    const className=/^(https?:)?\//i.test(part)?'log-path':part.includes(':')?'log-time':
+      /^(GET|POST|PUT|PATCH|HEAD|OPTIONS|DELETE)$/.test(upper)?'log-method':
+      /^(INFO|WARN|ERROR|FATAL|DEBUG|TRACE|SELECT|UPDATE|INSERT|FROM|WHERE|JOIN)$/.test(upper)?upper:
+      upper==='NULL'?'json-null':fieldTone('status',part)||'json-id'
+    return <b className={className} key={index}>{part}</b>
+  })
 }
 function marked(text,marks,syntax=false){
   if(text.includes('\x1b['))return ansiText(text,marks)
@@ -57,8 +65,8 @@ const markedIcon=<IconBookmarkFilled/>
 const TextCell=React.memo(function TextCell({field,left,value,marks}){
   const style=left==null?undefined:{left,position:'sticky'}
   if(field==='level')return <span data-field={field} style={style}><b className={'level '+value}><Paint text={value||'—'}/></b></span>
-  if(field==='status')return <span data-field={field} style={style}><b className={'code '+(value>=500?'ERROR':value>=400?'WARN':value>=200&&value<300?'http-ok':'')}>{marked(value||'—',marks)}</b></span>
-  const className=field==='service'||field==='trace'?field:'custom-field'
+  if(field==='status')return <span data-field={field} style={style}><b className={'code '+fieldTone(field,value)}>{marked(String(value??'—'),marks)}</b></span>
+  const className=(field==='service'||field==='trace'?field:'custom-field')+' '+fieldTone(field,value)
   return <span data-field={field} style={style} className={className}>{marked(String(value??'—'),marks)}</span>
 })
 
@@ -83,7 +91,6 @@ export function Row({marker,r,json,mode,fields:visible,summaryLayout,toggleBookm
 
 const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,summaryLayout}){
   if(mode===3)return <><span className="line">{lines(r)}</span><JsonSummary row={r} render={snippet} layout={summaryLayout}/></>
-  const fields=mode===2?Object.entries(r.fields):null
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return mode===0 ? visible.map(([field,label,left])=>{
       const cell={'data-field':field,style:left!=null?{left,position:'sticky'}:undefined}
@@ -95,21 +102,62 @@ const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,su
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
       if(field==='request')return <span key={field} data-column="request" data-field={r.fields.path?'path':'message'} className="request-cell" style={cell.style}>
-        {r.fields.path?<><b data-field="method" className={r.fields.method==='GET'?'GET':''}>{marked(r.fields.method||'—',r.fieldMarks?.method)}</b>{snippet(r.fields.path,r.fieldMarks?.path)}</>:snippet(r.message,r.messageMarks)}
+        {r.fields.path?<><b data-field="method" className="log-method">{marked(r.fields.method||'—',r.fieldMarks?.method)}</b><span className="log-path">{snippet(r.fields.path,r.fieldMarks?.path,2000,false)}</span></>:snippet(r.message,r.messageMarks)}
       </span>
       if(field==='duration')return <span key={field} {...cell} className={'duration '+(r.ms>=3000?'ERROR':r.ms>=1000?'WARN':'')}>{r.ms!=null&&<i style={{width:Math.min(100,r.ms/15)+'%'}}/>}{r.ms==null?'—':Number(r.ms.toPrecision(9))+' ms'}</span>
       if(field==='delta')return <span key={field} {...cell} className="delta">{deltaText(r)}</span>
       return <TextCell key={field} field={field} left={left} value={cellValue(r,field)} marks={r.fieldMarks?.[field]}/>
     }) : <>
       <span className="line">{lines(r)}</span>
-      <span className="msg">{r.issue && <IconAlertTriangle/>}
-        {mode===1||!fields.length?snippet(r.raw,r.marks):fields.slice(0,40).map(([k,v])=>
-          <span key={k} className="kv"><i>{k}=</i><b className={k==='level'?r.level:''}>{snippet(v,r.fieldMarks?.[k],500)}</b></span>)}
+      <span className={mode===2?'msg kv-line':'msg'}>{r.issue && <IconAlertTriangle/>}
+        {mode===1?snippet(r.raw,r.marks):<KeyValues row={r}/>}
       </span>
     </>
 },(before,after)=>before.row===after.row&&before.json===after.json&&before.mode===after.mode
   &&before.showDate===after.showDate&&before.summaryLayout===after.summaryLayout&&before.visible.length===after.visible.length
   &&before.visible.every(([field,,left],index)=>field===after.visible[index][0]&&left===after.visible[index][2]))
+const priorities=['ts timestamp @timestamp time datetime','level severity loglevel','method requestmethod','path url uri route','status statuscode httpstatus','duration durationms ms elapsedms latencyms','trace traceid requestid spanid id','message msg info'].map(group=>group.split(' '))
+function KeyValues({row}){
+  const translate=useT()
+  const groups=new Map()
+  const items=[]
+  for(const [key,value] of Object.entries(row.fields)){
+    const marks=row.fieldMarks?.[key]
+    const nested=/^([^.[\]]+)(\[\d+\]|\.[^.[\]]+)/.exec(key)
+    if(nested&&!marks){
+      const [,name,child]=nested
+      if(!groups.has(name))groups.set(name,new Set())
+      groups.get(name).add(child)
+      continue
+    }
+    const name=key.toLowerCase().replace(/[_-]/g,'')
+    const rank=priorities.findIndex(group=>group.includes(name))
+    const empty=value==null||value===''||value==='null'
+    items.push({key,value,marks,rank:marks?-1:empty?10:rank<0?9:rank})
+  }
+  const summaries=row.kvGroups??Array.from(groups,([key,set])=>[key,set.size,[...set][0].startsWith('[')])
+  if(!items.length&&!summaries.length)return snippet(row.raw,row.marks)
+  for(const [key,value,rank] of [['time',row.time,0],['level',row.level,1],['trace',row.trace,6],['message',row.message,7]]){
+    if(!value||value===row.raw||items.some(item=>item.key===key||item.value===value||item.rank===rank))continue
+    items.push({key,value,rank,marks:key==='message'?row.messageMarks:null})
+  }
+  const seen=new Set()
+  const sorted=items.sort((left,right)=>left.rank-right.rank).filter(({rank,value})=>{
+    if(rank<0||rank>=9)return true
+    const id=rank+':'+value
+    if(seen.has(id))return false
+    seen.add(id)
+    return true
+  })
+  const more=(row.kvMore??0)+Math.max(0,sorted.length-10)+Math.max(0,summaries.length-3)
+  return <>
+    {sorted.slice(0,10).map(({key,value,marks})=><span key={key} className="kv" data-field={key}>
+      <i>{key}=</i><b className={fieldTone(key,value)}>{snippet(String(value??'null'),marks,500)}</b>
+    </span>)}
+    {summaries.slice(0,3).map(([key,count,array])=><small className="kv-group" key={key}>{key} {array?'[':'{'}{count}{array?']':'}'}</small>)}
+    {more>0&&<small className="kv-more">+{more} {translate('个字段')}</small>}
+  </>
+}
 export function useDetailSize(sidebar,reading,patchReading,active,compact){
   const [viewport,setViewport]=useState({width:innerWidth,height:innerHeight})
   const [available,setAvailable]=useState(innerHeight)
@@ -190,7 +238,7 @@ export function Detail({size,expanded,...props}) {
   </section>
 }
 
-function DetailContent({r,file,files,close,filter,addColumn,children,expanded,setExpanded,actions,tab:preferred,setTab,query,onSelectionMenu}) {
+function DetailContent({maskReading,r,file,files,close,filter,addColumn,children,expanded,setExpanded,actions,tab:preferred,setTab,query,onSelectionMenu}) {
   const translate=useT()
   const structured=Object.keys(r.fields).length>0
   const labels={raw:'原文',fields:'字段',context:'上下文',trace:'同请求'}
@@ -227,7 +275,7 @@ function DetailContent({r,file,files,close,filter,addColumn,children,expanded,se
     <nav className="tabs">{tabs.map(key=><button key={key} title={key==='trace'?translate('同请求'):undefined} aria-pressed={tab===key} onClick={()=>setTab(key)}>{translate(labels[key])}</button>)}</nav>
     {children}
     {r.partial?<p className="empty" role="status">{translate('读取中…')}</p>:<div className="content" tabIndex={0} key={keyOf(r)+tab}>
-      {(tab==='raw'||tab==='fields')&&<button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>}
+      {maskReading&&(tab==='raw'||tab==='fields')&&<button className="push reveal" aria-pressed={!!original} title="仅显示本条原值，可能包含敏感信息" onClick={toggleOriginal}>{original?'恢复脱敏':'显示原值'}</button>}
       {original&&<strong>仅本条原文和字段已揭盲，请勿泄露敏感信息。</strong>}
       {revealError&&<p role="alert">{revealError}</p>}
       {visible.issue && <strong className="danger">{visible.issue}</strong>}

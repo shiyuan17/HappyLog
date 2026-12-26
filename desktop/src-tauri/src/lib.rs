@@ -1086,13 +1086,25 @@ impl Library {
         limit: usize,
         chronological: bool,
     ) -> Result<Value> {
-        let limit = limit.clamp(1, 512);
-        let mut sources: Vec<_> = self
-            .sources
+        Self::view_sources(self.selected_sources(ids), start, limit, chronological)
+    }
+
+    fn selected_sources(&self, ids: &[u32]) -> Vec<Arc<Source>> {
+        let ids: std::collections::HashSet<_> = ids.iter().copied().collect();
+        self.sources
             .iter()
             .filter(|s| ids.contains(&s.id))
             .cloned()
-            .collect();
+            .collect()
+    }
+
+    fn view_sources(
+        mut sources: Vec<Arc<Source>>,
+        start: usize,
+        limit: usize,
+        chronological: bool,
+    ) -> Result<Value> {
+        let limit = limit.clamp(1, 512);
         let mut unavailable = None;
         sources.retain(|source| {
             if let Err(error) = source.check() {
@@ -1147,6 +1159,10 @@ impl Library {
     }
 
     pub fn tail_preview(&self, id: u32, limit: usize) -> Result<Value> {
+        self.tail_rows(id, limit).map(masked)
+    }
+
+    pub fn tail_rows(&self, id: u32, limit: usize) -> Result<Value> {
         let source = &self.sources[self.find(id)?];
         source.check()?;
         let limit = limit.clamp(1, 512);
@@ -1158,7 +1174,7 @@ impl Library {
             if progress.done && progress.count > 0 {
                 let begin = progress.count.saturating_sub(limit);
                 drop(progress);
-                return Ok(masked(json!(source.page(begin, limit)?)));
+                return Ok(json!(source.page(begin, limit)?));
             }
         } else if source.size() > 256 * 1024 {
             let mut file = File::open(&source.path).map_err(|e| e.to_string())?;
@@ -1200,7 +1216,7 @@ impl Library {
             tail.push_back(source.parse(mark, end, &strip_ansi(raw), bad));
             true
         })?;
-        Ok(masked(json!(tail)))
+        Ok(json!(tail))
     }
 
     pub fn read_raw_slice(

@@ -417,6 +417,34 @@ test('滚动缓存预读并校验版本，跨窗读取落后时只提交最后�
   expect(await page.evaluate(()=>window.bufferReads.some(read=>read.start>=300))).toBe(false)
 })
 
+test('预读不阻塞主动跳转，取消慢请求后恢复并忽略过期结果',async({page})=>{
+  await menu(page,'service','仅看此值')
+  await page.waitForFunction(()=>window.calls.some(call=>call.command==='query_window'&&call.args.columns))
+  await page.evaluate(()=>{
+    const core=window.__TAURI__.core
+    const invoke=core.invoke
+    core.invoke=async(command,args)=>{
+      if(command==='query_window'&&args.buffered){
+        if(args.limit>64)await new Promise(resolve=>{window.releaseWarm=resolve})
+        else if(args.start>250)await new Promise(resolve=>{window.releaseSlow=resolve})
+      }
+      return invoke(command,args)
+    }
+  })
+  const list=page.locator('.virtual-list')
+  const scroll=index=>list.evaluate((node,index)=>{node.scrollTop=index*32},index)
+  await scroll(21)
+  await page.waitForFunction(()=>!!window.releaseWarm)
+  await scroll(180)
+  await expect(list.locator('[data-key="1-181"]')).toBeInViewport()
+  await scroll(330)
+  await expect(page.locator('.scroll-position')).toContainText('目标位置')
+  await page.getByText('取消定位').click()
+  await expect(list).toHaveAttribute('aria-busy','false')
+  await page.evaluate(()=>{window.releaseWarm();window.releaseSlow()})
+  await expect(list.locator('[data-key="1-181"]')).toBeInViewport()
+})
+
 test('多来源原文预读命中立即填充视口，校验后复制完整长行',async({page})=>{
   await page.evaluate(async()=>{
     const core=window.__TAURI__.core

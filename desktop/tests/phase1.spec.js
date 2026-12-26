@@ -18,6 +18,7 @@ async function start(page,empty=false){
     window.calls=[]
     window.__TAURI__={core:{invoke:async(command,args)=>{
       window.calls.push({command,args})
+      if(command==='get_settings')return {language:'zh-CN',privacy:{mask_reading:true}}
       if(command==='status')return {files:[...files],warnings:[]}
       if(command==='paste_log'){
         files.push({...file,name:args.title||'粘贴日志',id:files.length+1,temporary:true})

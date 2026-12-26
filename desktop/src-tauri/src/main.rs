@@ -575,9 +575,10 @@ async fn query_page(
     start: usize,
     hit: Option<usize>,
 ) -> Result<Value, String> {
-    state.lock().unwrap().query_page(token, start, hit)
+    query_window(state, token, start, 64, hit, None, None, None).await
 }
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "Tauri window arguments")]
 async fn query_window(
     state: State<'_, Store>,
     token: u64,
@@ -586,17 +587,28 @@ async fn query_window(
     hit: Option<usize>,
     columns: Option<Vec<String>>,
     reuse_epoch: Option<(u64, u64)>,
+    kv: Option<bool>,
 ) -> Result<Value, String> {
-    let state = state.lock().unwrap();
-    if hit.is_none()
-        && let Some(epoch) = reuse_epoch
-        && state.validate_prefetched(token, epoch)?
-    {
-        return Ok(serde_json::json!({"reuse":true}));
+    let request = state.lock().unwrap().reader_query(token)?;
+    let table = columns.is_some();
+    let (request, page) = tauri::async_runtime::spawn_blocking(move || {
+        let page = request.read(
+            start,
+            limit,
+            hit,
+            columns.as_deref(),
+            reuse_epoch,
+            kv == Some(true),
+        );
+        (request, page)
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    if !state.lock().unwrap().current_reader_query(&request) {
+        return Err("读取窗口已更新".into());
     }
-    if let Some(columns) = columns {
-        let mut page = state.query_columns(token, start, limit, hit, &columns)?;
-        drop(state);
+    let mut page = page?;
+    if table && page["reuse"] != true {
         for row in page["rows"].as_array_mut().unwrap() {
             if row["message"].as_str().is_some_and(|text| text.len() >= 32) {
                 if row["fields"]["message"] == row["message"] {
@@ -609,10 +621,8 @@ async fn query_window(
                 }
             }
         }
-        Ok(page)
-    } else {
-        state.buffered_window(token, start, limit, hit, None)
     }
+    Ok(page)
 }
 
 use happylog::{
@@ -778,7 +788,7 @@ async fn view(
         .lock()
         .unwrap()
         .view(&ids, start, chronological)
-        .map(masked)
+        .map(happylog::privacy::reading)
 }
 #[tauri::command]
 async fn page(
@@ -791,7 +801,7 @@ async fn page(
         .lock()
         .unwrap()
         .page(&ids, start, chronological)
-        .map(masked)
+        .map(happylog::privacy::reading)
 }
 #[tauri::command]
 #[expect(
@@ -805,6 +815,7 @@ async fn view_window(
     limit: usize,
     chronological: bool,
     raw_list: Option<bool>,
+    kv: Option<bool>,
     buffered: Option<bool>,
     reuse_epoch: Option<(u64, u64)>,
 ) -> Result<Value, String> {
@@ -827,21 +838,32 @@ async fn view_window(
             return rows;
         }
     }
-    if buffered == Some(true) {
-        return state
-            .lock()
-            .unwrap()
-            .buffered_view(&ids, start, limit, chronological, reuse_epoch);
+    let view = state.lock().unwrap().reader_view(&ids);
+    let (view, rows) = tauri::async_runtime::spawn_blocking(move || {
+        let rows = view.read(
+            start,
+            limit,
+            chronological,
+            buffered == Some(true),
+            reuse_epoch,
+            kv == Some(true),
+        );
+        (view, rows)
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    if !state.lock().unwrap().current_reader_view(&view) {
+        return Err("读取窗口已更新".into());
     }
-    state
-        .lock()
-        .unwrap()
-        .view_window(&ids, start, limit, chronological)
-        .map(masked)
+    rows
 }
 #[tauri::command]
 async fn tail_preview(state: State<'_, Store>, id: u32, limit: usize) -> Result<Value, String> {
-    state.lock().unwrap().tail_preview(id, limit)
+    state
+        .lock()
+        .unwrap()
+        .tail_rows(id, limit)
+        .map(happylog::privacy::reading)
 }
 #[tauri::command]
 async fn read_raw_slice(
@@ -852,10 +874,9 @@ async fn read_raw_slice(
     byte_len: usize,
     reveal: bool,
 ) -> Result<Value, String> {
-    state
-        .lock()
-        .unwrap()
-        .read_raw_slice(id, offset, byte_start, byte_len, reveal)
+    let state = state.lock().unwrap();
+    let mask = happylog::privacy_config(None)?.mask_reading;
+    state.read_raw_slice(id, offset, byte_start, byte_len, reveal || !mask)
 }
 #[tauri::command]
 fn cluster_page(
@@ -882,7 +903,7 @@ async fn context(
         .lock()
         .unwrap()
         .filtered_context(id, line, radius.unwrap_or(3), query.as_ref())
-        .map(masked)
+        .map(happylog::privacy::reading)
 }
 #[cfg(feature = "verify")]
 #[tauri::command]

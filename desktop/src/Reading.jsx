@@ -91,7 +91,7 @@ export function Menu({name,label,title,icon,children,align='right'}){
     {open&&<div className={'reading-menu '+align} onClick={event=>{if(event.target.closest('button')){root.current.firstChild.focus({preventScroll:true});setOpen(false)}}}>{children}</div>}
   </div>
 }
-export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,actions,analysis,more,focused,exit,sourceClear}){
+export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,actions,analysis,more,focused,exit,sourceClear,chart}){
   const translate=useT()
   return <header className="workspace-header" data-tauri-drag-region="">
     {brand}<i className="divider"/>
@@ -101,6 +101,7 @@ export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,
     {sourceClear&&<button className="icon" title={translate('清除分组')} aria-label={translate('清除分组')} onClick={sourceClear}><IconX/></button>}
     {tabbar}<div className="drag-space" data-tauri-drag-region=""/>
     {focused?<button title={translate('退出专注')} onClick={exit}><IconX/>{translate('退出专注')}</button>:<>
+      <button className="distribution-toggle" title={translate('图表')} aria-label={translate('图表')} aria-expanded={chart.showChart} onClick={chart.toggleChart}><IconChartHistogram/><span>{translate('图表')}</span></button>
       <Menu name="analysis-menu" label={translate('分析')} icon={<IconChartHistogram/>}>{analysis}</Menu>
       {actions}
       <i className="divider"/><Menu name="more-menu" title={translate('更多操作')} icon={<IconDots/>}>{more}</Menu>

@@ -105,10 +105,12 @@ fn privacy_persists_in_settings() {
     let before = get_settings().unwrap();
     assert!(happylog::PrivacyConfig::default().mask_params);
     assert_eq!(before["privacy"]["mask_params"], true);
+    assert_eq!(before["privacy"]["mask_reading"], false);
     let path = dir.join("settings.json");
     fs::write(&path, r#"{"privacy":{"email":true}}"#).unwrap();
     let mut privacy = load().unwrap().privacy;
     assert!(privacy.mask_params);
+    assert!(privacy.mask_reading);
     privacy.mask_params = false;
     privacy.custom_keys.push("account".into());
     save_settings(json!({"privacy": privacy})).unwrap();

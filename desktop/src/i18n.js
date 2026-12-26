@@ -1,6 +1,11 @@
 import {createContext,useContext} from 'react'
 
 const english={
+  "时间基准":"Time reference","日志末尾":"End of log","当前匹配末尾":"Last match","当前时间":"Now","截至":"As of","分钟":"min",
+  "暂无时间统计，请选择当前时间或手动填写":"No time data. Select Now or enter a range.",
+  "日志级别":"Log level","个字段":"fields","加入表格":"Add to table","重试":"Retry","目标位置":"Target","取消定位":"Cancel jump",
+  "本机阅读脱敏":"Mask local log data",
+  "关闭时，列表、详情和复制可能包含敏感原值。导出默认脱敏，AI、证据包和报告始终脱敏。":"When off, lists, details and copies may contain sensitive values. Exports are masked by default. AI, bundles and reports always use masking.",
   "内嵌 XML": "Embedded XML",
   "复制 XML": "Copy XML",
   "加载更多": "Load more",
