@@ -167,6 +167,7 @@ main{--col-time:124px;--col-level:84px;--col-service:minmax(90px,13%);--col-trac
 .kv-group,.kv-more{color:var(--secondary);margin-right:8px;white-space:nowrap}
 .kv-group{background:var(--side);border-radius:4px;padding:2px 5px}
 footer i{width:7px;height:7px;border-radius:50%;color:var(--hl-color-action-text);background:currentColor}
+main>footer select{color:var(--secondary);background:var(--bg);border:none;cursor:pointer;min-width:0}
 .page-range{font-variant-numeric:tabular-nums;color:var(--muted)}
 .empty{text-align:center;color:var(--muted);margin:12px}
 .empty button,.time-note button{color:var(--hl-color-action-text)}

@@ -112,7 +112,7 @@ test('预设、规则模板 JSON 和全局脱敏设置',async({page})=>{
   await start(page)
   await sources(page);await page.locator('.source').first().hover();await page.getByTitle('解析规则').first().click()
   await page.getByLabel('内置格式预设').selectOption('nginx_access')
-  await page.getByLabel('编码').selectOption('big5')
+  await page.locator('dialog').getByLabel('编码').selectOption('big5')
   await page.getByText('全局规则模板',{exact:true}).click()
   await page.getByLabel('模板名称').fill('web')
   await page.getByLabel('文件匹配').fill('nginx-*.log')

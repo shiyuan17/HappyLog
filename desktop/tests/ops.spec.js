@@ -18,7 +18,7 @@ async function launch(page,live=false,large=false,alerts={}){
     const queries=new Map()
     const files=['gateway','database'].map((name,index)=>({id:index+1,name:'api.log',path:'/logs/'+name+'/api.log',
       encoding:'UTF-8',size:1200,count:index?2:1,done:true,rule:{format:'lines',fields:{}},
-      live:live?{received:3,retained:3,unseen:0,evicted:0,nextLine:4,firstLine:1,revision:1}:null}))
+      live:live?{fileFollow:!!alerts.fileFollow,received:3,retained:3,unseen:0,evicted:0,nextLine:4,firstLine:1,revision:1}:null}))
     const rows=['504 timeout','SQL query','SQL finish'].map((raw,index)=>({id:index?2:1,line:index||1,end:index||1,raw,message:raw,
       level:index?'INFO':'ERROR',time:'2026-01-02T10:21:07Z',stamp:1767349267000000+index*1000,trace:'A002',service:index?'db':'api',fields:{}}))
     if(large)files[1].size=3000000
@@ -47,10 +47,10 @@ async function launch(page,live=false,large=false,alerts={}){
         case 'change':{
           const file=files.find(file=>file.id===args.id)
           if(args.action==='remove')files.splice(files.indexOf(file),1)
-          if(args.action==='reload'){
+          if(args.action==='reload'||args.action==='reencode'){
             file.appended=0
             if(args.rule)file.rule=args.rule
-            if(file.rule.encoding)file.encoding=file.rule.encoding.toUpperCase()
+            file.encoding=file.rule.encoding?.toUpperCase()||'UTF-8'
           }
           return
         }
@@ -285,6 +285,38 @@ test('解码异常仅为对应来源以 GB18030 重新载入',async({page})=>{
   await expect(page.locator('.source-alert')).toHaveCount(0)
   expect(await page.evaluate(()=>window.calls.find(call=>call.command==='change'))).toMatchObject({
     id:2,action:'reload',rule:{format:'lines',encoding:'gb18030'}
+  })
+})
+
+test('状态栏显示实际编码，单来源可手动选择或恢复自动探测',async({page})=>{
+  await launch(page)
+  const picker=page.getByLabel('切换编码')
+  await expect(picker).toHaveCount(0)
+  await sources(page)
+  await page.locator('.source .select').last().click()
+  await expect(picker.locator('option:checked')).toContainText('自动探测 · UTF-8')
+  await picker.selectOption('euc-kr')
+  await expect(picker).toHaveValue('euc-kr')
+  await picker.selectOption('')
+  await expect(picker).toHaveValue('')
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='change'))).toMatchObject([
+    {id:2,action:'reload',rule:{format:'lines',encoding:'euc-kr'}},
+    {id:2,action:'reload',rule:{format:'lines',encoding:''}}
+  ])
+})
+
+test('文件跟随解码提醒需确认，取消不重读',async({page})=>{
+  await launch(page,true,false,{decode:true,fileFollow:true})
+  const retry=button(page,'以 GB18030 重新载入')
+  await retry.click()
+  await expect(page.getByText(/从当前文件开头重新跟随/)).toBeVisible()
+  await button(page,'取消').click()
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='change'))).toHaveLength(0)
+  await retry.click()
+  await button(page,'继续').click()
+  await expect(retry).toHaveCount(0)
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='change'))).toMatchObject({
+    id:2,action:'reencode',rule:{format:'lines',encoding:'gb18030'}
   })
 })
 

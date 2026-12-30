@@ -223,7 +223,7 @@ impl Buffer {
         }
     }
     fn info(&self) -> Value {
-        json!({"maxRows":self.limits.rows,"maxBytes":self.limits.bytes,"received":self.received,"revision":self.published,"unseen":self.received.saturating_sub(self.visible),
+        json!({"fileFollow":self.encoding.is_some(),"maxRows":self.limits.rows,"maxBytes":self.limits.bytes,"received":self.received,"revision":self.published,"unseen":self.received.saturating_sub(self.visible),
             "nextLine":self.line+1,"firstLine":self.rows.front().map(|row|row.line),"evicted":self.evicted,"retained":self.rows.len(),"bytes":self.bytes,"paused":self.paused,"stopped":self.stopped,
             "ended":self.ended,"recording":self.recorder.is_some(),"recorded":self.recorded,"recordError":self.record_error,
             "warning":self.warning,"rotations":self.rotations,"backlog":self.backlog,"partial":!self.pending.is_empty()||self.half.is_some(),
@@ -570,7 +570,34 @@ impl Library {
         Ok(id)
     }
     pub fn follow(&mut self, id: u32, history: bool) -> Result<()> {
-        let source = &self.sources[self.find(id)?];
+        let source = self.sources[self.find(id)?].clone();
+        self.start_follow(&source, history)
+    }
+    pub(super) fn reencode_follow(&mut self, id: u32, encoding: String) -> Result<()> {
+        {
+            let stream = self.streams.0.get(&id).ok_or("实时来源已关闭")?;
+            let state = stream.lock().unwrap();
+            if state.encoding.is_none() {
+                return Err("仅文件跟随支持切换编码".into());
+            }
+            if state.recorder.is_some() {
+                return Err("请先停止录制再切换编码".into());
+            }
+        }
+        let old = &self.sources[self.find(id)?];
+        let mut rule = old.parser.rule.clone();
+        rule.encoding = encoding;
+        let source = Source::read(
+            id,
+            old.path.clone(),
+            rule,
+            None,
+            self.default_parse_zone.as_deref(),
+        )?;
+        self.start_follow(&source, true)
+    }
+    fn start_follow(&mut self, source: &Source, history: bool) -> Result<()> {
+        let id = source.id;
         if source.managed.is_some() || source.structured() || source.snapshot.is_some() {
             return Err("文件跟随仅支持文本和 JSONL".into());
         }
@@ -589,6 +616,13 @@ impl Library {
         )?;
         parser.header.clone_from(&source.parser.header);
         let encoding = source.encoding;
+        if self.streams.0.contains_key(&id) {
+            self.stream_action(id, "detach", None)?;
+            self.base = None;
+            self.queries
+                .iter_mut()
+                .for_each(crate::query::Queries::clear);
+        }
         let (_, buffer) = self.attach(path.clone(), parser.clone(), Some(id))?;
         buffer.lock().unwrap().encoding = Some(encoding);
         thread::spawn(move || {
@@ -685,6 +719,7 @@ impl Library {
                 state.visible = state.received;
             }
             let mut info = source.info();
+            info["encoding"] = state.encoding.unwrap_or(UTF_8).name().into();
             info["live"] = state.info();
             files.push(info);
         }

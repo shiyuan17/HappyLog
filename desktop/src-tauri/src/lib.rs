@@ -6,6 +6,7 @@ pub use session::SessionManager;
 mod analysis;
 mod clusters;
 mod document;
+mod encoding;
 mod engine;
 mod export;
 pub use export::{Bookmark, ExportPlan, ExportRequest, ExportStatus, ReportRequest};
@@ -92,9 +93,7 @@ impl Source {
         if let Some((_, encoding)) = CACHE.lock().unwrap().iter().find(|entry| entry.0 == key) {
             return encoding;
         }
-        let mut detector = chardetng::EncodingDetector::new();
-        detector.feed(head, true);
-        let guess = detector.guess(None, true);
+        let guess = encoding::detect_legacy(head);
         let mut cache = CACHE.lock().unwrap();
         if cache.len() == 2048 {
             cache.clear();
@@ -128,19 +127,12 @@ impl Source {
             {
                 return (UTF_8, 0);
             }
-            let guess = Self::detect_encoding(&head[..n]);
-            (
-                if guess == encoding_rs::GBK {
-                    GB18030
-                } else {
-                    guess
-                },
-                0,
-            )
+            (Self::detect_encoding(&head[..n]), 0)
         });
         let encoding = match rule.encoding.as_str() {
             "" => guessed,
-            "gb18030" => GB18030,
+            "gb18030" | "gbk" => GB18030,
+            "euc-kr" | "euc_kr" | "cp949" => encoding_rs::EUC_KR,
             "big5" => encoding_rs::BIG5,
             "shift_jis" | "shift-jis" | "sjis" => encoding_rs::SHIFT_JIS,
             "windows-1252" | "windows1252" => encoding_rs::WINDOWS_1252,
@@ -992,6 +984,9 @@ impl Library {
     }
     pub fn update(&mut self, id: u32, action: &str, rule: Option<Rule>) -> Result<()> {
         let n = self.find(id)?;
+        if action == "reencode" {
+            return self.reencode_follow(id, rule.ok_or("请选择编码")?.encoding);
+        }
         if self.sources[n].snapshot.is_some() {
             if action != "remove" {
                 return Err("实时读取时请先移除来源，再重新打开".into());

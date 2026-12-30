@@ -463,6 +463,51 @@ fn wait(library: &mut Library, expected: usize) -> Value {
     panic!("live timeout: {}", library.status())
 }
 #[test]
+fn live_encoding_switch_replays_file_and_preserves_recording_on_failure() {
+    let (dir, mut library) = fixtures(&[("response.log", "")]);
+    let path = dir.path().join("response.log");
+    library.follow(1, false).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(&encoding_rs::GB18030.encode("INFO 请求(或处理)成功\n").0)
+        .unwrap();
+    assert_eq!(wait(&mut library, 1)["fileFollow"], true);
+    let switch = |library: &mut Library, encoding: &str| {
+        library.update(
+            1,
+            "reencode",
+            Some(Rule {
+                encoding: encoding.into(),
+                ..Default::default()
+            }),
+        )
+    };
+    library
+        .stream_action(1, "record", Some(dir.path().join("copy.log")))
+        .unwrap();
+    assert!(switch(&mut library, "gb18030").is_err());
+    assert_eq!(library.status()["files"][0]["live"]["recording"], true);
+    library.stream_action(1, "finish", None).unwrap();
+    assert!(switch(&mut library, "invalid").is_err());
+    assert_eq!(library.status()["files"][0]["encoding"], "UTF-8");
+    switch(&mut library, "gb18030").unwrap();
+    wait(&mut library, 1);
+    assert_eq!(
+        library.view(&[1], 0, false).unwrap()[0]["raw"],
+        "INFO 请求(或处理)成功"
+    );
+    file.write_all(&encoding_rs::GB18030.encode("INFO 后续日志\n").0)
+        .unwrap();
+    wait(&mut library, 2);
+    assert_eq!(
+        library.view(&[1], 0, false).unwrap()[1]["raw"],
+        "INFO 后续日志"
+    );
+    switch(&mut library, "").unwrap();
+    wait(&mut library, 2);
+    assert_eq!(library.status()["files"][0]["rule"]["encoding"], "");
+}
+
+#[test]
 fn follow_encodings_rotate_and_refresh() {
     for encoding in ["gb18030", "utf-16le", "utf-16be"] {
         let (dir, mut library) = fixtures(&[("app.log", "")]);

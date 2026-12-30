@@ -76,11 +76,13 @@ function WindowControls(){
 }
 const PAGE=64
 import {WorkspaceHeader,ViewMenu,StatusBar,readingState,legacyLayout,baseLayouts,exportKeys,useProfile} from './Reading'
+import EncodingSelect from './EncodingSelect'
 import {jsonColumnWidth,jsonKeys} from './jsonColumns'
 import './reading.css'
 const fmt=n=>Number(n??0).toLocaleString('zh-CN')
 const sum=files=>files.reduce((n,f)=>n+Number(f.count??0),0)
 const canFollow=item=>!item.temporary&&(item.live||!['array','xml','evtx'].includes(item.rule?.format))
+const canReencode=item=>item.live?item.live.fileFollow:item.rule?.format!=='evtx'
 const SIDEBAR_MIN=180
 const SIDEBAR_MAX=420
 const clampSidebar=value=>Math.min(SIDEBAR_MAX,Math.max(SIDEBAR_MIN,value))
@@ -891,34 +893,46 @@ function App({settings,saveSettings}){
       await refresh().catch(reason=>warn(String(reason)))
     }
   }
+  function switchEncoding(item,encoding){
+    if(item.live?.recording)return warn(t('请先停止录制再切换编码'))
+    const apply=()=>change(item,item.live?'reencode':'reload',{...item.rule,encoding}).catch(warn)
+    if(item.live){
+      setConfirm({message:'切换编码会清空此来源的实时缓存、书签和复现标记，并从当前文件开头重新跟随。继续？',onConfirm:apply})
+    }else if(Object.keys(marks).some(key=>key.startsWith(item.id+'-'))){
+      setConfirm({message:'切换编码会清除本来源的书签。继续？',onConfirm:apply})
+    }else apply()
+  }
   async function change(f,action,rule,deferRefresh=false){
     await invoke('change',{id:f.id,action,rule})
     if(action!=='cancel'&&baselineRow?.id===f.id)setBaselineRow(null)
-    if(action==='remove'||action==='reload'&&(!rule||affectsLineBoundaries(f.rule,rule))){
+    if(action==='remove'||action==='reencode'||action==='reload'&&(!rule||affectsLineBoundaries(f.rule,rule))){
       setNotifications(queue=>queue.filter(item=>!item.bookmark?.key.startsWith(f.id+'-')))
       setMarks(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!key.startsWith(f.id+'-'))))
     }
     if(action!=='cancel'){
       setIgnoredAppends(old=>{const next={...old};delete next[f.id];return next})
-      if(rule){
+      setIgnoredDecode(old=>{const next={...old};delete next[f.id];return next})
+      if(rule&&!f.live){
         if(!initialRules.current.has(f.id))initialRules.current.set(f.id,ruleSignature(f.rule))
         previous.current[f.id]=f.rule
       }
-      if(action==='remove'){
-        delete previous.current[f.id]
-        initialRules.current.delete(f.id)
-        setMetadata(old=>{const next={...old};delete next[f.id];return next})
+      if(action==='remove'||action==='reencode'){
         setMarkers(old=>old.flatMap(marker=>{
           const lines={...marker.lines}
           delete lines[f.id]
           return Object.keys(lines).length?[{...marker,lines}]:[]
         }))
+      }
+      if(action==='remove'){
+        delete previous.current[f.id]
+        initialRules.current.delete(f.id)
+        setMetadata(old=>{const next={...old};delete next[f.id];return next})
         if(deferRefresh)return
       }
       if(action==='remove'&&source&&source!==f.id)return refresh()
       focusSource(action==='remove'&&source===f.id?null:source)
       setRows([])
-      if(action==='reload')setRevision(value=>value+1)
+      if(action==='reload'||action==='reencode')setRevision(value=>value+1)
     }
     await refresh()
   }
@@ -1135,7 +1149,8 @@ function App({settings,saveSettings}){
   const sourceTitle=activeGroup?`${t(group.key==='host'?'主机':'环境')} · ${group.value} (${subset.length})`:subset.length===1?subset[0].name:t('全部日志')
   const appended=subset.find(file=>!file.live&&file.appended>0&&ignoredAppends[file.id]!==file.appended)
   const decodeIds=new Set(rows.filter(row=>row.issue?.includes('解码异常')).map(row=>row.id))
-  const decodeTarget=decodeIds.size>0&&subset.find(file=>decodeIds.has(file.id)&&!file.live&&file.encoding?.toUpperCase()!=='GB18030'&&!ignoredDecode[file.id])
+  const encodingFile=subset.length===1&&canReencode(subset[0])&&subset[0]
+  const decodeTarget=decodeIds.size>0&&subset.find(file=>decodeIds.has(file.id)&&canReencode(file)&&file.encoding?.toUpperCase()!=='GB18030'&&!ignoredDecode[file.id])
   const parseRules=()=>{const item=subset.find(item=>!item.live);if(item)setRules(item)}
   const environments=Object.fromEntries(files.filter(item=>metadata[item.id]?.environment).map(item=>[item.id,metadata[item.id].environment]))
   const fork=(title,query,ids)=>session('fork_session',{title,ids,query})
@@ -1293,7 +1308,7 @@ function App({settings,saveSettings}){
         </div>}
         {decodeTarget&&<div className="ops-alert source-alert" role="status">
           <span title={decodeTarget.path}>{origins[decodeTarget.id].name}</span> · {t('检测到解码异常，可能是 GB18030/GBK 编码')}
-          <button onClick={()=>change(decodeTarget,'reload',{...decodeTarget.rule,encoding:'gb18030'}).catch(warn)}>{t('以 GB18030 重新载入')}</button>
+          <button onClick={()=>switchEncoding(decodeTarget,'gb18030')}>{t('以 GB18030 重新载入')}</button>
           <button onClick={()=>setIgnoredDecode({...ignoredDecode,[decodeTarget.id]:true})}>{t('忽略')}</button>
         </div>}
         {streams.filter(item=>item.live.evicted||item.live.rotations||item.live.warning||item.live.ended).map(item=><div className="ops-alert" key={item.id} role="status">{item.name} · {item.live.ended?'接收结束 · ':''}{item.live.warning} 轮转/截断 {item.live.rotations||0} · 已淘汰 {item.live.evicted||0} 条</div>)}
@@ -1380,6 +1395,8 @@ function App({settings,saveSettings}){
         </Detail>}
         </div>
         <StatusBar date={rows[0]?.stamp!=null?day(rows[0].stamp):''} percent={percent} zone={settings.timezone==='local'?t('本地时间'):settings.timezone} {...{failed,unavailable,scanning,loading}}
+          encoding={encodingFile?.encoding&&<EncodingSelect aria-label={t('切换编码')} title={t('切换编码')} actual={encodingFile.encoding}
+            value={encodingFile.rule?.encoding} onChange={event=>switchEncoding(encodingFile,event.target.value)}/>}
           total={fmt(sum(subset))} count={fmt(count)} jump={panel('jump')} cancel={()=>subset.filter(item=>!item.done&&!item.cancelled&&!item.issue).forEach(item=>change(item,'cancel').catch(warn))}
           preview={preview&&<button title={t('跳至末尾预览')} onClick={showTail}>{t('跳至末尾预览')}</button>}/>
       </main>

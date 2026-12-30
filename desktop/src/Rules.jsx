@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {IconX, IconArrowBackUp} from '@tabler/icons-react'
 import {useT} from './i18n'
+import EncodingSelect from './EncodingSelect'
 import {zoneHours} from './Settings'
 
 const invoke=window.__TAURI__.core.invoke
@@ -111,11 +112,7 @@ export default function Rules({files, initial, close, apply, previous, bookmarkC
           {presets.map(name=><option key={name} value={name}>{t(titles[name]||name)}</option>)}
           {file.rule.format==='evtx'&&<option value="evtx">Windows EVTX</option>}
         </select></label>
-        <label>编码<select {...input('encoding')}>
-          <option value="">自动探测</option><option value="utf8">UTF-8</option>
-          <option value="big5">Big5</option><option value="shift_jis">Shift-JIS</option><option value="windows-1252">Windows-1252</option>
-          <option value="gb18030">GB18030</option><option value="utf16le">UTF-16 LE</option><option value="utf16be">UTF-16 BE</option>
-        </select></label>
+        <label>{t('编码')}<EncodingSelect {...input('encoding')}/></label>
       </div>
       <label>事件起始行正则<input {...input('start')} placeholder="留空按格式合并，例 ^\d{4}-"/></label>
       <label>字段提取正则<input {...input('pattern')} placeholder="命名捕获组，例 svc=(?P<service>\S+)"/></label>

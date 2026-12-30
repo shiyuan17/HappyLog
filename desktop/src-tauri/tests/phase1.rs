@@ -242,8 +242,42 @@ fn automatic_presets() {
 }
 
 #[test]
+fn sparse_chinese_responses_are_not_korean() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("response.log");
+    let row = r#"2026-12-30 09:11:48,565 INFO ID:1 Time:100 Res:{"StatusCode":200,"Info":"请求(或处理)成功","Data":[],"ErrorCode":null}"#;
+    for count in [1, 10, 1000] {
+        let sample = format!("{row}\r\n").repeat(count);
+        fs::write(&path, encoding_rs::GB18030.encode(&sample).0).unwrap();
+        let mut library = Library::default();
+        let id = library.add(vec![path.clone()])[0];
+        assert_eq!(
+            wait(&mut library)["files"][0]["encoding"],
+            encoding_rs::GB18030.name()
+        );
+        assert_eq!(library.view(&[id], 0, false).unwrap()[0]["raw"], row);
+        let korean = Rule {
+            encoding: "euc-kr".into(),
+            ..Default::default()
+        };
+        let preview = library.preview(id, korean).unwrap();
+        assert!(
+            preview[0]["raw"]
+                .as_str()
+                .unwrap()
+                .contains("헝헹(샀뇹잿)냥묘")
+        );
+    }
+}
+
+#[test]
 fn legacy_encodings_and_manual_override() {
     for (encoding, name, text) in [
+        (
+            encoding_rs::EUC_KR,
+            "euc-kr",
+            "서버 연결에 실패했습니다. 요청을 다시 확인해 주세요.",
+        ),
         (
             encoding_rs::SHIFT_JIS,
             "shift_jis",
