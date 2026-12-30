@@ -25,6 +25,28 @@ fn wait(library: &mut Library) -> Value {
 }
 
 #[test]
+fn source_directory_only_for_open_local_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("example.log");
+    fs::write(&path, "INFO hello\n").unwrap();
+    let mut library = Library::default();
+    let id = library.add(vec![path])[0];
+    assert_eq!(
+        library.source_directory(id).unwrap(),
+        folder.path().canonicalize().unwrap()
+    );
+    let paste = library.add_paste(None, "sample".into()).unwrap();
+    assert!(library.source_directory(paste).is_err());
+    library.follow(id, true).unwrap();
+    assert_eq!(
+        library.source_directory(id).unwrap(),
+        folder.path().canonicalize().unwrap()
+    );
+    library.update(id, "remove", None).unwrap();
+    assert!(library.source_directory(id).is_err());
+}
+
+#[test]
 fn ansi_credentials_and_paste() {
     let raw = "\x1b[1;31mERROR\x1b[0m token=abc123 status=500 duration=3200ms";
     let plain = "ERROR token=abc123 status=500 duration=3200ms";

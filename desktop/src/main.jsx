@@ -26,7 +26,8 @@ import {HIGHLIGHT_COLORS,VIRTUAL_ROW_HEIGHT} from './tokens.js'
 import FindSplit from './FindSplit'
 import Highlights,{compileRules,HighlightContext} from './Highlights'
 import ContextMenu from './ContextMenu'
-import {Ops,OutcomeSummary,describeSources,SourceGroups} from './Ops'
+import {Ops,OutcomeSummary,SourceDirectory,SourceGroups} from './Ops'
+import {describeSources} from './sourceLabels'
 import {copyToClipboard} from './Tools'
 import './ops.css'
 import Parallel from './Parallel'
@@ -155,15 +156,16 @@ const SourceList=React.memo(function SourceList({files,sourceFilter,source,origi
   const t=useT()
   const focusSource=id=>actions.current.focusSource(id)
   const stream=(...args)=>actions.current.stream(...args)
-  return <div className="sources">{files.filter(f=>files.length<5||!sourceFilter||f.name.toLowerCase().includes(sourceFilter.toLowerCase())||f.path?.toLowerCase().includes(sourceFilter.toLowerCase())).map(f=>{
+  return <div className="sources">{files.filter(f=>files.length<5||!sourceFilter||[f.name,f.path,origins[f.id].alias].some(value=>value?.toLowerCase().includes(sourceFilter.toLowerCase()))).map(f=>{
+    const origin=origins[f.id]
     const Icon=/\.(nd)?jsonl?$/i.test(f.name)?IconBraces:IconFileText
     const busy=!f.done&&!f.cancelled&&!f.issue
     const act=action=>actions.current.change(f,action).catch(error=>actions.current.warn(String(error)))
     return <div className={'source '+(source===f.id?'selected':'')} key={f.id} onContextMenu={event=>actions.current.sourceMenu(event,f)} onClick={event=>{
       if(!event.target.closest('button,input,select,a'))focusSource(f.id)
     }}>
-      <button className="select" title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
-        <Icon/><span>{origins[f.id].name}</span></button>
+      <button className="select" aria-label={origin.tag?`${origin.alias} · ${origin.tag}`:undefined} title={[f.path,f.size!=null&&fmt(f.size)+' B',f.count!=null&&fmt(f.count)+' 条记录',f.encoding].filter(Boolean).join(' · ')} aria-pressed={source===f.id} onClick={()=>focusSource(f.id)}>
+        <Icon/><span>{origin.alias}</span></button>
       <button className="icon source-more" aria-label={t('来源操作')} aria-expanded={sourceActions===f.id}
         onClick={()=>setSourceActions(sourceActions===f.id?null:f.id)}><IconDots/></button>
       <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
@@ -176,6 +178,7 @@ const SourceList=React.memo(function SourceList({files,sourceFilter,source,origi
           {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
         <button className="icon remove-source" title={t('移除来源')} aria-label={t('移除来源，不删除文件')} onClick={()=>act('remove')}><IconX/></button>
       </div>
+      <SourceDirectory origin={origin} path={f.path}/>
       {f.live&&<LiveControls file={f} run={stream}/>}
       {f.cancelled&&<small>{t('已取消')}</small>}
       {f.issue&&<strong>{f.issue}</strong>}
@@ -873,6 +876,9 @@ function App({settings,saveSettings}){
     setContext({x:event.clientX,y:event.clientY,actions:[
       [t('复制完整路径'),file.path&&(()=>copy(file.path))],
       [t('复制文件名'),()=>copy(file.name)],
+      ...(file.path&&(file.live?file.live.fileFollow:!file.temporary)?[
+        [t('打开所在目录'),()=>invoke('open_source_directory',{id:file.id}).catch(reason=>warn(String(reason)))]
+      ]:[]),
       [t('关闭其他来源'),files.length>1&&(()=>closeOthers(file)),true]
     ]})
   }
@@ -1146,7 +1152,8 @@ function App({settings,saveSettings}){
   ]
 
   const ruleSource=file??subset[0]
-  const sourceTitle=activeGroup?`${t(group.key==='host'?'主机':'环境')} · ${group.value} (${subset.length})`:subset.length===1?subset[0].name:t('全部日志')
+  const sourceFile=!activeGroup&&subset.length===1?subset[0]:null
+  const sourceTitle=activeGroup?`${t(group.key==='host'?'主机':'环境')} · ${group.value} (${subset.length})`:sourceFile?.name??t('全部日志')
   const appended=subset.find(file=>!file.live&&file.appended>0&&ignoredAppends[file.id]!==file.appended)
   const decodeIds=new Set(rows.filter(row=>row.issue?.includes('解码异常')).map(row=>row.id))
   const encodingFile=subset.length===1&&canReencode(subset[0])&&subset[0]
@@ -1239,6 +1246,7 @@ function App({settings,saveSettings}){
       </aside>
       <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
         <WorkspaceHeader brand={pinnedSidebar?<h1>{t('日志浏览')}</h1>:<Brand/>} source={sourceTitle} sourceClear={activeGroup?()=>focusSource(null):null} dirty={dirty}
+          sourceTag={sourceFile&&origins[sourceFile.id].tag} sourcePath={sourceFile?.path} onSourceMenu={sourceFile?event=>sourceMenu(event,sourceFile):undefined}
           drawer={drawer||pinnedSidebar} toggleSources={()=>{if(pinnedSidebar)collapseSidebar(true);else setDrawer(!drawer)}}
           actions={<div className="header-actions">
             {!drawer&&followAction}
@@ -1387,6 +1395,7 @@ function App({settings,saveSettings}){
         }}/>}
         </div>
         {detailsOpen&&detail&&file&&<Detail maskReading={maskReading} size={size} {...{expanded,setExpanded}} tab={reading.detailTab} setTab={detailTab=>patchReading({detailTab})}
+          origin={origins[file.id]} onSourceMenu={event=>sourceMenu(event,file)}
           onSelectionMenu={(event,selection)=>setContext({selection,x:event.clientX,y:event.clientY,actions:[]})}
           query={search.filtered?applied:null} r={detail} file={file} files={files} close={close} filter={search.toggle} addColumn={addColumn}
           actions={<>{tabs&&settings.ai?.enabled&&<button title={t('AI 排障助手')} onClick={panel('ai')}><IconSparkles/></button>}
@@ -1441,7 +1450,7 @@ function App({settings,saveSettings}){
         <button className="btn primary">{t('打开粘贴内容')}</button>
       </form>
     </Panel>}
-    {tool==='compare'&&<Compare files={files} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={locateRecord}/>}
+    {tool==='compare'&&<Compare files={files.map(file=>({...file,name:origins[file.id].name}))} ids={subset.map(file=>file.id)} result={result} close={()=>setTool('')} locate={locateRecord}/>}
     {tool==='clusters'&&<Clusters query={applied} files={subset} close={closeTool}/>}
     {tool==='dedup'&&<Dedup query={applied} files={subset} close={closeTool}/>}
     {tool==='workspace'&&<Panel title={t('管理工作区')} close={()=>setTool('')}>

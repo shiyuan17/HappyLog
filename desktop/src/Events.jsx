@@ -11,6 +11,7 @@ import {usePreview} from './usePreview'
 import JsonTree from './JsonTree'
 import Decoder,{Stack} from './Decoder'
 import {useT} from './i18n'
+import {SourceDirectory} from './Ops'
 import {Paint} from './Highlights'
 
 export const keyOf = r=>r.id+'-'+r.line
@@ -238,7 +239,7 @@ export function Detail({size,expanded,...props}) {
   </section>
 }
 
-function DetailContent({maskReading,r,file,files,close,filter,addColumn,children,expanded,setExpanded,actions,tab:preferred,setTab,query,onSelectionMenu}) {
+function DetailContent({maskReading,r,file,origin,onSourceMenu,files,close,filter,addColumn,children,expanded,setExpanded,actions,tab:preferred,setTab,query,onSelectionMenu}) {
   const translate=useT()
   const structured=Object.keys(r.fields).length>0
   const labels={raw:'原文',fields:'字段',context:'上下文',trace:'同请求'}
@@ -268,10 +269,11 @@ function DetailContent({maskReading,r,file,files,close,filter,addColumn,children
   const feedback=target=>copy.target===target&&(copy.success?'已复制':'请手动复制')
   const fieldAction=(label,icon,action)=><button className="field-action icon" title={label} aria-label={label} onClick={action}>{icon}</button>
   return <>
-    <header><h3 title={file.path}>{file.name}</h3><small title={file.encoding}>第 {lines(r)} 行</small>
+    <header><h3 title={file.path} onContextMenu={onSourceMenu}>{file.name}</h3><small title={file.encoding}>第 {lines(r)} 行</small>
       {actions}<button disabled={r.partial} title={translate('复制原文')} aria-label={feedback('raw')||translate('复制原文')} onClick={()=>copyText(visible.raw,'raw')}>{feedback('raw')&&copy.success?<IconCheck/>:<IconCopy/>}</button>
       <button title={translate(expanded?'还原':'放大查看')} onClick={()=>setExpanded(!expanded)}>{expanded?<IconMinimize/>:<IconMaximize/>}</button>
       <button className="icon" title={translate('关闭详情 (Esc)')} onClick={close}><IconX/></button></header>
+    <SourceDirectory origin={origin} path={file.path} onContextMenu={onSourceMenu}/>
     <nav className="tabs">{tabs.map(key=><button key={key} title={key==='trace'?translate('同请求'):undefined} aria-pressed={tab===key} onClick={()=>setTab(key)}>{translate(labels[key])}</button>)}</nav>
     {children}
     {r.partial?<p className="empty" role="status">{translate('读取中…')}</p>:<div className="content" tabIndex={0} key={keyOf(r)+tab}>

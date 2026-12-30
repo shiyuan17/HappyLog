@@ -1,24 +1,21 @@
 import React,{useContext} from 'react'
 import {day,clock,useT} from './i18n'
-export function describeSources(files,metadata){
-  const parts=files.map(file=>(file.path||file.name).split(/[\\/]/))
-  return Object.fromEntries(files.map((file,index)=>{
-    const entry=metadata[file.id]??{}
-    const path=parts[index]
-    let depth=1
-    const label=()=>path.slice(-depth).join('/')
-    const duplicate=()=>parts.some((other,slot)=>slot!==index&&other.slice(-depth).join('/')===label())
-    while(depth<path.length&&duplicate())depth++
-    const alias=entry.alias?.trim()||file.name
-    return [file.id,{...entry,alias,name:entry.alias?.trim()||(duplicate()?'#'+file.id+' · '+file.name:label())}]
-  }))
+export function SourceDirectory({origin,path,onContextMenu}){
+  const {prefix,tag,suffix}=origin
+  if(!tag)return null
+  return <span className="source-directory" title={path} onContextMenu={onContextMenu}>
+    {prefix&&<span>{prefix}</span>}
+    <b>{tag}</b>
+    {suffix&&<span>/{suffix}</span>}
+  </span>
 }
 export function SourceGroups({files,metadata,save,filter,choose}){
   const [draft,update]=React.useState(metadata)
+  const {origins}=useContext(Ops)
   return <div className="ops-form">
     <p>主机与环境仅保存在工作区。相同环境内可跨来源关联请求。</p>
     {files.map(file=><div key={file.id} className="ops-item">
-      <strong title={file.path}>#{file.id} · {file.name}</strong>
+      <strong title={file.path}>#{file.id} · {file.name}<SourceDirectory origin={origins[file.id]} path={file.path}/></strong>
       {['alias','host','environment'].map((key,index)=><input key={key} placeholder={['来源别名','主机','环境'][index]} aria-label={file.name+' '+['来源别名','主机','环境'][index]} maxLength={80} value={draft[file.id]?.[key]??''} onChange={event=>update({...draft,[file.id]:{...draft[file.id],[key]:event.target.value}})}/>)}
     </div>)}
     <div className="ops-inline"><button className="btn primary" onClick={()=>save(draft)}>保存来源设置</button>

@@ -1,6 +1,7 @@
 import {menu,sources} from './menus'
 import {test,expect} from '@playwright/test'
 import {preview} from 'vite'
+import {describeSources} from '../src/sourceLabels'
 
 let server
 test.beforeAll(async()=>{server=await preview({preview:{host:'127.0.0.1',port:0}})})
@@ -240,6 +241,43 @@ test('仅校时保留书签备注，修改编码时按来源提醒并清除',asy
   await expect(page.locator('.event').first()).toBeVisible()
   await expect(page.getByLabel('有书签',{exact:true})).toHaveCount(0)
   await expect(page.locator('.bookmark-note')).toHaveCount(0)
+})
+
+test('同名来源省略公共尾目录，保留必要的环境、盘符或共享主机',()=>{
+  const labels=(...paths)=>Object.values(describeSources(paths.map((path,index)=>({id:index+1,path,name:'api.log'})))).map(origin=>origin.tag)
+  expect(labels('D:/Prod/Order/Logs/api.log','D:/Test/Order/Logs/api.log','D:/Prod/User/Logs/api.log')).toEqual(['Prod / Order','Test / Order','User'])
+  expect(labels(String.raw`\\?\D:\Logs\api.log`,'E:/Logs/api.log')).toEqual(['D:','E:'])
+  expect(labels(String.raw`\\?\UNC\nas01\share\api.log`,String.raw`\\nas02\share\api.log`)).toEqual(['//nas01','//nas02'])
+  expect(labels('api.log','api.log')).toEqual(['#1','#2'])
+  expect(labels('/logs/gateway/api.log')).toEqual([''])
+})
+
+test('同名文件在来源列表、顶栏和详情中显示一致的目录，关闭其他来源后恢复单行',async({page})=>{
+  await launch(page)
+  const picker=page.locator('.source-picker')
+  await expect(picker).toHaveText('全部日志')
+  await page.locator('.event').first().click()
+  const directory=page.locator('.details .source-directory')
+  await expect(directory.locator('b')).toHaveText('gateway')
+  await expect(directory).toHaveAttribute('title','/logs/gateway/api.log')
+  await directory.click({button:'right'})
+  await page.getByRole('menuitem',{name:'打开所在目录'}).click()
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='open_source_directory'))).toEqual([{command:'open_source_directory',id:1}])
+  await sources(page)
+  await expect(page.locator('.source-directory b').filter({hasText:'database'})).toHaveCount(1)
+  await page.locator('.source .select').last().click()
+  await expect(picker.locator('.source-tag')).toHaveText('database')
+  await expect(picker).toHaveAttribute('title',/\/logs\/database\/api.log/)
+  await page.locator('.event').first().click()
+  await expect(directory).toHaveText('/logs/database')
+  await page.setViewportSize({width:440,height:600})
+  for(const item of await picker.locator('span,.source-tag').all()){
+    expect(await item.evaluate(element=>element.clientWidth>=element.scrollWidth)).toBe(true)
+  }
+  await picker.click({button:'right'})
+  await page.getByRole('menuitem',{name:'关闭其他来源'}).click()
+  await expect(picker).toHaveText('api.log')
+  await expect(page.locator('.source-directory')).toHaveCount(0)
 })
 
 test('单来源主机分组和多来源环境分组在顶栏明确显示且可清除',async({page})=>{

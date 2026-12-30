@@ -102,6 +102,7 @@ const english={
   "Nginx 错误日志":"Nginx error log","IIS W3C 访问日志":"IIS W3C access log","Redis 服务日志":"Redis server log","PostgreSQL 数据库日志":"PostgreSQL database log","MySQL 慢查询":"MySQL slow query",
   "主机别名或 user@host":"Host alias or user@host","端口":"Port","端口无效":"Invalid port","上级目录 (..)":"Parent directory (..)",
   "复制完整路径":"Copy full path","复制文件名":"Copy file name","关闭其他来源":"Close other sources",
+  "打开所在目录":"Open containing folder",
   "关闭其他来源会停止其实时流并丢弃相关未保存记录，不会删除文件。继续？":"Closing other sources stops their live streams and discards associated unsaved records. Files will not be deleted. Continue?",
   "模板参数无效":"Invalid template parameters","高亮正则无效":"Invalid highlight regex",
   "请输入有效筛选条件，不支持统计管道":"Enter a valid filter without an aggregation pipeline.",

@@ -1027,6 +1027,18 @@ impl Library {
         }
         Ok(())
     }
+    pub fn source_directory(&self, id: u32) -> Result<PathBuf> {
+        let source = &self.sources[self.find(id)?];
+        if source.managed.is_some() || (source.snapshot.is_some() && !self.is_file_follow(id)) {
+            return Err("临时来源没有可打开的目录".into());
+        }
+        source
+            .path
+            .parent()
+            .map(Path::to_owned)
+            .ok_or_else(|| "找不到来源目录".into())
+    }
+
     pub fn status(&mut self) -> Value {
         self.check_reading_sources();
         json!({"files":self.live_status(),"warnings":std::mem::take(&mut self.warnings)})

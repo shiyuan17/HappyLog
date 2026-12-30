@@ -98,6 +98,18 @@ aside header{height:40px;justify-content:flex-end;gap:4px;padding:0 12px}
 .source-filter{margin:4px 12px 6px;padding:7px 9px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text)}
 .source{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;padding:6px 4px 6px 12px;margin-block:2px;cursor:pointer}
 .source{min-height:36px}
+.source-directory{display:flex;align-items:baseline;min-width:0;white-space:nowrap;color:var(--secondary);font-size:12px;font-weight:400;line-height:18px}
+.source-directory span,.source-directory b,.source-tag{overflow:hidden;text-overflow:ellipsis}
+.source-directory b{flex:none;max-width:100%;font-weight:600;color:var(--text)}
+.source>.source-directory{grid-column:1/-1;padding-left:25px}
+.selected>.source-directory b{color:var(--hl-color-action-text)}
+.details>.source-directory{flex:none;margin:-4px var(--pad) 4px}
+.workspace-header .source-tag{flex:0 0 auto;max-width:54%;padding:2px 6px;border-radius:4px;background:var(--side);color:var(--secondary);font-size:12px;font-weight:500}
+@media(max-width:760px){
+ .workspace .workspace-header .source-picker:has(.source-tag){display:grid;grid-template-rows:repeat(2,18px);grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:column;gap:0 4px;height:40px;text-align:left}
+ .source-picker .source-tag{grid-column:1;grid-row:2;max-width:100%;padding:0;background:none}
+ .source-picker:has(.source-tag) :is(small,svg:last-child){grid-row:1/3}
+}
 .workspace-name{padding:0 18px;color:var(--secondary);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
 .workspace-name span{color:var(--amber)}
 .source button.icon{width:24px;height:24px;color:var(--muted)}

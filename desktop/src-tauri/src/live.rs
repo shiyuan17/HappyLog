@@ -573,6 +573,12 @@ impl Library {
         let source = self.sources[self.find(id)?].clone();
         self.start_follow(&source, history)
     }
+    pub(super) fn is_file_follow(&self, id: u32) -> bool {
+        self.streams
+            .0
+            .get(&id)
+            .is_some_and(|stream| stream.lock().unwrap().encoding.is_some())
+    }
     pub(super) fn reencode_follow(&mut self, id: u32, encoding: String) -> Result<()> {
         {
             let stream = self.streams.0.get(&id).ok_or("实时来源已关闭")?;

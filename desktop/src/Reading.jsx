@@ -91,12 +91,12 @@ export function Menu({name,label,title,icon,children,align='right'}){
     {open&&<div className={'reading-menu '+align} onClick={event=>{if(event.target.closest('button')){root.current.firstChild.focus({preventScroll:true});setOpen(false)}}}>{children}</div>}
   </div>
 }
-export function WorkspaceHeader({brand,source,dirty,drawer,toggleSources,tabbar,actions,analysis,more,focused,exit,sourceClear,chart}){
+export function WorkspaceHeader({brand,source,sourceTag,sourcePath,onSourceMenu,dirty,drawer,toggleSources,tabbar,actions,analysis,more,focused,exit,sourceClear,chart}){
   const translate=useT()
   return <header className="workspace-header" data-tauri-drag-region="">
     {brand}<i className="divider"/>
-    <button className="source-picker" aria-label={translate('管理来源')} aria-expanded={drawer} title={translate('管理来源')} onClick={toggleSources}>
-      <IconBraces/><span>{source}</span>{dirty&&<small aria-label={translate('有未保存变更')}>●</small>}<IconChevronDown/>
+    <button className="source-picker" aria-label={translate('管理来源')} aria-description={sourcePath} aria-expanded={drawer} title={[translate('管理来源'),sourcePath].filter(Boolean).join('\n')} onClick={toggleSources} onContextMenu={onSourceMenu}>
+      <IconBraces/><span>{source}</span>{sourceTag&&<b className="source-tag">{sourceTag}</b>}{dirty&&<small aria-label={translate('有未保存变更')}>●</small>}<IconChevronDown/>
     </button>
     {sourceClear&&<button className="icon" title={translate('清除分组')} aria-label={translate('清除分组')} onClick={sourceClear}><IconX/></button>}
     {tabbar}<div className="drag-space" data-tauri-drag-region=""/>

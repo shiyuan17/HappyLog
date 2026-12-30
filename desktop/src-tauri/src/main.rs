@@ -765,6 +765,24 @@ fn status(state: State<Store>) -> Value {
     state.lock().unwrap().status()
 }
 #[tauri::command]
+async fn open_source_directory(state: State<'_, Store>, id: u32) -> Result<(), String> {
+    let directory = state.lock().unwrap().source_directory(id)?;
+    if !directory.is_dir() {
+        return Err("来源目录不存在或不可访问".into());
+    }
+    #[cfg(windows)]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program)
+        .arg(dunce::simplified(&directory))
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+#[tauri::command]
 async fn change(
     state: State<'_, Store>,
     id: u32,
@@ -1028,6 +1046,7 @@ fn main() {
             choose_folder,
             sample,
             status,
+            open_source_directory,
             change,
             preview,
             view,
@@ -1106,6 +1125,7 @@ fn main() {
         choose_folder,
         sample,
         status,
+        open_source_directory,
         change,
         preview,
         view,
