@@ -16,7 +16,7 @@ async function palette(page,term){
 test.beforeEach(async({page})=>{
   await page.addInitScript(()=>{
     Object.defineProperty(navigator,'platform',{value:'Win32'})
-    let settings={language:'zh-CN',ai:{enabled:false}}
+    let settings={language:'zh-CN',ai:{enabled:false},...JSON.parse(sessionStorage.getItem('settingsFixture'))}
     let active=1,serial=1
     const sessions=[{id:1,title:'标签页 1',count:0}]
     let recent=JSON.parse(sessionStorage.getItem('recentFixture'))??[{path:'a.log',name:'a.log',kind:'file'},{path:'b.happylog',name:'b.happylog',kind:'workspace'}]
@@ -151,7 +151,7 @@ test('最近记录可打开工作区和文件、移除、清空',async({page})=>
 test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async({page})=>{
   await button(page,'全局设置').click()
   await page.getByLabel('字号').fill('17')
-  await page.getByLabel('字体族').fill('Consolas')
+  await page.getByLabel('字体族').selectOption('Consolas')
   await page.getByLabel('语言').selectOption('en-US')
   await page.getByLabel('时区').selectOption('UTC+8')
   await page.getByLabel('实时最大行数').fill('90000')
@@ -160,7 +160,7 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await menu(page,'view','Auto detect')
   const row=page.locator('.event').first()
   await expect(row).toHaveCSS('font-size','17px')
-  await expect(row).toHaveCSS('font-family','Consolas')
+  await expect(row).toHaveCSS('font-family',/^Consolas,/)
   await expect(row).toContainText('08:00:00')
   await menu(page,'more')
   await page.locator('.more-menu').getByRole('button',{name:'Global Settings',exact:true}).click()
@@ -169,6 +169,44 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await button(page,'Save Settings').click()
   await sources(page)
   await expect(button(page,'打开文件')).toBeVisible()
+})
+test('字体下拉列表保留旧配置和非默认字号',async({page})=>{
+  const legacy={font_family:'"My Mono", monospace',font_size:16}
+  await page.evaluate(settings=>sessionStorage.setItem('settingsFixture',JSON.stringify(settings)),legacy)
+  await page.reload()
+  await button(page,'全局设置').click()
+  const family=page.getByLabel('字体族')
+  await expect(family).toHaveValue(legacy.font_family)
+  await page.getByLabel('字体模式').selectOption('windows')
+  await expect(page.getByLabel('字号')).toHaveValue('16')
+  await family.selectOption('JetBrains Mono')
+  await expect(page.locator('.font-preview div')).toHaveCSS('font-family',/^Jet,/)
+  await family.selectOption(legacy.font_family)
+  await button(page,'保存设置').click()
+  await button(page,'打开文件').click()
+  await expect(page.locator('.event').first()).toHaveCSS('font-family',/^"My Mono", monospace/)
+})
+test('Windows 兼容字体预览、保存与详情同步',async({page})=>{
+  await button(page,'全局设置').click()
+  const mode=page.getByLabel('字体模式')
+  await expect(mode).toHaveValue('standard')
+  await mode.selectOption('windows')
+  await expect(page.getByLabel('字号')).toHaveValue('14')
+  await expect(page.locator('.font-preview div')).toHaveCSS('font-family',/^Consolas,/)
+  await expect(page.locator('.app')).toHaveCSS('font-family',/^Inter,/)
+  await button(page,'保存设置').click()
+  await button(page,'打开文件').click()
+  await expect(page.locator('.app')).toHaveCSS('font-family',/^"Segoe UI",/)
+  const row=page.locator('.event').first()
+  await row.click()
+  for(const target of [row,page.locator('.details .formatted-preview').first()]){
+    await expect(target).toHaveCSS('font-family',/^Consolas,/)
+    await expect(target).toHaveCSS('font-size','14px')
+  }
+  await palette(page,'全局设置')
+  await expect(mode).toHaveValue('windows')
+  await mode.selectOption('standard')
+  await expect(page.locator('.font-preview div')).toHaveCSS('font-family',/^Jet,/)
 })
 test('命令面板键盘筛选和焦点恢复',async({page})=>{
   await button(page,'打开文件夹').focus()

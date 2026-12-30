@@ -137,9 +137,12 @@ fn settings() {
     };
     let before = get_settings().unwrap();
     assert_eq!(before["ai"]["enabled"], false);
-    let saved =
-        save_settings(json!({"font_size":17,"cache_dir":dir,"ai":{"api_key":"secret-key"}}))
-            .unwrap();
+    assert_eq!(before["windows_font_mode"], false);
+    let saved = save_settings(json!({
+        "windows_font_mode":true,"font_size":17,"cache_dir":dir,"ai":{"api_key":"secret-key"}
+    }))
+    .unwrap();
+    assert_eq!(saved["windows_font_mode"], true);
     assert_eq!(saved["ai"]["has_api_key"], true);
     assert!(!saved.to_string().contains("secret-key"));
     assert_eq!(get_settings().unwrap(), saved);

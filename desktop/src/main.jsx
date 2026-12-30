@@ -1,6 +1,6 @@
 import {IconSettings,IconPlug,IconSparkles,IconLayoutGrid,IconFolder,IconInfoCircle,IconBroadcast} from '@tabler/icons-react'
 import RecentList from './RecentList'
-import Settings,{defaults as preferences,normalized} from './Settings'
+import Settings,{defaults as preferences,fontStyle,normalized} from './Settings'
 import CommandPalette from './CommandPalette'
 import {I18nContext,useT,setZone,clock} from './i18n'
 import React,{lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from 'react'
@@ -1181,7 +1181,7 @@ function App({settings,saveSettings}){
     }catch(error){warn(String(error))}
   }
   const ops={origins,environments,traceAction,parseRules,zone:settings.timezone,count,range:applied.range,conditions:search.chips.map(([label])=>label),ids:subset.map(item=>item.id)}
-  return <Ops.Provider value={ops}><HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px','--log-size':settings.font_size+'px','--log-font':settings.font_family||'var(--mono)'}} className={'app '+(files.length?'workspace ':'')+platform+(light?' light':'')+(compact?' compact':'')+(collapsed||focus?' collapsed':'')+(durationBars?' duration-bars':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
+  return <Ops.Provider value={ops}><HighlightContext.Provider value={compiled}><div style={{'--sidebar-width':sidebarWidth+'px',...fontStyle(settings)}} className={'app '+(files.length?'workspace ':'')+platform+(light?' light':'')+(compact?' compact':'')+(collapsed||focus?' collapsed':'')+(durationBars?' duration-bars':'')+(focus?' focused':'')+(detailsOpen&&current?' reading':'')}>
     {platform==='windows'&&appWindow&&<WindowControls/>}
     {!files.length?<div className="welcome">
       <header data-tauri-drag-region=""><Brand/><div className="phase-tools">{phaseTools}</div><div className="push">{toggle}</div></header>

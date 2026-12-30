@@ -33,6 +33,7 @@ impl Default for AiSettings {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct AppSettings {
+    pub windows_font_mode: bool,
     pub font_family: String,
     pub font_size: u8,
     pub timezone: String,
@@ -49,6 +50,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            windows_font_mode: false,
             font_family: String::new(),
             font_size: 13,
             timezone: "local".into(),

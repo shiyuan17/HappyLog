@@ -51,6 +51,11 @@ dialog.tools.phase-panel{width:min(590px,96vw);overflow-wrap:anywhere}
 .phase-panel form,.phase-panel .preferences,.phase-list,.phase-panel .preferences label{display:grid;gap:10px;min-width:0}
 .phase-panel .preferences{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px}
 .phase-panel .preferences label{font-size:13px;gap:4px}
+body{--standard-sans:var(--hl-font-sans)}
+.font-preview{grid-column:1/-1;background:var(--side);padding:8px 12px;border-radius:6px;overflow-wrap:anywhere}
+.font-preview strong{font-size:12px;color:var(--secondary);font-weight:600}
+.font-preview div{font:var(--log-size)/1.5 var(--log-font)}
+.workspace .details .content :is(.formatted-preview,.payload-header,.json-tree,.stack,.near,dl,.field-row dd){font-family:var(--log-font);font-size:var(--log-size)}
 .phase-panel input:not([type=checkbox]),.phase-panel select{width:100%;min-width:0;padding:6px 9px;background:var(--bg);border:1px solid var(--border);border-radius:6px;height:36px}
 .phase-panel input:focus{outline:1px solid var(--hl-color-action-text)}
 .phase-panel .privacy,.phase-panel p,.phase-panel pre,.phase-panel textarea{margin:12px 0}
