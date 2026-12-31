@@ -240,7 +240,7 @@ impl Literal<'_> {
         source: &Source,
         block: Block,
         cancel: &AtomicBool,
-        mut accept: impl FnMut(Mark, u64, &str, bool) -> bool,
+        mut accept: impl FnMut(Mark, u64, &str, bool, u64) -> bool,
     ) -> Result<()> {
         source.check()?;
         let mut pos = block.start;
@@ -257,9 +257,7 @@ impl Literal<'_> {
             } else if let Some(last) = memchr::memrchr(b'\n', &chunk[..size]) {
                 last + 1
             } else {
-                return source.walk_text(pos, false, until, |mark, end, raw, bad, _| {
-                    accept(mark, end, raw, bad)
-                });
+                return source.walk_text(pos, false, until, accept);
             };
             let bytes = &chunk[..len];
             let needle = self.finder.needle();
@@ -313,6 +311,7 @@ impl Literal<'_> {
                     pos.line,
                     raw,
                     bad,
+                    (end - start) as u64,
                 ) {
                     return Ok(());
                 }

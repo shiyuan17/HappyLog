@@ -10,7 +10,8 @@ use std::{
 pub fn init(db: &Connection, settings: &Settings) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE patterns(service TEXT,label TEXT,signature TEXT,level TEXT);
-    CREATE TABLE members(pattern,source,line,offset,stamp,trace);",
+    CREATE TABLE members(pattern,source,line,offset,stamp,trace);
+    CREATE TABLE links(source,line,other,PRIMARY KEY(source,line));",
     )?;
     if settings.dedup().is_some() {
         db.execute_batch(
@@ -185,21 +186,89 @@ static DIAG: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
+static EXCEPTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[\w.$]+(?:Exception|Error)\b").unwrap());
+
+fn diagnostic_message(event: &Event) -> String {
+    let clean = without_timestamp(event, &event.message);
+    let body = clean
+        .split_once(['{', '['])
+        .filter(|(prefix, _)| !prefix.trim().is_empty() && clean.trim_end().ends_with(['}', ']']))
+        .map_or(clean, |(prefix, _)| prefix.trim_end());
+    let mut result = body.to_owned();
+    if let Some(route) = event.fields.get("route") {
+        let info = ["Info", "Message", "message", "error"]
+            .iter()
+            .filter_map(|key| event.fields.get(*key))
+            .find(|text| !text.is_empty());
+        if clean.contains("://") || clean.starts_with("ID:") {
+            result = route.clone();
+        }
+        if let Some(reason) = info
+            && reason != &result
+        {
+            result.push_str(" · ");
+            result.extend(reason.chars().take(180));
+        }
+    }
+    if let Some(cause) = event
+        .raw
+        .lines()
+        .skip(1)
+        .take(64)
+        .filter(|line| line.len() < 4096)
+        .filter_map(|line| EXCEPTION.find(line))
+        .last()
+        && !result.contains(cause.as_str())
+    {
+        result.push_str(" · ");
+        result.push_str(cause.as_str());
+    }
+    result
+}
+
+fn informative(token: &str) -> bool {
+    !matches!(
+        token,
+        "<*>" | "ERROR" | "FATAL" | "WARN" | "INFO" | "DEBUG" | "TRACE" | "·" | "-" | ":"
+    )
+}
+
 pub(crate) fn normalized(event: &Event, normalize: bool) -> (String, String) {
     let mut label = event.message.clone();
     let mut signature = String::new();
 
     if normalize {
         label.clear();
+        let message = diagnostic_message(event);
         let mut start = 0;
-        for part in DIAG.find_iter(&event.message) {
-            label.push_str(&DYNAMIC.replace_all(&event.message[start..part.start()], "<*>"));
+        for part in DIAG.find_iter(&message) {
+            label.push_str(&DYNAMIC.replace_all(&message[start..part.start()], "<*>"));
             signature.push_str(part.as_str());
             signature.push('\n');
             label.push_str(part.as_str());
             start = part.end();
         }
-        label.push_str(&DYNAMIC.replace_all(&event.message[start..], "<*>"));
+        label.push_str(&DYNAMIC.replace_all(&message[start..], "<*>"));
+        if let Some(route) = event.fields.get("route").or_else(|| {
+            event
+                .fields
+                .get("path")
+                .filter(|path| path.starts_with('/'))
+        }) {
+            let path = route.split(['?', '#']).next().unwrap_or_default();
+            let route = crate::analysis::normalize_route(path);
+            signature.push_str(&format!("route={route}\n"));
+            if let Some((_, reason)) = label.split_once(" · ") {
+                signature.push_str(reason);
+                signature.push('\n');
+            }
+            if let Some(rest) = label.strip_prefix("<*>") {
+                label = format!("{route}{rest}");
+            } else if !label.contains(&route) {
+                label.push_str(&format!(" · {route}"));
+            }
+        }
     }
     for keys in [
         &[
@@ -208,8 +277,14 @@ pub(crate) fn normalized(event: &Event, normalize: bool) -> (String, String) {
             "exception_type",
             "error.type",
         ][..],
-        &["error.code", "errorCode", "error_code", "code"][..],
-        &["status", "statusCode", "status_code", "http.status_code"][..],
+        &["error.code", "errorCode", "error_code", "code", "ErrorCode"][..],
+        &[
+            "status",
+            "statusCode",
+            "status_code",
+            "http.status_code",
+            "StatusCode",
+        ][..],
     ] {
         if let Some((name, value)) = keys
             .iter()
@@ -228,6 +303,8 @@ struct Template {
 }
 #[derive(Default)]
 pub struct Drain {
+    previous: Option<(usize, u64, i64, String, u64)>,
+    pub linked: usize,
     buckets: HashMap<(String, String, usize), Vec<Template>>,
     exact: HashMap<(String, String), i64>,
 }
@@ -244,6 +321,29 @@ impl Drain {
         } else {
             self.cluster(db, event, settings)?
         };
+        if settings.dedup().is_none()
+            && matches!(event.level.as_str(), "ERROR" | "FATAL")
+            && let Some(stamp) = event.order
+        {
+            if let Some((source, end, time, trace, time_line)) = self.previous.take()
+                && source == index
+                && end + 1 == event.line
+                && (0..=5000).contains(&stamp.saturating_sub(time))
+                && (event.trace.is_empty() || trace.is_empty() || trace == event.trace)
+                && !event.fields.contains_key("route")
+                && (event.message.contains("失败")
+                    || event.message.to_ascii_lowercase().contains("failed"))
+            {
+                db.prepare_cached("INSERT INTO links VALUES(?,?,?),(?,?,?)")?
+                    .execute(params![
+                        index, event.line, time_line, index, time_line, event.line
+                    ])?;
+                self.linked += 1;
+            }
+            if event.fields.contains_key("route") {
+                self.previous = Some((index, event.end, stamp, event.trace.clone(), event.line));
+            }
+        }
         db.prepare_cached("INSERT INTO members VALUES(?,?,?,?,?,nullif(?,''))")?
             .execute(params![
                 id,
@@ -274,7 +374,11 @@ impl Drain {
                 .collect::<Vec<_>>();
             let candidates = self
                 .buckets
-                .entry((event.service.clone(), signature, tokens.len()))
+                .entry((
+                    event.service.clone(),
+                    format!("{}\n{}", event.level, signature),
+                    tokens.len(),
+                ))
                 .or_default();
             let best = candidates
                 .iter_mut()
@@ -283,13 +387,23 @@ impl Drain {
                         .tokens
                         .iter()
                         .zip(&tokens)
-                        .filter(|(before, after)| before == after)
+                        .filter(|(before, after)| before == after && informative(after))
                         .count();
-                    (candidate, score)
+                    let lost = candidate
+                        .tokens
+                        .iter()
+                        .zip(&tokens)
+                        .filter(|(before, after)| informative(before) && !informative(after))
+                        .count();
+                    (candidate, score, std::cmp::Reverse(lost))
                 })
-                .max_by_key(|(_, score)| *score);
-            if let Some((candidate, score)) = best
-                && score as f64 >= threshold * tokens.len() as f64
+                .max_by_key(|(_, score, lost)| (*score, *lost));
+            if let Some((candidate, score, _)) = best
+                && (candidate.tokens == tokens
+                    || score > 0
+                        && score as f64
+                            >= threshold
+                                * tokens.iter().filter(|token| informative(token)).count() as f64)
             {
                 let mut changed = false;
                 for (before, after) in candidate.tokens.iter_mut().zip(tokens) {
@@ -323,7 +437,7 @@ impl Drain {
 }
 pub fn finish(db: &Connection) -> rusqlite::Result<usize> {
     db.execute_batch("CREATE INDEX by_pattern ON members(pattern,stamp DESC);
-    CREATE TABLE groups AS SELECT pattern,count(*) AS total,min(stamp) AS first,max(stamp) AS last,count(DISTINCT trace) AS traces
+    CREATE TABLE groups AS SELECT pattern,count(*) AS total,min(stamp) AS first,max(stamp) AS last,count(DISTINCT trace) AS traces,min(source) AS first_source,max(source) AS last_source
     FROM members GROUP BY pattern ORDER BY total DESC,pattern;
     CREATE UNIQUE INDEX group_number ON groups(pattern);
     CREATE TABLE ranked(source,line,offset,hit,pattern);
@@ -370,16 +484,30 @@ impl Library {
                 });
                 return Ok(Value::Array(trend.collect()));
             }
-            let mut statement=db.prepare("SELECT pattern,service,label,total,first,last,traces,(SELECT min(rowid)-1 FROM ranked WHERE ranked.pattern=groups.pattern),level
+            let mut statement=db.prepare("SELECT pattern,service,label,total,first,last,traces,(SELECT min(rowid)-1 FROM ranked WHERE ranked.pattern=groups.pattern),level,first_source,last_source
                 FROM groups JOIN patterns ON patterns.rowid=pattern WHERE groups.rowid>? ORDER BY groups.rowid LIMIT 32")?;
             let rows = statement
                 .query_map([start], |row| {
+                    let parent = |index: usize| {
+                        result
+                            .sources
+                            .get(index)?
+                            .path
+                            .parent()?
+                            .file_name()?
+                            .to_str()
+                    };
+                    let first: usize = row.get(9)?;
+                    let last: usize = row.get(10)?;
+                    let source_name = parent(first)
+                        .filter(|name| (first..=last).all(|index| parent(index) == Some(*name)));
                     Ok(json!({
                         "id":row.get::<_,usize>(0)?, "service":row.get::<_,String>(1)?,
                         "message":row.get::<_,String>(2)?, "total":row.get::<_,usize>(3)?,
                         "first":row.get::<_,Option<i64>>(4)?, "last":row.get::<_,Option<i64>>(5)?,
                         "traces":row.get::<_,usize>(6)?, "start":row.get::<_,usize>(7)?,
-                        "level":row.get::<_,Option<String>>(8)?
+                        "level":row.get::<_,Option<String>>(8)?,
+                        "sourceName":source_name
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

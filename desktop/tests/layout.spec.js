@@ -531,6 +531,36 @@ test('桌面工作区、书签、跳转和全局同请求',async({page})=>{
   }
 })
 
+test('聚类区分超长记录与失败，按需预览并定位疑似重复事件',async({page})=>{
+  await page.addInitScript(()=>{
+    const row={id:1,line:3,end:3,raw:'ERROR failed',level:'ERROR',fields:{},time:'',linkedLine:2}
+    let selected=0
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[{id:1,name:'demo.log',size:3000000,count:3,done:true}],warnings:[]}
+      if(command==='view_window')return [row]
+      if(command==='search')selected=Number(args.query.cluster?.scope==='all')
+      if(command==='poll_query')return {summary:{groups:1,count:2,linkedPairs:1,errors:[],truncations:{1:{total:1,selected,examples:[{id:1,line:1,offset:0,bytes:2097152,selected}]}}}}
+      if(command==='cluster_page')return [{id:1,total:2,start:0,message:'failed',traces:0}]
+      if(command==='query_page')return {rows:[row]}
+      if(command==='context'){window.contextLine=args.line;return [row]}
+      if(command==='read_raw_slice')return {text:args.reveal===false&&args.byteStart===2095104?'masked tail':'unexpected'}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  await menu(page,'analysis','异常聚类')
+  const notice=page.locator('.scan-notice')
+  await expect(notice).toContainText('均未纳入当前结果')
+  await expect(notice).not.toHaveClass(/danger|affected/)
+  await notice.locator('summary').click()
+  await expect(notice).toContainText('2.00 MiB')
+  await notice.getByText('预览末尾').click()
+  await expect(notice.locator('pre')).toHaveText('masked tail')
+  await expect(page.locator('.cluster-links')).toContainText('疑似重复 1 对')
+  await page.locator('.members summary').click()
+  await page.getByText('疑似同一事件 · 第 2 行').click()
+  await expect.poll(()=>page.evaluate(()=>window.contextLine)).toBe(2)
+})
+
 test('聚类使用后端整数时段，失败时不读取旧成员并可重试和恢复',async({page})=>{
   await page.addInitScript(()=>{
     const row={id:1,line:1,end:1,message:'timeout',raw:'timeout',level:'ERROR',fields:{},time:''}

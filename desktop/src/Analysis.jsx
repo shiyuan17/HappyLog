@@ -12,7 +12,44 @@ const ratio=(part,total)=>total?(100*part/total).toFixed(1)+'%':'—'
 const titles={sql:'SQL',http:'HTTP 接口',errors:'错误与异常'}
 let serial=Date.now()
 
-export function useReport(query){
+function LongRecord({row,files,open}){
+  const [tail,setTail]=useState(null)
+  const file=files.find(item=>item.id===row.id)
+  async function preview(){
+    if(tail!=null){setTail(null);return}
+    try{
+      const data=await invoke('read_raw_slice',{id:row.id,offset:row.offset,byteStart:Math.max(0,row.bytes-2048),byteLen:2048,reveal:false})
+      setTail(data.text)
+    }catch{setTail('无法读取，请重新载入来源')}
+  }
+  return <div>
+    <div className="lineup">
+      <span title={file?.path}>{file?.name||'#'+row.id} · 第 {row.line} 行 · {(row.bytes/1048576).toFixed(2)} MiB · {row.selected?'已纳入':'未纳入'}</span>
+      <button className="btn" onClick={()=>open(row)}>查看原文与上下文</button>
+      <button className="btn" onClick={preview}>{tail==null?'预览末尾':'收起末尾'}</button>
+    </div>
+    {tail!=null&&<pre>{tail}</pre>}
+  </div>
+}
+
+function ScanNotices({summary,files}){
+  const [context,open]=useState(null)
+  const sources=Object.values(summary.truncations??{})
+  const total=sources.reduce((sum,item)=>sum+item.total,0)
+  const selected=sources.reduce((sum,item)=>sum+item.selected,0)
+  return <>
+    {summary.errors.length>0&&<details className="scan-notice danger"><summary>部分来源未完成 · {summary.errors.length} 项</summary>
+      {summary.errors.map((reason,index)=><div key={index}>{reason}</div>)}</details>}
+    {total>0&&<details className={'scan-notice'+(selected?' affected':'')}>
+      <summary>{sources.length} 个文件包含 {total} 条超长日志 · {selected?selected+' 条已纳入筛选，仅分析前缀':'均未纳入当前结果'} · 查看详情</summary>
+      <p>超过 1 MiB 的记录仅保留前缀，原文件未修改。每个文件最多列出 12 条。</p>
+      {sources.flatMap(source=>source.examples.map(row=><LongRecord key={row.id+'-'+row.line} {...{row,files,open}}/>))}
+    </details>}
+    {context&&<SourceContext row={context} files={files} close={()=>open(null)}/>}
+  </>
+}
+
+export function useReport(query,files=[]){
   const [report,setReport]=useState({})
   const [page,setPage]=useState(0)
   const [rows,setRows]=useState(null)
@@ -50,7 +87,7 @@ export function useReport(query){
   const {progress,summary}=report
   const message=error?<strong role="alert">{error}</strong>:!summary?
     <p role="status">{progress?.sorting?'正在配对和汇总':'正在扫描'} {progress?.total?Math.floor(progress.read/progress.total*100)+'%':''} · 已处理 {number(progress?.count||0)} 条</p>:
-    summary.errors.length>0?<strong className="danger">部分来源未完成 · {summary.errors.join(' / ')}</strong>:null
+    <ScanNotices key={report.token} summary={summary} files={files}/>
   const pager=summary?.count>64&&<div className="pages">
     <button title="上一页" disabled={!page} onClick={()=>setPage(page-1)}><IconChevronLeft/></button>
     {page+1} / {Math.ceil(summary.count/64)}
@@ -83,7 +120,7 @@ export function Related({openTab=false,trace,anchor,files,compact=false,expand})
   const {environments,traceAction}=React.useContext(Ops)
   const [instance,choose]=useState({anchor})
   const [gap,setGap]=useState(30)
-  const {summary,rows,message,pager,token}=useReport({related:trace,instance:{...instance,environments,gap_minutes:gap}})
+  const {summary,rows,message,pager,token}=useReport({related:trace,instance:{...instance,environments,gap_minutes:gap}},files)
   const autoOpen=useRef(openTab)
   useEffect(()=>{
     if(autoOpen.current&&summary?.count&&token){
@@ -161,7 +198,7 @@ function Ranking({files,scope,query,related}){
   const {kind,group}=settings
   const errors=kind==='errors'
   const options={...settings,threshold:limits[kind]}
-  const {summary,rows,message,pager,page,token}=useReport({...query,ids:scope.map(file=>file.id),analysis:options})
+  const {summary,rows,message,pager,page,token}=useReport({...query,ids:scope.map(file=>file.id),analysis:options},files)
   function change(patch){set({...settings,...patch});select('');expand(false)}
   const facets=[...Object.entries(query.include).map(([key,values])=>key+' ∈ '+values.join('/')),...Object.entries(query.exclude).map(([key,values])=>key+' ∉ '+values.join('/'))]
   return <>

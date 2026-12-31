@@ -1,4 +1,11 @@
 dialog.analysis{width:min(850px,100%);background:var(--bg);font-size:13px}
+.scan-notice,.cluster-links{color:var(--muted);font-size:var(--hl-font-size-sm);margin-top:6px}
+.scan-notice{flex:none;max-height:24vh;overflow:auto;overflow-wrap:anywhere}
+.scan-notice summary{cursor:pointer;padding:4px 0}
+.scan-notice.affected{color:var(--hl-color-warning)}
+.scan-notice.danger{color:var(--hl-color-danger)}
+.scan-notice .lineup{color:var(--secondary);margin:4px 0}
+.scan-notice pre{white-space:pre-wrap;max-height:12vh;overflow:auto}
 .analysis>section{overflow:auto;padding:0 var(--pad) 24px}
 .analysis .tabs{padding:0}
 .analysis p{color:var(--secondary);margin:14px 0;overflow-wrap:anywhere}

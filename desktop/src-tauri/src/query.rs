@@ -9,8 +9,25 @@ pub(crate) mod columnar;
 mod groups;
 #[cfg(feature = "storage-lab")]
 pub mod lab;
+mod long_text;
 mod page;
 mod projection;
+impl Truncations {
+    fn record(&mut self, id: u32, mark: Mark, bytes: u64, selected: bool) {
+        self.total += 1;
+        self.selected += usize::from(selected);
+        if self.examples.len() < 12 {
+            self.examples.push(json!({"id":id,"line":mark.line,"offset":mark.offset,"bytes":bytes,"selected":selected}));
+        }
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+struct Truncations {
+    total: usize,
+    selected: usize,
+    examples: Vec<Value>,
+}
 use std::{
     collections::BTreeMap,
     sync::{
@@ -43,6 +60,7 @@ fn pattern(text: &str, regex: bool, sensitive: bool) -> Result<regex::Regex> {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Query {
+    pub full_text: bool,
     pub analysis: Option<crate::analysis::Settings>,
     pub cluster: Option<crate::clusters::Settings>,
     pub related: Option<String>,
@@ -1127,6 +1145,7 @@ impl Job {
 
         let mut leaders = Vec::<(f64, u32, u64)>::new();
         let mut errors = vec![];
+        let mut truncations = BTreeMap::new();
         if let Some(settings) = &query.cluster {
             crate::clusters::init(&db, settings)?
         }
@@ -1159,13 +1178,18 @@ impl Job {
                 present: Vec<bool>,
                 rows: Vec<Row>,
                 levels: Vec<String>,
-                truncated: bool,
+                truncated: Vec<(Mark, u64, bool)>,
                 error: Option<String>,
                 bytes: usize,
                 scanned: usize,
                 offset: u64,
             }
             let literal = Literal::new(&query);
+            let full_text = query.full_text
+                && !query.regex
+                && !query.find
+                && query.field.is_empty()
+                && !query.text.is_empty();
 
             let mut parsed = 0u64;
             let mut write_time = std::time::Duration::ZERO;
@@ -1176,74 +1200,107 @@ impl Job {
                 } else {
                     &query.second
                 };
-            let collect =
-                |batch: &mut Batch, index: usize, mark: Mark, end: u64, raw: &str, bad: bool| {
-                    batch.scanned += 1;
-                    batch.offset = mark.offset;
-                    batch.truncated |= bad && raw.ends_with(crate::TRUNCATED);
-                    let plain;
-                    let raw = if raw.contains('\x1b') {
-                        plain = crate::strip_ansi(raw);
-                        plain.as_str()
-                    } else {
-                        raw
-                    };
-                    if literal
+            let collect = |batch: &mut Batch,
+                           index: usize,
+                           mark: Mark,
+                           end: u64,
+                           raw: &str,
+                           bad: bool,
+                           bytes: u64| {
+                batch.scanned += 1;
+                batch.offset = mark.offset;
+                let truncated = bad && raw.ends_with(crate::TRUNCATED);
+                if truncated {
+                    batch.truncated.push((mark, bytes, false));
+                }
+                let plain;
+                let raw = if raw.contains('\x1b') {
+                    plain = crate::strip_ansi(raw);
+                    plain.as_str()
+                } else {
+                    raw
+                };
+                if !(truncated && full_text)
+                    && literal
                         .as_ref()
                         .is_some_and(|term| !term.possible(raw.as_bytes()))
-                    {
-                        return;
-                    }
-                    let raw_hit = pattern
-                        .as_ref()
-                        .is_some_and(|regex| query.field.is_empty() && regex.is_match(raw));
-                    if query.analysis.is_none()
-                        && !query.find
-                        && query.field.is_empty()
-                        && pattern.is_some()
-                        && !raw_hit
-                    {
-                        return;
-                    }
-                    let event = sources[index].parse(mark, end, raw, bad);
-                    if !referenced.is_empty() {
-                        batch.present.resize(referenced.len(), false);
-                        for (seen, field) in batch.present.iter_mut().zip(&referenced) {
-                            *seen = *seen || filter::any_value(&event, field, |_| true);
+                {
+                    return;
+                }
+                let raw_hit = if truncated && full_text {
+                    match long_text::contains(
+                        &sources[index],
+                        mark.offset,
+                        bytes,
+                        pattern.as_ref().unwrap(),
+                        query.text.len(),
+                        &self.cancelled,
+                    ) {
+                        Ok(hit) => hit,
+                        Err(error) => {
+                            batch.error = Some(error);
+                            return;
                         }
                     }
-                    let hit = raw_hit
-                        || pattern.as_ref().is_some_and(|regex| {
-                            !query.field.is_empty()
-                                && filter::any_value(&event, &query.field, |value| {
-                                    regex.is_match(value)
-                                })
-                        });
-                    let eligible = query.accepts(&event, hit, &condition);
-                    if eligible && query.analysis.is_none() {
-                        batch.levels.push(event.level.clone());
-                    }
-                    let selected = |values: &Vec<String>| {
-                        !event.level.is_empty() && values.contains(&event.level)
-                    };
-                    let accepted = eligible
-                        && included.as_ref().is_none_or(selected)
-                        && !excluded.as_ref().is_some_and(selected);
-                    if !accepted && query.analysis.is_none() {
-                        return;
-                    }
-                    batch.bytes += raw.len();
-                    let first = key(&event, &query.sort);
-                    let second = key(&event, secondary);
-                    batch.rows.push(Row {
-                        event,
-
-                        hit,
-                        accepted,
-                        first,
-                        second,
-                    });
+                } else {
+                    pattern
+                        .as_ref()
+                        .is_some_and(|regex| query.field.is_empty() && regex.is_match(raw))
                 };
+                if query.analysis.is_none()
+                    && !query.find
+                    && query.field.is_empty()
+                    && pattern.is_some()
+                    && !raw_hit
+                {
+                    return;
+                }
+                let event = sources[index].parse(mark, end, raw, bad);
+                if !referenced.is_empty() {
+                    batch.present.resize(referenced.len(), false);
+                    for (seen, field) in batch.present.iter_mut().zip(&referenced) {
+                        *seen = *seen || filter::any_value(&event, field, |_| true);
+                    }
+                }
+                let hit = raw_hit
+                    || pattern.as_ref().is_some_and(|regex| {
+                        !query.field.is_empty()
+                            && filter::any_value(&event, &query.field, |value| {
+                                regex.is_match(value)
+                            })
+                    });
+                let eligible = query.accepts(&event, hit, &condition);
+                if eligible && query.analysis.is_none() {
+                    batch.levels.push(event.level.clone());
+                }
+                let selected =
+                    |values: &Vec<String>| !event.level.is_empty() && values.contains(&event.level);
+                let accepted = eligible
+                    && included.as_ref().is_none_or(selected)
+                    && !excluded.as_ref().is_some_and(selected)
+                    && query.cluster.as_ref().is_none_or(|settings| {
+                        settings.all()
+                            || matches!(event.level.as_str(), "ERROR" | "FATAL")
+                            || crate::analysis::STACK.is_match(&event.raw)
+                    });
+                if truncated && accepted {
+                    batch.truncated.last_mut().unwrap().2 = true;
+                }
+                if !accepted && query.analysis.is_none() {
+                    return;
+                }
+                batch.bytes += raw.len();
+                let first = key(&event, &query.sort);
+                let second = key(&event, secondary);
+                batch.rows.push(Row {
+                    event,
+
+                    hit,
+                    accepted,
+                    first,
+                    second,
+                });
+            };
             let mut previous = 0;
             let mut last_report = None::<std::time::Instant>;
             let mut write = |(index, batch): (usize, Batch)| -> Fallible<()> {
@@ -1256,11 +1313,11 @@ impl Job {
                 if self.cancelled.load(Relaxed) {
                     return Err("已取消".into());
                 }
-                if batch.truncated {
-                    let warning = format!("{} · 超过 1 MiB 的记录已截短", source.path.display());
-                    if !errors.contains(&warning) {
-                        errors.push(warning)
-                    }
+                for (mark, bytes, selected) in batch.truncated {
+                    let stats = truncations
+                        .entry(source.id)
+                        .or_insert_with(Truncations::default);
+                    stats.record(source.id, mark, bytes, selected);
                 }
                 if let Some(error) = batch.error {
                     errors.push(format!("{} · {error}", source.path.display()));
@@ -1283,11 +1340,7 @@ impl Job {
                     {
                         let event = &event;
                         if let Some(settings) = &query.cluster {
-                            if accepted
-                                && (settings.all()
-                                    || matches!(event.level.as_str(), "ERROR" | "FATAL")
-                                    || crate::analysis::STACK.is_match(&event.raw))
-                            {
+                            if accepted {
                                 drain.record(&db, index, event, settings)?;
                                 count += 1
                             }
@@ -1379,11 +1432,14 @@ impl Job {
                  },
                  send| {
                     let mut batch = Batch::default();
-                    let mut accept = |mark, end, raw: &str, bad| {
+                    let mut accept = |mark, end, raw: &str, bad, bytes| {
                         if self.cancelled.load(Relaxed) {
                             return false;
                         }
-                        collect(&mut batch, index, mark, end, raw, bad);
+                        collect(&mut batch, index, mark, end, raw, bad, bytes);
+                        if batch.error.is_some() {
+                            return false;
+                        }
                         if batch.scanned >= 2048 || batch.bytes >= 2_097_152 {
                             return send((index, std::mem::take(&mut batch)));
                         }
@@ -1406,16 +1462,16 @@ impl Job {
                             &self.cancelled,
                             accept,
                         )
-                    } else if until < source.size() {
+                    } else if source.snapshot.is_none() && !source.structured() {
                         source.check().and_then(|()| {
-                            source.walk_text(start, false, until, |mark, end, raw, bad, _| {
-                                accept(mark, end, raw, bad)
-                            })
+                            source.walk_text(start, false, until.min(source.size()), accept)
                         })
                     } else {
-                        source.walk(start, false, accept)
+                        source.walk(start, false, |mark, end, raw, bad| {
+                            accept(mark, end, raw, bad, 0)
+                        })
                     };
-                    batch.error = result.err();
+                    batch.error = batch.error.or_else(|| result.err());
                     if batch.scanned > 0 || batch.error.is_some() {
                         send((index, batch));
                     }
@@ -1430,7 +1486,7 @@ impl Job {
         insert.finish()?;
         if let Some(settings) = &query.cluster {
             let groups = crate::clusters::finish(&db)?;
-            let mut summary = json!({"count":count,"groups":groups,"errors":errors});
+            let mut summary = json!({"count":count,"groups":groups,"linkedPairs":drain.linked,"errors":errors,"truncations":truncations});
             if matches!(
                 settings,
                 crate::clusters::Settings::Options { dedup: Some(_), .. }
@@ -1461,6 +1517,7 @@ impl Job {
             summary["error_rate"] = json!((count > 0).then(|| counts.errors as f64 / count as f64));
             summary["events"] = json!(count);
             summary["errors"] = json!(errors);
+            summary["truncations"] = json!(truncations);
             return Ok(Output {
                 columns: None,
                 _scratch: Some(scratch),
@@ -1494,7 +1551,7 @@ impl Job {
             db.execute_batch("CREATE TABLE found(position);INSERT INTO found SELECT rowid FROM ranked WHERE hit=1 ORDER BY rowid;")?;
         }
         db.execute_batch("CREATE INDEX facet_index ON facet_items(field,val)")?;
-        let mut summary = json!({"reused":reuse,"count":count,"hits":hits,"errors":errors,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
+        let mut summary = json!({"truncations":truncations,"reused":reuse,"count":count,"hits":hits,"errors":errors,"levels":levels,"levelTotal":level_total,"columns":{"service":service,"trace":trace,"duration":duration}});
         metrics::index_facets(&db)?;
         distributions(&db, &query.facet_fields, &mut summary)?;
         if count == 0 && query.text.is_empty() && !referenced.is_empty() {
@@ -1894,6 +1951,14 @@ impl Output {
         }
         if self.summary.get("stats").is_some() {
             crate::analysis::decorate(&self.db, &self.sources, start, &mut rows)?;
+        }
+        if self.summary["linkedPairs"].as_u64().unwrap_or_default() > 0 {
+            let mut links=self.db.prepare("SELECT ranked.rowid, links.other FROM ranked JOIN links USING(source,line) WHERE ranked.rowid BETWEEN ? AND ?")?;
+            let mut matches = links.query(params![start + 1, start + rows.len()])?;
+            while let Some(item) = matches.next()? {
+                rows[item.get::<_, usize>(0)? - start - 1]["linkedLine"] =
+                    json!(item.get::<_, u64>(1)?);
+            }
         }
         let page = page::response(rows, start, focus);
         Ok(if masked { crate::masked(page) } else { page })

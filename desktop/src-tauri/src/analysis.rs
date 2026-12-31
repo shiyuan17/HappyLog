@@ -49,7 +49,7 @@ struct Call {
     start: Option<(usize, u64, u64, bool)>,
 }
 
-fn normalize_route(path: &str) -> String {
+pub(crate) fn normalize_route(path: &str) -> String {
     static UUID: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$").unwrap());
     let (origin, route) = path

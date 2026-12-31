@@ -1,4 +1,5 @@
 pub mod ai;
+mod api_log;
 pub mod providers;
 pub mod session;
 pub mod settings;
@@ -281,7 +282,9 @@ impl Source {
             return document.walk(self, start, background, accept);
         }
         if background && self.byte_lines() {
-            return self.walk_lines(start, self.size(), background, accept);
+            return self.walk_lines(start, self.size(), background, |mark, end, raw, bad, _| {
+                accept(mark, end, raw, bad)
+            });
         }
         self.walk_text(start, background, self.size(), |mark, end, raw, bad, _| {
             accept(mark, end, raw, bad)
@@ -300,7 +303,7 @@ impl Source {
         mut mark: Mark,
         until: u64,
         background: bool,
-        mut accept: impl FnMut(Mark, u64, &str, bool) -> bool,
+        mut accept: impl FnMut(Mark, u64, &str, bool, u64) -> bool,
     ) -> Result<()> {
         let mut file = File::open(&self.path).map_err(|error| error.to_string())?;
         let mut buffer = vec![0; LIMIT.min(until - mark.offset) as usize];
@@ -324,15 +327,13 @@ impl Source {
                 let bytes = &buffer[cursor..end];
                 let (raw, bad) = self.encoding.decode_without_bom_handling(bytes);
                 if raw.len() > LIMIT as usize {
-                    return self.walk_text(mark, background, until, |mark, end, text, bad, _| {
-                        accept(mark, end, text, bad)
-                    });
+                    return self.walk_text(mark, background, until, accept);
                 }
                 let line = raw
                     .strip_suffix("\r\n")
                     .or_else(|| raw.strip_suffix('\n'))
                     .unwrap_or(&raw);
-                if !accept(mark, mark.line, line, bad) {
+                if !accept(mark, mark.line, line, bad, bytes.len() as u64) {
                     return Ok(());
                 }
                 mark.line += 1;
@@ -340,9 +341,7 @@ impl Source {
                 cursor = end;
             }
             if cursor == 0 {
-                return self.walk_text(mark, background, until, |mark, end, text, bad, _| {
-                    accept(mark, end, text, bad)
-                });
+                return self.walk_text(mark, background, until, accept);
             }
         }
         self.check()

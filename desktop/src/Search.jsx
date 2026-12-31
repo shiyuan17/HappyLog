@@ -747,7 +747,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
         {!edits&&<kbd>{navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd>}
         <button type="button" title={t('搜索选项')} aria-expanded={panel==='options'} onClick={()=>setPanel(panel==='options'?'':'options')}><IconChevronDown/></button>
         {panel==='options'&&<div className="reading-menu options">
-          <div><MatchOptions term={draft} update={update}/><button type="button" onClick={()=>{setPanel('');historyPanel()}}>{t('已存查询与历史')}</button>
+          <div><MatchOptions term={draft} update={update}/><button type="button" title="按字面分块搜索超长记录，可能较慢" disabled={!!draft.regex||!!draft.field} aria-pressed={!!draft.full_text&&!draft.regex&&!draft.field} onClick={()=>update({full_text:!draft.full_text})}>搜索完整原文</button><button type="button" onClick={()=>{setPanel('');historyPanel()}}>{t('已存查询与历史')}</button>
           {previous&&!chips.length&&<button type="button" title={t('撤销')} onClick={()=>{setPanel('');submit(previous)}}><IconArrowBackUp/></button>}</div>
           {[...saved.slice(0,4),...search.history.slice(0,4).map(query=>({query,name:query.text||query.expression||Object.values(query.include).flat().join(', ')||t('全部日志')}))].map(({name,query},index)=>
             <button key={index} type="button" onClick={()=>{setPanel('');submit(query)}}>{name}</button>)}
@@ -767,7 +767,8 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
         </div>
         {view}
       </div>
-        {(chips.length>0||result?.errors.length>0)&&<div className="query-tags">
+        {(chips.length>0||result?.errors.length>0||Object.keys(result?.truncations??{}).length>0)&&<div className="query-tags">
+          {Object.keys(result?.truncations??{}).length>0&&<small title={applied.full_text&&!applied.field&&!applied.regex?'已搜索完整原文，结果仍显示前缀':'默认仅搜索前缀，可在关键词选项中开启「搜索完整原文」'}>超长日志 {Object.values(result.truncations).reduce((sum,item)=>sum+item.total,0)}</small>}
           {result?.errors.length>0&&<strong className="danger" title={t('部分来源未完成')}>!</strong>}
           {chips.length>0&&<div className="tag-list" data-open={panel==='tags'}>
             {chips.map(([label,remove],index)=><button type="button" className="tag" title={label} key={index} onClick={()=>{setPanel('');remove()}}><span>{label}</span><IconX/></button>)}

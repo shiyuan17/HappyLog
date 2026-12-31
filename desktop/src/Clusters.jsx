@@ -8,7 +8,7 @@ import FieldPicker from './FieldPicker'
 const invoke=window.__TAURI__.core.invoke
 const stamp=value=>value==null?'无时间':day(value)+' '+clock(value)
 function Groups({query,files,selectRange,retry}){
-  const {token,summary,message,error:reportError}=useReport(query)
+  const {token,summary,message,error:reportError}=useReport(query,files)
   const ready=!!summary&&Number.isSafeInteger(token)
   const [groups,setGroups]=useState(null)
   const [start,setStart]=useState(0)
@@ -50,6 +50,7 @@ function Groups({query,files,selectRange,retry}){
     <details><summary>查看错误详情</summary>{reportError||error}</details>
   </div>
   return <>{ready&&<AnalysisExport token={token}/>}{message}
+    {summary?.linkedPairs>0&&!skip.length&&<small className="cluster-links" title="同一来源中相邻、间隔不超过 5 毫秒的接口错误与失败提示，未删除原始记录">疑似重复 {summary.linkedPairs} 对 · 估计独立事件 {total-summary.linkedPairs} 次</small>}
     {summary&&<div className="cluster-grid">
       <div className="patterns">
         <div className="lineup"><strong>{summary.groups-skip.length} 组 · {total} 条</strong>
@@ -58,7 +59,7 @@ function Groups({query,files,selectRange,retry}){
         </div>
         {skip.length>0&&<button onClick={()=>{exclude([]);page(0)}}>恢复已排除的 {skip.length} 组</button>}
         {visible.map(group=><button className="pattern" key={group.id} aria-pressed={current===group} onClick={()=>{select(group.id);page(0)}}>
-          <small>{group.service||'未知服务'} · {group.total} 次 · {(100*group.total/total).toFixed(1)}%</small>
+          <small>{group.service||group.sourceName||'未知服务'} · {group.total} 次 · {(100*group.total/total).toFixed(1)}%</small>
           <b>{group.message}</b><progress value={group.total} max={total}/>
         </button>)}
       </div>
@@ -80,6 +81,7 @@ function Groups({query,files,selectRange,retry}){
         </div>
         {!members.length&&!error&&current.total>offset&&<p role="status">成员加载中…</p>}
         {members.map(row=><details key={row.id+'-'+row.line}><summary>{stamp(row.stamp)} · {files.find(file=>file.id===row.id)?.name} · 第 {row.line} 行　{row.trace}</summary>
+          {row.linkedLine&&<button className="btn" onClick={()=>open({id:row.id,line:row.linkedLine})}>疑似同一事件 · 第 {row.linkedLine} 行</button>}
           <pre>{row.raw}</pre><button className="btn" onClick={()=>open(row)}>查看原文与上下文</button></details>)}
         {context&&<SourceContext row={context} files={files} close={()=>open(null)}/>}
       </div>}

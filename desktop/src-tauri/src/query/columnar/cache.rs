@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-const MAGIC: &[u8; 8] = b"HLIDX002";
+const MAGIC: &[u8; 8] = b"HLIDX003";
 const MAX_FRAME: usize = 16 << 20;
 static WRITER: Mutex<()> = Mutex::new(());
 
@@ -245,6 +245,11 @@ impl Segment {
         put(out, self.rows);
         vector!(out, self.offsets);
         vector!(out, self.wide);
+        put(out, self.truncated.len());
+        for &(row, size) in &self.truncated {
+            put(out, row);
+            out.extend(size.to_le_bytes());
+        }
         put(out, self.lines.len());
         for (start, end) in &self.lines {
             out.extend(start.to_le_bytes());
@@ -287,6 +292,25 @@ impl Segment {
             wide: read_vector!(bytes, u64),
             ..Default::default()
         };
+        let truncated = word(bytes)?;
+        if truncated > rows {
+            return None;
+        }
+        for _ in 0..truncated {
+            let row = word(bytes)?;
+            let size = u64::from_le_bytes(take(bytes, 8)?.try_into().ok()?);
+            if row >= rows
+                || size == 0
+                || size > source.size()
+                || segment
+                    .truncated
+                    .last()
+                    .is_some_and(|&(last, _)| last >= row)
+            {
+                return None;
+            }
+            segment.truncated.push((row, size));
+        }
         let lines = word(bytes)?;
         if ![0, rows].contains(&lines) {
             return None;

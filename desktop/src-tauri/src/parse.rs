@@ -73,6 +73,9 @@ static PAYLOAD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?:[:=]|\s)\s*(\{\s*["}]|\[\s*[\[{"\d\]tfn-])"#).unwrap());
 
 pub(crate) fn mixed_candidate(raw: &str) -> bool {
+    if crate::api_log::candidate(raw) {
+        return true;
+    }
     raw.trim_end().ends_with(['}', ']']) || (raw.contains(':') && COLON_NUMBER.is_match(raw))
 }
 
@@ -302,6 +305,9 @@ impl Parser {
                         && !raw.contains("# Query_time:"));
         }
         self.continuation(line)
+            || self.start.is_none()
+                && matches!(self.rule.format.as_str(), "" | "text")
+                && crate::api_log::continuation(line, raw)
     }
     pub fn single_line(&self) -> bool {
         self.start.is_none()
@@ -619,7 +625,18 @@ impl Parser {
             let header = if matches!(self.rule.format.as_str(), "" | "lines" | "text")
                 && mixed_candidate(raw)
             {
-                mixed_fields(raw, &mut fields)
+                let first = raw.lines().next().unwrap_or(raw);
+                let header = if raw.contains('\n') && crate::api_log::request(first) {
+                    first
+                } else {
+                    raw
+                };
+                let parsed = mixed_fields(header, &mut fields);
+                if crate::api_log::candidate(first) {
+                    crate::api_log::extract(raw, &mut fields).unwrap_or(parsed)
+                } else {
+                    parsed
+                }
             } else {
                 raw.as_str()
             };

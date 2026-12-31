@@ -96,7 +96,7 @@ function Detail({group,total,token,files,choose,back,warn}){
 
 function Results({query,files,choose,retry}){
   const translate=useT()
-  const {token,summary,message,error}=useReport(query)
+  const {token,summary,message,error}=useReport(query,files)
   const [failure,warn]=useState('')
   const [selected,select]=useState(null)
   const [start,page]=useState(0)

@@ -174,6 +174,7 @@ struct Segment {
     status: Vec<u16>,
     bloom: Vec<u64>,
     arrays: bool,
+    truncated: Vec<(usize, u64)>,
     summary: Summary,
 }
 #[derive(Default)]
@@ -251,6 +252,7 @@ impl Segment {
     fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.offsets.capacity() * 4
+            + self.truncated.capacity() * size_of::<(usize, u64)>()
             + self.wide.capacity() * 8
             + self.lines.capacity() * 8
             + (self.stamp.capacity()
@@ -301,7 +303,10 @@ impl Segment {
         let mut invalid = false;
         let mut scratch = String::new();
         let mut schema_map = HashMap::<Vec<String>, u16>::new();
-        let mut accept = |mark: Mark, end: u64, raw: &str, bad: bool| {
+        let mut accept = |mark: Mark, end: u64, raw: &str, bad: bool, bytes: u64| {
+            if bad && raw.ends_with(crate::TRUNCATED) {
+                segment.truncated.push((segment.rows, bytes));
+            }
             let row = segment.rows;
             if cancel.load(Relaxed) || row >= SEGMENT_ROWS || end - start.line > u32::MAX as u64 {
                 invalid = true;
@@ -401,14 +406,12 @@ impl Segment {
         };
         if source.structured() {
             source.walk(start, false, |mark, end, raw, bad| {
-                mark.offset < until && accept(mark, end, raw, bad)
+                mark.offset < until && accept(mark, end, raw, bad, 0)
             })?
         } else if source.byte_lines() {
-            source.walk_lines(start, until, false, accept)?
+            source.walk_lines(start, until, false, accept)?;
         } else {
-            source.walk_text(start, false, until, |mark, end, raw, bad, _| {
-                accept(mark, end, raw, bad)
-            })?
+            source.walk_text(start, false, until, accept)?
         }
         if invalid || segment.rows == 0 {
             return Err("索引位置失效".into());
@@ -849,7 +852,17 @@ impl ColumnarResult {
         let mut last = None;
         let mut times = Vec::new();
         let mut selection = Vec::new();
-        for ((_, part), (mut selected, partial, local)) in base.parts.iter().zip(parts) {
+        let mut truncations = BTreeMap::new();
+        for ((source, part), (mut selected, partial, local)) in base.parts.iter().zip(parts) {
+            for &(row, bytes) in &part.truncated {
+                let id = sources[*source].id;
+                let included = selected.count > 0
+                    && selected.mask.as_ref().is_none_or(|mask| mask.contains(row));
+                truncations
+                    .entry(id)
+                    .or_insert_with(super::Truncations::default)
+                    .record(id, part.mark(row), bytes, included);
+            }
             for (index, num) in local.into_iter().enumerate().filter(|(_, num)| *num != 0) {
                 total += u64::from(num);
                 let level = part.columns[0].labels[index].as_ref().unwrap();
@@ -909,7 +922,7 @@ impl ColumnarResult {
             facets,
             order: None,
         };
-        let mut summary = json!({"count":count,"hits":0,"levels":levels,"levelTotal":total,"knownFields":privacy::public(json!(known)),"columns":{"service":service,"trace":trace,"duration":duration},"origin":origin,"width":width,"firstStamp":first,"lastStamp":last,"missing":missing,"bins":bins,"errors":[],"reused":job.cache.is_some(),"facets":{}});
+        let mut summary = json!({"count":count,"hits":0,"levels":levels,"levelTotal":total,"knownFields":privacy::public(json!(known)),"columns":{"service":service,"trace":trace,"duration":duration},"origin":origin,"width":width,"firstStamp":first,"lastStamp":last,"missing":missing,"bins":bins,"errors":[],"truncations":truncations,"reused":job.cache.is_some(),"facets":{}});
         for name in metrics::DEFAULTS {
             summary["facets"][name] = result.facet(name, "", 25).unwrap()
         }

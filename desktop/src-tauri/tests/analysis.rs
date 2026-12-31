@@ -25,6 +25,89 @@ fn run(library: &mut Library, token: u64, mut query: Value) -> (Value, Value) {
 }
 
 #[test]
+fn long_records_are_not_source_failures_and_full_search_crosses_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.log");
+    let mut raw = String::from(
+        "2026-01-01 10:00:00,001 INFO ID:84 Time:113 Res:{\"StatusCode\":200,\"Data\":\"",
+    );
+    raw.push_str(&"a".repeat(17 * 65536 - raw.len() - 1));
+    raw.push_str("跨块match\"}\r\n");
+    let bytes = raw.len();
+    raw.push_str("2026-01-01 10:00:00,002 ERROR broken\n");
+    fs::write(&path, raw).unwrap();
+    let mut library = Library::default();
+    library.add(vec![path]);
+    for (token, query, selected, count) in [
+        (1, json!({"cluster":true}), 0, 1),
+        (2, json!({"cluster":{"scope":"all"}}), 1, 2),
+        (3, json!({"text":"跨块match"}), 0, 0),
+        (4, json!({"text":"跨块MATCH","full_text":true}), 1, 1),
+        (5, json!({"include":{"level":["ERROR"]}}), 0, 1),
+        (6, json!({}), 1, 2),
+    ] {
+        let (summary, _) = run(&mut library, token, query);
+        assert_eq!(summary["errors"], json!([]));
+        assert_eq!(summary["count"], count, "query {token}");
+        let stats = &summary["truncations"]["1"];
+        assert_eq!(stats["total"], 1, "query {token}");
+        assert_eq!(stats["selected"], selected);
+        assert_eq!(stats["examples"][0]["bytes"], bytes);
+        assert_eq!(stats["examples"][0]["line"], 1);
+    }
+    let event = &library.query_page(6, 0, None).unwrap()["rows"][0];
+    assert_eq!(event["fields"]["status"], "200");
+    assert_eq!(event["trace"], "84");
+    assert_eq!(event["ms"], 113.0);
+}
+
+#[test]
+fn api_routes_reasons_and_adjacent_failure_evidence() {
+    let mut library = Library::default();
+    library
+        .add_paste(
+            None,
+            r#"2026-01-01 11:00:00,000 ERROR WebApi:https://example.org/orders/12?token=secret
+Result:{"StatusCode":500,"Info":"写入失败","ErrorCode":"E1"}
+Time:123
+2026-01-01 11:00:00,003 ERROR 保存失败
+2026-01-01 11:00:00,010 ERROR WebApi:https://example.org/orders/43
+返回结果：{"StatusCode":500,"Info":"写入失败","ErrorCode":"E1"}
+2026-01-01 11:00:00,020 ERROR WebApi:https://example.org/orders/99
+Result:{"StatusCode":500,"Info":"读取失败","ErrorCode":"E1"}
+2026-01-01 11:00:00,030 ERROR WebApi:https://example.org/items/43
+Result:{"StatusCode":500,"Info":"写入失败","ErrorCode":"E1"}
+2026-01-01 11:00:00,040 ERROR 查找失败
+2026-01-01 11:00:00,041 INFO independent
+Time:222"#
+                .into(),
+        )
+        .unwrap();
+    let (report, rows) = run(&mut library, 1, json!({"cluster":true}));
+    assert_eq!(report["count"], 6);
+    assert_eq!(report["groups"], 5);
+    assert_eq!(report["linkedPairs"], 1);
+    let groups = library.cluster_page(1, 0, None).unwrap();
+    assert_eq!(groups[0]["total"], 2);
+    let message = groups[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("/orders/{id}")
+            && message.contains("写入失败")
+            && !message.contains("secret")
+    );
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["line"] == 1)
+        .unwrap();
+    assert_eq!(row["end"], 3);
+    assert_eq!(row["linkedLine"], 4);
+    assert_eq!(row["ms"], 123.0);
+    assert_eq!(run(&mut library, 2, json!({})).0["count"], 8);
+}
+
+#[test]
 fn cluster_bins_round_trip_as_integer_query_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("bins.jsonl");
