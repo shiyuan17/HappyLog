@@ -169,6 +169,38 @@ impl SessionManager {
     pub fn list_sessions(&self) -> Value {
         json!({"active":self.active_id,"sessions":self.sessions.iter().map(|s|json!({"id":s.id,"title":s.title,"count":s.library.sources.len(),"liveCount":s.library.streams.len()})).collect::<Vec<_>>()})
     }
+    pub fn status(&mut self) -> Value {
+        for session in &mut self.sessions {
+            session.library.accept_discovered();
+        }
+        self.active_mut().status()
+    }
+    pub fn start_monitor(&mut self, ids: Vec<u32>, mode: &str, discover: bool) -> Result<Value> {
+        let sources = self.active().selected_sources(&ids);
+        if sources.len() != ids.len()
+            || sources.is_empty()
+            || sources.iter().any(|source| {
+                source.snapshot.is_some() || source.managed.is_some() || source.structured()
+            })
+        {
+            return Err("请选择可跟随的本地日志文件".into());
+        }
+        let mut library = Library {
+            serial: self.active().serial,
+            default_parse_zone: self.active().default_parse_zone.clone(),
+            ..Default::default()
+        };
+        library.set_live_limits(self.limits.0, self.limits.1)?;
+        library.monitor_files(&sources, mode, discover)?;
+        self.serial += 1;
+        self.active_id = self.serial;
+        self.sessions.push(Session {
+            id: self.serial,
+            title: "实时日志".into(),
+            library,
+        });
+        Ok(self.list_sessions())
+    }
     pub fn create_session(&mut self, title: Option<String>) -> Result<Value> {
         let mut library = Library {
             track_recent: true,

@@ -234,15 +234,6 @@ impl Source {
         }
         Ok(())
     }
-    fn appended_bytes(&self) -> u64 {
-        if self.managed.is_some() {
-            return 0;
-        }
-        self.meta
-            .as_ref()
-            .and_then(|meta| self.current_metadata(meta).ok())
-            .map_or(0, |current| current.len() - self.size())
-    }
     fn first(&self) -> Mark {
         Mark {
             offset: if self.structured() { 0 } else { self.bom },
@@ -616,9 +607,21 @@ impl Source {
         )
     }
     fn info(&self) -> Value {
-        let appended = self.appended_bytes();
+        let current = self
+            .meta
+            .as_ref()
+            .filter(|_| self.managed.is_none())
+            .map(|meta| self.current_metadata(meta));
+        let metadata = current.as_ref().and_then(|result| result.as_ref().ok());
+        let appended = metadata.map_or(0, |meta| meta.len() - self.size());
+        let modified = metadata.and_then(|meta| meta.modified().ok());
+        let changed = current.is_some_and(|result| result.is_err())
+            || appended == 0
+                && modified.is_some()
+                && modified != self.meta.as_ref().and_then(|meta| meta.modified().ok());
         let p = self.progress.lock().unwrap();
         json!({"id":self.id,"path":self.display_path(),"temporary":self.managed.is_some()||self.snapshot.is_some(),"name":self.managed.as_ref().map_or_else(||self.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),|item|item.name.clone()),
+            "modified":modified.and_then(|time|time.duration_since(std::time::UNIX_EPOCH).ok()).map(|duration|duration.as_millis() as u64),"changed":changed,
             "size":self.size(),"read":self.ctl.bytes.load(Relaxed).min(self.size()),"encoding":self.encoding.name(),
             "count":p.count,"running":p.running,"done":p.done,"cancelled":self.ctl.cancel.load(Relaxed),"issue":p.error,
             "rule":self.parser.rule,"effectiveZone":self.parser.effective_zone(),"appended":appended,"cached":p.cache.is_some()||p.deferred})
@@ -991,6 +994,9 @@ impl Library {
                 return Err("实时读取时请先移除来源，再重新打开".into());
             }
             self.stream_action(id, "detach", None)?;
+            if self.streams.len() == 0 {
+                self.streams = Default::default();
+            }
         }
         let old = &self.sources[n];
         if matches!(action, "remove" | "reload") {
@@ -1040,7 +1046,7 @@ impl Library {
 
     pub fn status(&mut self) -> Value {
         self.check_reading_sources();
-        json!({"files":self.live_status(),"warnings":std::mem::take(&mut self.warnings)})
+        json!({"files":self.live_status(),"discovering":self.discovering(),"warnings":std::mem::take(&mut self.warnings)})
     }
 
     pub fn page(&self, ids: &[u32], start: usize, chronological: bool) -> Result<Value> {
@@ -1128,6 +1134,12 @@ impl Library {
             && let Some(error) = unavailable
         {
             return Err(error);
+        }
+        if !chronological
+            && sources.len() > 1
+            && sources.iter().all(|source| source.snapshot.is_some())
+        {
+            return live::arrival_page(&sources, start, limit);
         }
         if chronological {
             for source in &sources {

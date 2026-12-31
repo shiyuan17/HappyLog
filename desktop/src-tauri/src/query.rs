@@ -226,51 +226,56 @@ impl Output {
         let mut added = 0;
         let mut timed = Vec::new();
         let db = self.db.transaction()?;
+        let mut additions = Vec::new();
         for (index, source) in sources.iter().enumerate() {
             let Some(rows) = &source.snapshot else {
                 continue;
             };
             let start = self.sources[index].snapshot.as_ref().unwrap().len();
             for (offset, row) in rows.iter().enumerate().skip(start) {
-                let event = source.parse(
-                    Mark {
-                        line: row.line,
-                        offset: offset as u64,
-                    },
-                    row.end,
-                    &crate::strip_ansi(&row.raw),
-                    row.malformed,
-                );
-                let hit = self.pattern.as_ref().is_some_and(|regex| {
-                    filter::any_value(&event, &query.field, |value| regex.is_match(value))
-                });
-                if !query.accepts(&event, hit, condition) {
-                    continue;
-                }
-                let level = &event.level;
-                if !level.is_empty()
-                    && (summary["levels"].as_object().unwrap().len() < 25
-                        || summary["levels"].get(level).is_some())
-                {
-                    increment(&mut summary["levels"][level])
-                }
-                increment(&mut summary["levelTotal"]);
-                let selected = |values: &Vec<String>| !level.is_empty() && values.contains(level);
-                if !included.as_ref().is_none_or(selected)
-                    || excluded.as_ref().is_some_and(selected)
-                {
-                    continue;
-                }
-                discover(&db, event.fields.keys(), &mut known)?;
-                metrics::append_facets(&db, &query.facet_fields, &event)?;
-                if let Some(stamp) = event.order {
-                    timed.push((stamp, level.clone()))
-                } else {
-                    increment(&mut summary["missing"])
-                }
-                db.prepare_cached(
-                    "INSERT INTO matches VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?)",
-                )?
+                additions.push((index, offset, row));
+            }
+        }
+        if sources.len() > 1 && sources.iter().all(|source| source.snapshot.is_some()) {
+            additions.sort_unstable_by_key(|(_, _, row)| row.sequence);
+        }
+        for (index, offset, row) in additions {
+            let source = &sources[index];
+            let event = source.parse(
+                Mark {
+                    line: row.line,
+                    offset: offset as u64,
+                },
+                row.end,
+                &crate::strip_ansi(&row.raw),
+                row.malformed,
+            );
+            let hit = self.pattern.as_ref().is_some_and(|regex| {
+                filter::any_value(&event, &query.field, |value| regex.is_match(value))
+            });
+            if !query.accepts(&event, hit, condition) {
+                continue;
+            }
+            let level = &event.level;
+            if !level.is_empty()
+                && (summary["levels"].as_object().unwrap().len() < 25
+                    || summary["levels"].get(level).is_some())
+            {
+                increment(&mut summary["levels"][level])
+            }
+            increment(&mut summary["levelTotal"]);
+            let selected = |values: &Vec<String>| !level.is_empty() && values.contains(level);
+            if !included.as_ref().is_none_or(selected) || excluded.as_ref().is_some_and(selected) {
+                continue;
+            }
+            discover(&db, event.fields.keys(), &mut known)?;
+            metrics::append_facets(&db, &query.facet_fields, &event)?;
+            if let Some(stamp) = event.order {
+                timed.push((stamp, level.clone()))
+            } else {
+                increment(&mut summary["missing"])
+            }
+            db.prepare_cached("INSERT INTO matches VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?)")?
                 .execute(params![
                     index,
                     event.line,
@@ -286,36 +291,35 @@ impl Output {
                     event.trace,
                     event.ms
                 ])?;
-                let position = db
-                    .prepare_cached("INSERT INTO ranked VALUES(?,?,?,?,?,?,?)")?
-                    .insert(params![
-                        index,
-                        event.line,
-                        event.offset,
-                        hit,
-                        event.order,
-                        matches!(level.as_str(), "ERROR" | "FATAL"),
-                        event.end
-                    ])?;
-                if hit {
-                    increment(&mut summary["hits"]);
-                    if query.find {
-                        db.prepare_cached("INSERT INTO found VALUES(?)")?
-                            .execute([position])?;
-                    }
+            let position = db
+                .prepare_cached("INSERT INTO ranked VALUES(?,?,?,?,?,?,?)")?
+                .insert(params![
+                    index,
+                    event.line,
+                    event.offset,
+                    hit,
+                    event.order,
+                    matches!(level.as_str(), "ERROR" | "FATAL"),
+                    event.end
+                ])?;
+            if hit {
+                increment(&mut summary["hits"]);
+                if query.find {
+                    db.prepare_cached("INSERT INTO found VALUES(?)")?
+                        .execute([position])?;
                 }
-                for (column, available) in [
-                    ("service", !event.service.is_empty()),
-                    ("trace", !event.trace.is_empty()),
-                    ("duration", event.ms.is_some()),
-                ] {
-                    if available {
-                        summary["columns"][column] = json!(true)
-                    }
-                }
-                increment(&mut summary["count"]);
-                added += 1;
             }
+            for (column, available) in [
+                ("service", !event.service.is_empty()),
+                ("trace", !event.trace.is_empty()),
+                ("duration", event.ms.is_some()),
+            ] {
+                if available {
+                    summary["columns"][column] = json!(true)
+                }
+            }
+            increment(&mut summary["count"]);
+            added += 1;
         }
         if added > 0 {
             field_summary(&db, &query.facet_fields, &mut summary)?;
@@ -1040,6 +1044,9 @@ impl Job {
             .map_err(|error| error.to_string())
     }
     fn execute(&self, mut query: Query, sources: Vec<Arc<Source>>) -> Fallible<Output> {
+        let arrival_order = query.sort.is_empty()
+            && sources.len() > 1
+            && sources.iter().all(|source| source.snapshot.is_some());
         let (predicate, pipeline) = filter::parse(&query.expression)?;
 
         query
@@ -1290,7 +1297,14 @@ impl Job {
                     return;
                 }
                 batch.bytes += raw.len();
-                let first = key(&event, &query.sort);
+                let first = if arrival_order {
+                    Key::Integer(
+                        sources[index].snapshot.as_ref().unwrap()[mark.offset as usize].sequence
+                            as i64,
+                    )
+                } else {
+                    key(&event, &query.sort)
+                };
                 let second = key(&event, secondary);
                 batch.rows.push(Row {
                     event,
@@ -1531,7 +1545,9 @@ impl Job {
         }
         *self.progress.lock().unwrap() = json!({"read":read,"total":total,"count":count,"hits":hits,"sorting":true,"leaders":leaders});
         let direction = |desc| if desc { "DESC" } else { "ASC" };
-        let order = if query.sort.is_empty() {
+        let order = if arrival_order {
+            "ORDER BY first_key".to_string()
+        } else if query.sort.is_empty() {
             String::new()
         } else {
             format!(

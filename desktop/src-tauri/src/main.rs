@@ -28,6 +28,24 @@ mod windows_startup;
 type Store = Mutex<SessionManager>;
 
 #[tauri::command]
+fn start_monitor(
+    state: State<Store>,
+    ids: Vec<u32>,
+    mode: String,
+    discover: bool,
+) -> Result<Value, String> {
+    state.lock().unwrap().start_monitor(ids, &mode, discover)
+}
+#[tauri::command]
+fn monitor_action(
+    state: State<Store>,
+    ids: Vec<u32>,
+    action: String,
+    all: bool,
+) -> Result<(), String> {
+    state.lock().unwrap().monitor_action(ids, &action, all)
+}
+#[tauri::command]
 fn list_sessions(state: State<Store>) -> Value {
     state.lock().unwrap().list_sessions()
 }
@@ -979,6 +997,8 @@ fn main() {
             #[cfg(windows)]
             windows_startup::ui_ready,
             list_sessions,
+            start_monitor,
+            monitor_action,
             create_session,
             switch_session,
             close_session,
@@ -1057,6 +1077,8 @@ fn main() {
         #[cfg(windows)]
         windows_startup::ui_ready,
         list_sessions,
+        start_monitor,
+        monitor_action,
         create_session,
         switch_session,
         close_session,
