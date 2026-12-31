@@ -8,11 +8,11 @@ test.afterAll(async()=>{await server.close()})
 test.use({viewport:{width:1360,height:850},timezoneId:'America/Los_Angeles'})
 
 async function launch(page,options={}){
-  await page.addInitScript(({sources=1,live=false,windows=false})=>{
+  await page.addInitScript(({sources=1,live=false,windows=false,size=1024})=>{
     Object.defineProperty(navigator,'platform',{value:windows?'Win32':'Linux'})
     const files=Array.from({length:sources},(_,index)=>({
       id:index+1,name:`api${index}.log`,path:`/logs/api${index}.log`,encoding:'UTF-8',
-      size:1024,count:index?0:130,done:true,rule:{format:'lines',fields:{}},
+      size,count:index?0:130,done:true,rule:{format:'lines',fields:{}},
       live:live?{received:130,retained:130,evicted:0,unseen:0,ended:true}:null
     }))
     const samples=[
@@ -48,6 +48,8 @@ async function launch(page,options={}){
       if(command==='search'){queries.set(args.token,args.query);window.query=args.query}
       if(command==='poll_query'){
         const query=queries.get(args.token)
+        if(window.delayStats)await new Promise(resolve=>{window.finishStats=resolve})
+        if(window.noTime)return {summary:{count:130,bins:[],missing:130}}
         return {summary:{count:query.text?10:130,levels:{INFO:130},facets:{service:[['api',130]]},
           bins:[{INFO:1},{INFO:2}],origin:Date.parse('2020-01-01T08:00Z')*1000,width:60000000}}
       }
@@ -346,6 +348,55 @@ test('草稿随快捷、级别、详情字段提交，重复快捷筛选可取�
   await page.getByTitle('关闭筛选').click()
   await expect(page.locator('.tag')).toHaveCount(1)
   await expect(page.locator('.tag')).toContainText('api')
+})
+
+test('大文件打开时间范围自动统计一次，保留手填值并与图表共用结果',async({page})=>{
+  await launch(page,{size:3000000})
+  const searches=()=>page.evaluate(()=>window.calls.filter(call=>call.command==='search').length)
+  expect(await searches()).toBe(0)
+  await page.evaluate(()=>{window.delayStats=true})
+  const toggle=page.getByTitle('时间范围')
+  const panel=page.locator('.range')
+  await toggle.click()
+  await expect(panel.getByRole('status')).toHaveText('正在统计…')
+  await expect(panel.getByText('15 分钟')).toBeDisabled()
+  await panel.getByText('关闭').click()
+  await toggle.click()
+  await expect(panel.getByRole('status')).toHaveText('正在统计…')
+  await panel.locator('[name=from]').fill('2019-12-31T23:55')
+  await page.evaluate(()=>{window.delayStats=false;window.finishStats()})
+  await expect(panel.getByText('15 分钟')).toBeEnabled()
+  await expect(panel.locator('[name=from]')).toHaveValue('2019-12-31T23:55')
+  await expect(panel.locator('[name=to]')).toHaveValue('2020-01-01T00:02')
+  await expect(page.locator('.distribution-toggle')).toHaveAttribute('aria-expanded','false')
+  await panel.getByText('关闭').click()
+  await toggle.click()
+  await expect(panel.locator('[name=from]')).toHaveValue('2020-01-01T00:00')
+  await panel.getByText('关闭').click()
+  await chart(page)
+  await expect(page.locator('main>.chart-switch')).toBeVisible()
+  expect(await searches()).toBe(1)
+})
+
+test('大文件统计后无有效时间不重复扫描，仍可选当前时间',async({page})=>{
+  await launch(page,{size:3000000})
+  await page.evaluate(()=>{window.noTime=true})
+  const toggle=page.getByTitle('时间范围')
+  await toggle.click()
+  await expect(page.locator('.range [role=status]')).toContainText('暂无时间统计')
+  await page.locator('.range').getByText('关闭').click()
+  await toggle.click()
+  await page.getByLabel('时间基准').selectOption('now')
+  await expect(page.getByText('15 分钟',{exact:true})).toBeEnabled()
+  expect(await page.evaluate(()=>window.calls.filter(call=>call.command==='search').length)).toBe(1)
+})
+
+test('实时日志打开时间范围使用当前时间，不启动全量统计',async({page})=>{
+  await launch(page,{live:true})
+  await page.getByTitle('时间范围').click()
+  await expect(page.getByLabel('时间基准')).toHaveValue('now')
+  await expect(page.getByText('15 分钟',{exact:true})).toBeEnabled()
+  expect(await page.evaluate(()=>window.calls.some(call=>call.command==='search'))).toBe(false)
 })
 
 test('历史日志时段按本地时间回填、末尾快捷范围与显式关闭',async({page})=>{

@@ -110,7 +110,8 @@ export function useSearch(files,revision,reset,warn,frozen){
   const automatic=files.length>1&&small?'time':''
   const active=result?.scope===scope?result:null
   const lastFull=useRef(null)
-  const filtered=!!(applied.after_lines||applied.pins||applied.text||applied.within.length||applied.locate||applied.expression||applied.range||Object.keys(applied.include).length||Object.keys(applied.exclude).length)
+  const hasFilters=options=>!!(options.after_lines||options.pins||options.text||options.within.length||options.locate||options.expression||options.range||Object.keys(options.include).length||Object.keys(options.exclude).length)
+  const filtered=hasFilters(applied)
   useEffect(()=>{if(!filtered&&active?.lastStamp!=null)lastFull.current={scope,value:active.lastStamp}},[active,filtered,scope])
   const visible=files.reduce((total,file)=>total+(file.live?file.live.received-file.live.unseen:0),0)
   const scheduled=useRef(null)
@@ -154,7 +155,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     invoke('cancel_query',{token:clear?0:token}).catch(reason=>warn(String(reason)))
     setProgress(null)
   }
-  async function submit(options,remember=true,chartOnly=false,submittedEdits=edits){
+  async function submit(options,remember=true,statsOnly=false,submittedEdits=edits){
     if(remember&&options.rolling&&options.rolling===applied.rolling&&options.range!==applied.range)options={...options,rolling:null}
     if(remember)unschedule()
     running.current=options
@@ -181,7 +182,7 @@ export function useSearch(files,revision,reset,warn,frozen){
           }
           setApplied(options);setProgress(null);setHit(0)
           if(remember)reset()
-          setResult({...summary,token,scope,generation,visible,selectionToken:chartOnly?'unfiltered':token})
+          setResult({...summary,token,scope,generation,visible,statsOnly,selectionToken:statsOnly?'unfiltered':token})
           setChoices(old=>Object.fromEntries(Object.entries(summary.facets).map(([field,entries])=>
             [field,Array.from(new Set([...entries.map(([value])=>value),...(old[field]||[])])).slice(0,25)])))
           if(summary.errors.length)warn(summary.errors.join('\n'))
@@ -212,7 +213,7 @@ export function useSearch(files,revision,reset,warn,frozen){
     if(!files.length)setApplied(initial)
     else {
       setApplied(options)
-      if(restored||small||filtered||options.sort)submit(options,false)
+      if(small||hasFilters(options)||options.sort||restored&&!generation)submit(options,false)
     }
     return ()=>cancel(true)
   },[scope])
@@ -622,16 +623,17 @@ export function useChart(search,focused,chart,setChart){
   const [requested,setRequested]=useState(null)
   const {result,progress}=search
   const hasBins=!!result?.bins?.length
-  const showChart=!focused&&(search.canGenerate?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0)))
+  const deferred=search.canGenerate||result?.statsOnly
+  const showChart=!focused&&(deferred?!!chart&&requested===search.scope:chart??(hasBins||!!(search.filtered&&result?.count===0)))
   const generate=()=>search.submit(search.applied,false,true)
   function toggleChart(){
     setChart(!showChart)
-    if(!showChart&&search.canGenerate){
+    if(!showChart&&deferred){
       setRequested(search.scope)
-      if(!progress)generate()
+      if(search.canGenerate&&!progress)generate()
     }
   }
-  useEffect(()=>{if(result)setRequested(null)},[result])
+  useEffect(()=>{if(!deferred)setRequested(null)},[deferred])
   return {showChart,toggleChart,generate,setChart,hasBins}
 }
 
@@ -745,6 +747,10 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
   const analysis=useMetrics(result,showChart&&trends)
   const timeOpen=panel==='time'
   const changePanel=name=>open=>setPanel(current=>open?name:current===name?'':current)
+  function changeTimePanel(open){
+    changePanel('time')(open)
+    if(open&&search.canGenerate&&!search.live&&!progress)generate()
+  }
   const rangeLabel=applied.range?.map(day)
   const period=!rangeLabel?t('全时段'):rangeLabel[0]===rangeLabel[1]?applied.range.map(value=>clock(value).slice(0,8)).join(' – '):rangeLabel.map(value=>value.slice(5)).join(' – ')
   return <>
@@ -773,9 +779,9 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
           <Popover.Trigger className="filter-toggle" title={t('筛选')} aria-label={t('筛选')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</Popover.Trigger>
           <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick,knownFields}} search={search} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
-        <Popover.Root open={timeOpen} onOpenChange={changePanel('time')}>
+        <Popover.Root open={timeOpen} onOpenChange={changeTimePanel}>
           <Popover.Trigger className="time-toggle" title={t('时间范围')} aria-label={t('时间范围')} aria-pressed={!!applied.range}><IconClock/><span>{period}</span><IconChevronDown/></Popover.Trigger>
-          <Popover.Portal container={wrap.current}><TimeRange live={search.live} filtered={search.filtered} sourceLast={search.sourceLast} zone={zone} applied={applied.range} result={result} apply={range=>{setPanel('');submit({...draft,range,rolling:null})}} close={()=>setPanel('')}/></Popover.Portal>
+          <Popover.Portal container={wrap.current}><TimeRange live={search.live} filtered={search.filtered} sourceLast={search.sourceLast} zone={zone} applied={applied.range} result={result} pending={!!progress&&!result} apply={range=>{setPanel('');submit({...draft,range,rolling:null})}} close={()=>setPanel('')}/></Popover.Portal>
         </Popover.Root>
         <div className="reading-tabs">
           {['表格','原文','键值'].map((name,index)=><button key={name} type="button" aria-pressed={mode===index} onClick={()=>setMode(index)}>{t(name)}</button>)}
@@ -851,7 +857,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
   </>
 }
 
-function TimeRange({live,sourceLast,filtered,apply,applied,result,close,zone}){
+function TimeRange({live,sourceLast,filtered,apply,applied,result,pending,close,zone}){
   const t=useT()
   const [error,setError]=useState('')
   const origin=result?.bins?.length?result.origin:null
@@ -882,7 +888,7 @@ function TimeRange({live,sourceLast,filtered,apply,applied,result,close,zone}){
       {filtered&&<option value="match" disabled={latest==null}>{t('当前匹配末尾')}</option>}
       <option value="now">{t('当前时间')}</option>
     </select></label>
-    <small>{ends[basis]==null?t('暂无时间统计，请选择当前时间或手动填写'):t('截至')+' '+dateTime(ends[basis])}</small>
+    <small role="status">{ends[basis]!=null?t('截至')+' '+dateTime(ends[basis]):pending?t('正在统计…'):t('暂无时间统计，请选择当前时间或手动填写')}</small>
     <div className="presets">
     {[5,15,30,60].map(minutes=><button key={minutes} type="button" disabled={ends[basis]==null} onClick={()=>{
       const end=basis==='now'?Date.now()*1000:ends[basis]+1
