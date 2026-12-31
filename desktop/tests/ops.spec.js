@@ -312,7 +312,7 @@ test('静态追加提示按新增大小忽略，继续增长后可重新载入',
 test('静态追加可转为实时跟随并读取已有内容',async({page})=>{
   await launch(page,false,false,{appended:8})
   await button(page,'转为实时跟随').click()
-  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='stream'))).toMatchObject({id:1,action:'history'})
+  expect(await page.evaluate(()=>window.calls.find(call=>call.command==='start_monitor'))).toMatchObject({ids:[1],mode:'history',discover:false})
 })
 
 test('解码异常仅为对应来源以 GB18030 重新载入',async({page})=>{
@@ -456,7 +456,9 @@ test('文件和文件夹直接显示新增日志，不需再次确认',async({pa
 })
 test('复现标记按接收位置筛选，滚动窗口随时间前进',async({page})=>{
   await launch(page,true)
+  await page.getByTitle('更多跟随操作').click()
   await page.getByLabel('滚动时间').selectOption('5')
+  await page.keyboard.press('Escape')
   await expect.poll(()=>page.evaluate(()=>new Set(window.calls.filter(item=>item.query?.rolling===5).map(item=>item.query.range[1])).size)).toBeGreaterThan(1)
   await command(page,'复现标记')
   await button(page,'从现在开始标记').click()

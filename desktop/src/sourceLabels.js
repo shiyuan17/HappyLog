@@ -11,6 +11,31 @@ function directoryText(parts){
   return parts[0]==='/'?'/'+parts.slice(1).join('/'):parts.join('/')
 }
 
+function directoryLabels(entries){
+  const unique=new Map(entries.map(({parts})=>[directoryText(parts),parts]))
+  const groups=Map.groupBy(unique.values(),parts=>parts.at(-1))
+  const labels=new Map()
+  for(const [parent,paths] of groups){
+    if(!parent)continue
+    const common=new Set()
+    for(let depth=2;depth<=paths[0].length;depth++){
+      if(paths.every(parts=>parts.at(-depth)===paths[0].at(-depth)))common.add(depth)
+    }
+    for(const parts of paths){
+      const label=[parent]
+      let matches=paths
+      for(let depth=2;matches.length>1&&depth<=parts.length;depth++){
+        if(common.has(depth))continue
+        const segment=parts.at(-depth)
+        label.unshift(segment)
+        matches=matches.filter(other=>other.at(-depth)===segment)
+      }
+      labels.set(directoryText(parts),label.join(' / '))
+    }
+  }
+  return labels
+}
+
 export function describeSources(files,metadata={}){
   const groups=new Map()
   const entries=files.map(file=>{
@@ -27,6 +52,8 @@ export function describeSources(files,metadata={}){
     }
     return {file,parts,group}
   })
+  const directories=directoryLabels(entries)
+  const folderNames=new Set(directories.values())
   return Object.fromEntries(entries.map(({file,parts,group})=>{
     let node=group
     let start=parts.length,end=start
@@ -40,7 +67,11 @@ export function describeSources(files,metadata={}){
     const custom=entry.alias?.trim()
     const name=custom||(fallback?fallback+' · '+file.name:directoryText([...parts.slice(start),file.name]))
     const prefix=directoryText(parts.slice(0,start))
-    return [file.id,{...entry,alias:custom||file.name,name,tag,
+    const directory=directoryText(parts)
+    const folder=directories.get(directory)||''
+    const category=parts.at(-1)?.match(/^log(Api|Debug|Error|Fatal|Info|Warn)$/i)?.[1].toUpperCase()
+    const badge=category&&folder===parts.at(-1)&&!folderNames.has(category)?category:folder
+    return [file.id,{...entry,path:file.path,alias:custom||file.name,name,tag,directory,folder,badge,category,
       prefix:prefix&&prefix!=='/'?prefix+'/':prefix,suffix:directoryText(parts.slice(end))}]
   }))
 }

@@ -1,11 +1,19 @@
 .phase-tools,.session-strip,.session-tab,.phase-actions{display:flex;align-items:center}
 .phase-tools{min-width:max-content}
-.session-strip{flex:none;gap:4px;min-width:0;padding:3px var(--pad);background:var(--side);overflow-x:auto;scrollbar-width:thin}
-.session-tab{flex:none;border-radius:6px;background:var(--bg)}
+.session-strip{flex:none;gap:4px;min-width:0;height:var(--strip-height,38px);padding:3px var(--pad);background:var(--side);border-block:1px solid var(--edge);position:relative;z-index:7}
+.session-track{display:flex;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.session-tab{flex:none;min-width:0;max-width:min(208px,36vw);border-radius:6px}
+.session-tab:hover,.session-strip button:hover{background:var(--hover)}
+.session-tab button:first-child{min-width:0;flex:1;gap:6px}
+.session-tab small{font-size:11px;color:var(--secondary)}
+.session-live{width:7px;height:7px;flex:none;border-radius:50%;background:var(--hl-color-success)}
+.session-strip .icon,.session-strip .menu-trigger{height:28px;width:27px;padding:0;border-radius:5px}
+.session-strip svg.tabler-icon{width:15px;height:15px}
+.session-strip .reading-menu button{display:block;text-align:left;padding:6px 10px;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:600px){.session-tab small{display:none}.session-strip{padding-inline:6px}}
 .session-tab:has([aria-pressed=true]),.phase-actions button[aria-pressed=true],.phase-list button[aria-pressed=true]{background:var(--active);color:var(--hl-color-action-text)}
 .session-tab button:first-child{height:30px;padding-left:10px}
 .session-tab span{overflow:hidden;text-overflow:ellipsis;max-width:160px}
-.session-strip>.icon{position:sticky;right:0;background:var(--side)}
 dialog.tools.recent-panel{width:min(724px,96vw)}
 .recent{text-align:left;font-size:13px;margin-bottom:12px}
 .recent-preview{margin:clamp(16px,3.4vh,34px) auto 0}

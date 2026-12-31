@@ -1,6 +1,6 @@
-.app.workspace{--pad:18px;font-size:13px}
+.app.workspace{--pad:18px;font-size:13px;--workspace-top:48px;--strip-height:38px}
 .workspace main,.app.workspace.reading main{padding:0;--col-ip:150px;--col-bytes:100px;--col-status:100px;--col-time:136px;--col-service:clamp(110px,12%,180px);--col-trace:clamp(96px,10%,138px);--col-duration:106px}
-.app.workspace main>.workspace-header{height:48px;gap:10px;position:relative;z-index:8}
+.app.workspace main>.workspace-header{height:var(--workspace-top);gap:10px;position:relative;z-index:8;flex:none}
 .workspace-header h1{font-size:18px;white-space:nowrap;letter-spacing:-.5px;pointer-events:none}
 .header-actions,.reading-tabs{display:flex;gap:8px;align-items:center}
 .workspace-header .header-actions .btn{padding-inline:12px}
@@ -12,12 +12,11 @@
 @media(max-width:1180px){.header-actions .btn{display:none}}
 @media(max-width:920px){.workspace-header .header-actions{display:none}}
 .workspace.windows main>.workspace-header{padding-right:130px}
-.workspace.windows .window-controls{height:48px}
+.workspace.windows .window-controls{height:var(--workspace-top)}
 .workspace .brand{font-size:16px;gap:8px}
 .workspace .brand img{height:25px;width:25px}
 .workspace .divider{height:18px;border-left:1px solid var(--border)}
 .drag-space{align-self:stretch;flex:1 0 10px}
-.workspace-header .session-strip{flex:0 1 auto;padding:0;background:transparent}
 .workspace-header button,.search-box,.workspace .search>button,.menu-trigger,.reading-menu button,.reading-menu.options>div{display:flex;align-items:center;gap:7px;min-width:0;border-radius:6px;height:32px;padding-inline:8px;white-space:nowrap}
 .workspace-header .source-picker{max-width:42%;font-weight:550;flex:0 2 auto}
 .source-picker span,.reading-menu button{overflow:hidden;text-overflow:ellipsis}

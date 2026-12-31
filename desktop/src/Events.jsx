@@ -71,7 +71,7 @@ const TextCell=React.memo(function TextCell({field,left,value,marks}){
   return <span data-field={field} style={style} className={className}>{marked(String(value??'—'),marks)}</span>
 })
 
-export function Row({marker,r,json,mode,fields:visible,summaryLayout,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
+export function Row({originAction,marker,r,json,mode,fields:visible,summaryLayout,toggleBookmark,bookmarked,bookmarkNote,selected,onClick,onKeyDown,showDate,tabIndex,wrap,onContextMenu}) {
   return <div role="row" className={'event '+(mode===0?'table ':'stream ')+(selected?'selected':'')} data-key={keyOf(r)}
     data-marker={marker||undefined} data-baseline={r.baseline} data-match={r.matched} aria-selected={selected} tabIndex={tabIndex} style={wrap?{whiteSpace:'normal'}:undefined} onContextMenu={onContextMenu} onClick={event=>{
       const selection=window.getSelection()
@@ -86,11 +86,21 @@ export function Row({marker,r,json,mode,fields:visible,summaryLayout,toggleBookm
       onClick={event=>{event.stopPropagation();toggleBookmark()}} onKeyDown={event=>event.stopPropagation()}>
       <span>{r.line}</span>{bookmarked?markedIcon:bookmarkIcon}
     </button>}
-    <RowCells row={r} json={json} mode={mode} visible={visible} showDate={showDate} summaryLayout={summaryLayout}/>
+    <RowCells originAction={originAction} row={r} json={json} mode={mode} visible={visible} showDate={showDate} summaryLayout={summaryLayout}/>
   </div>
 }
 
-const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,summaryLayout}){
+function LiveOrigin({row,action}){
+  const origin=row.liveSource
+  const badge=origin.showFolders&&origin.badge
+  return <>
+    {badge&&<button className="folder-badge" data-category={origin.category} title={origin.path}
+      onKeyDown={event=>event.stopPropagation()} onClick={event=>action(event,row.id)} onContextMenu={event=>action(event,row.id,true)}>{badge}</button>}
+    {(!badge||origin.sourceStyle!=='folder')&&<small className="monitor-origin" title={origin.path}>{origin.alias}</small>}
+  </>
+}
+
+const RowCells=React.memo(function RowCells({originAction,row:r,json,mode,visible,showDate,summaryLayout}){
   if(mode===3)return <><span className="line">{lines(r)}</span><JsonSummary row={r} render={snippet} layout={summaryLayout}/></>
   const multi=r.end>r.line && <small className="multi">{r.end-r.line+1} 行</small>
   return mode===0 ? visible.map(([field,label,left])=>{
@@ -99,7 +109,7 @@ const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,su
         const value=jsonCell(r,field)
         return <span key={field} {...cell} className={value==null||value==='null'?'json-empty':'custom-field '+fieldTone(field,value)}>{snippet(String(value??'—'),r.fieldMarks?.[field],2000,false)}</span>
       }
-      if(field==='_origin')return <span key={field} {...cell} title={r._origin}>{r._origin}</span>
+      if(field==='_origin')return <span key={field} {...cell} title={r._origin}>{r.liveSource?<LiveOrigin row={r} action={originAction}/>:r._origin}</span>
       if(field==='time')return <span key={field} {...cell} title={r.shift_ms?r.time+' · 偏移 '+(r.shift_ms>0?'+':'')+r.shift_ms+' ms':r.time}>{r.stamp==null?time(r):<>{showDate&&<small className="date">{day(r.stamp)}</small>}<Paint text={clock(r.stamp)}/></>}</span>
       if(field==='message')return <span key={field} {...cell} className="msg">{r.issue && <IconAlertTriangle/>}{multi}{snippet(r.message,r.message===r.raw?r.marks:r.messageMarks)}</span>
       if(field==='request')return <span key={field} data-column="request" data-field={r.fields.path?'path':'message'} className="request-cell" style={cell.style}>
@@ -111,10 +121,11 @@ const RowCells=React.memo(function RowCells({row:r,json,mode,visible,showDate,su
     }) : <>
       <span className="line">{lines(r)}</span>
       <span className={mode===2?'msg kv-line':'msg'}>{r.issue && <IconAlertTriangle/>}
+        {r.liveSource&&<LiveOrigin row={r} action={originAction}/>}
         {mode===1?snippet(r.raw,r.marks):<KeyValues row={r}/>}
       </span>
     </>
-},(before,after)=>before.row===after.row&&before.json===after.json&&before.mode===after.mode
+},(before,after)=>(!after.row.liveSource||before.originAction===after.originAction)&&before.row===after.row&&before.json===after.json&&before.mode===after.mode
   &&before.showDate===after.showDate&&before.summaryLayout===after.summaryLayout&&before.visible.length===after.visible.length
   &&before.visible.every(([field,,left],index)=>field===after.visible[index][0]&&left===after.visible[index][2]))
 const priorities=['ts timestamp @timestamp time datetime','level severity loglevel','method requestmethod','path url uri route','status statuscode httpstatus','duration durationms ms elapsedms latencyms','trace traceid requestid spanid id','message msg info'].map(group=>group.split(' '))

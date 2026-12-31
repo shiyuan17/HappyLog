@@ -13,6 +13,7 @@ import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArr
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
+import {MonitorButton,MonitorPicker,MonitorManager,ReceiveRate,ActivityCount} from './Monitor'
 import {initial,QuickLinks,SearchBar,useSearch,useChart,day,selectionFilter} from './Search'
 import {Row,Detail,keyOf,useDetailSize} from './Events'
 import {defaults,labels,Panel,ColumnPanel,Jump} from './Tools'
@@ -79,13 +80,13 @@ function WindowControls(){
   </div>
 }
 const PAGE=64
-import {WorkspaceHeader,ViewMenu,StatusBar,readingState,legacyLayout,baseLayouts,exportKeys,useProfile} from './Reading'
+import {WorkspaceHeader,SessionStrip,Menu,ViewMenu,StatusBar,readingState,legacyLayout,baseLayouts,exportKeys,useProfile} from './Reading'
 import EncodingSelect from './EncodingSelect'
 import {jsonColumnWidth,jsonKeys} from './jsonColumns'
 import './reading.css'
 const fmt=n=>Number(n??0).toLocaleString('zh-CN')
 const sum=files=>files.reduce((n,f)=>n+Number(f.count??0),0)
-const canFollow=item=>!item.temporary&&(item.live||!['array','xml','evtx'].includes(item.rule?.format))
+const canFollow=item=>!item.live&&!item.temporary&&!['array','xml','evtx'].includes(item.rule?.format)
 const canReencode=item=>item.live?item.live.fileFollow:item.rule?.format!=='evtx'
 const SIDEBAR_MIN=180
 const SIDEBAR_MAX=420
@@ -180,15 +181,16 @@ const SourceList=React.memo(function SourceList({files,sourceFilter,source,origi
       <div className="source-actions" role="group" aria-label={f.name+' 操作'} onClick={event=>{event.stopPropagation();setSourceActions(null)}}>
         {!f.live&&canFollow(f)&&<>
           <button className="icon" title={t('解析规则')} onClick={()=>{setDrawer(false);setRules(f)}}><IconAdjustmentsHorizontal/></button>
-          <button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>stream(f.id,'new')}><IconArrowDown/></button>
-          <button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>stream(f.id,'history')}><IconHistory/></button>
+          <button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>actions.current.startMonitor([f],'new')}><IconArrowDown/></button>
+          <button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>actions.current.startMonitor([f],'history')}><IconHistory/></button>
         </>}
         {!f.live&&<button className="icon" title={busy?'取消索引':'重新载入'} onClick={()=>act(busy?'cancel':'reload')}>
           {busy?<IconPlayerStop/>:<IconRefresh/>}</button>}
         <button className="icon remove-source" title={t('移除来源')} aria-label={t('移除来源，不删除文件')} onClick={()=>act('remove')}><IconX/></button>
       </div>
       <SourceDirectory origin={origin} path={f.path}/>
-      {f.live&&<LiveControls file={f} run={stream}/>}
+      {!f.live&&(f.changed||f.appended>0)&&<small className={f.changed?'ERROR':'monitor-ok'}>{f.changed?t('需重载'):`+${fmt(f.appended)} B`}</small>}
+      {f.live&&(files.length>1?<details className="source-live"><summary>{f.live.stopped?t('已停止读取'):f.live.ended?t('输入已结束'):t('实时监控')} · {fmt(f.live.received)}</summary><LiveControls file={f} run={stream}/></details>:<LiveControls file={f} run={stream}/>)}
       {f.cancelled&&<small>{t('已取消')}</small>}
       {f.issue&&<strong>{f.issue}</strong>}
       {busy&&<progress value={f.read} max={Math.max(f.size,1)}/>}
@@ -201,7 +203,7 @@ function App({settings,saveSettings,appInfo}){
   const t=useT()
   const [about,setAbout]=useState(false)
   const sourceHandlers=useRef(null)
-  useLayoutEffect(()=>{sourceHandlers.current={focusSource,stream,change,warn,sourceMenu}})
+  useLayoutEffect(()=>{sourceHandlers.current={focusSource,stream,startMonitor,change,warn,sourceMenu}})
   const [marks,setMarks]=useState({})
   const [saved,setSaved]=useState([])
   const restored=useRef(null)
@@ -249,6 +251,10 @@ function App({settings,saveSettings,appInfo}){
   const [sidebarWidth,setSidebarWidth]=useState(()=>clampSidebar(Number(localStorage.sidebarWidth)||(window.innerWidth<=1080?195:220)))
   const sidebarResize=useRef(null)
   const [files,setFiles]=useState([])
+  const [discovering,setDiscovering]=useState(false)
+  const [managerOpen,setManagerOpen]=useState(false)
+  const [managerWidth,setManagerWidth]=useState(()=>Math.min(480,Math.max(280,Number(localStorage.monitorWidth)||320)))
+  const [sourceStyle,setSourceStyle]=useState('both')
   const [source,setSource]=useState(null)
   const [sourceActions,setSourceActions]=useState(null)
   const [rows,setRows]=useState([])
@@ -282,7 +288,8 @@ function App({settings,saveSettings,appInfo}){
   const [group,setGroup]=useState(null)
   const [bundle,setBundle]=useState(null)
   const origins=React.useMemo(()=>describeSources(files,metadata),[files,metadata])
-  const grouped=group?files.filter(file=>metadata[file.id]?.[group.key]===group.value):[]
+  const directoryFilter=group?.key==='directory'?group.value:[]
+  const grouped=group?files.filter(file=>group.key==='directory'?directoryFilter.includes(origins[file.id].directory):metadata[file.id]?.[group.key]===group.value):[]
   const activeGroup=!source&&grouped.length>0?group:null
   const subset=source?files.filter(file=>file.id===source):activeGroup?grouped:files
   const profile=useProfile(subset,revision,sampleRestore,mode===0||mode===3)
@@ -334,6 +341,14 @@ function App({settings,saveSettings,appInfo}){
   const [pageLimit,setPageLimit]=useState(PAGE)
   const expandPage=React.useCallback(()=>setPageLimit(PAGE),[])
   const streams=subset.filter(file=>file.live)
+  const liveFiles=files.filter(file=>file.live)
+  const candidates=files.filter(canFollow)
+  const managerVisible=managerOpen&&!!liveFiles.length
+  const [restarting,setRestarting]=useState(false)
+  const received=streams.reduce((total,item)=>total+(item.live.roundReceived??item.live.received),0)
+  const errors=streams.reduce((total,item)=>total+(item.live.roundErrors??0),0)
+  const started=liveFiles.reduce((earliest,item)=>Math.min(earliest,item.live.started||Infinity),Infinity)
+  const since=Number.isFinite(started)?clock(started*1000).slice(0,8):''
   const receiving=streams.filter(item=>!item.live.ended&&!item.live.stopped)
   const stopped=streams.filter(item=>item.live.stopped&&!item.live.ended)
   const unseen=streams.reduce((total,item)=>total+item.live.unseen,0)
@@ -554,14 +569,17 @@ function App({settings,saveSettings,appInfo}){
     const old=tabs?.active??1
     const currentView=capture()
     try{
-      const response=await optional(command,args)
+      const response=command==='start_monitor'?await invoke(command,args):await optional(command,args)
       const next=response?.tabs??response
       if(!Array.isArray(next?.sessions))return
       if(next.active!==old){
         epoch.current++
         snapshots.current.set(old,currentView)
         for(const [key,item] of Object.entries(response.views??{}))snapshots.current.set(Number(key),{workspace:item})
-        const target=command==='fork_session'?{metadata,query:args.query,reading,highlights,compact,wrap,mode}:snapshots.current.get(next.active)??{}
+        const target=command==='fork_session'||command==='start_monitor'?{metadata,query:args.query,reading,highlights,compact,wrap,mode}:snapshots.current.get(next.active)??{}
+        if(command==='start_monitor'&&search.filtered){
+          target.query={...applied,range:null,rolling:null,after_lines:null,pins:null,locate:null,sort:'',second:'',manual:false}
+        }
         const status=await invoke('status')
         setTool('');setDrawer(false);setContext(null);setBundle(null);setRange(null);setRules(null);setAnalysis(null);setChannels(false);setTail(null)
         restoreView(status,target.workspace?.view??target,target.workspace?.name,target.workspace?null:target)
@@ -576,18 +594,7 @@ function App({settings,saveSettings,appInfo}){
   receive.current=()=>session('receive_files')
   const newTab=()=>session('create_session',{title:null})
   const tabAdd=<button className="icon" title={t('新建标签页')} aria-label={t('新建标签页')} onClick={newTab}><IconPlus/></button>
-  const tabbar=multi&&<div className="session-strip" aria-label={t('切换标签页')}>
-    {tabs.sessions.map(tab=>{
-      const active=tab.id===tabs.active
-      const name=tab.title.replace(/^标签页 /,t('标签页')+' ')
-      return <div className="session-tab" key={tab.id}>
-        <button aria-pressed={active} title={name} onClick={()=>!active&&session('switch_session',{id:tab.id})} onDoubleClick={()=>setRename(tab)}>
-          <span>{name}</span><small>{active?files.length:tab.count}</small></button>
-        <button className="icon" aria-label={t('关闭标签页')+' '+name} onClick={()=>session('close_session',{id:tab.id})}><IconX/></button>
-      </div>
-    })}
-    {tabAdd}
-  </div>
+  const tabbar=multi&&<SessionStrip tabs={tabs} session={session} rename={setRename} add={tabAdd} count={files.length} live={!!liveFiles.length}/>
   async function openRecent(item,confirmed=false){
     if(files.length&&item.kind==='workspace'&&!confirmed){
       setConfirm({message:t('打开工作区会替换当前来源及未保存的排障记录。继续打开？'),onConfirm:()=>openRecent(item,true)})
@@ -610,6 +617,7 @@ function App({settings,saveSettings,appInfo}){
   }
   dirtyRef.current=dirty||Array.from(snapshots.current.values()).some(item=>item.dirty)
   function restoreView(status,state,name,tab=null){
+      setDiscovering(!!status.discovering);setManagerOpen(false)
       setMarkers(tab?.markers??[])
       setWorkspaceName(name||tab?.workspaceName||(tab?'未命名工作区':'当前工作区'))
       setSourceFilter('');setNotifications([])
@@ -688,7 +696,11 @@ function App({settings,saveSettings,appInfo}){
     const status=await invoke('status')
     if(transition.current||generation!==epoch.current)return
     const newest=status.files.at(-1)?.id
-    if(newest>lastId.current){lastId.current=newest;focusSource(null)}
+    if(newest>lastId.current){
+      lastId.current=newest
+      if(!status.discovering||!status.files.at(-1)?.live)focusSource(null)
+    }
+    setDiscovering(!!status.discovering)
     if(status.warnings.length)warn(status.warnings.join('\n'))
     setFiles(old=>JSON.stringify(old)===JSON.stringify(status.files)?old:status.files)
     return status.files.length&&status.files.every(file=>!file.live&&(file.done||file.issue||file.cancelled))
@@ -698,7 +710,7 @@ function App({settings,saveSettings,appInfo}){
     async function poll(){
       let stable=false
       try{stable=await refresh()}catch(err){warn(String(err))}
-      if(!stop)timer=setTimeout(poll,stable?2500:350)
+      if(!stop)timer=setTimeout(poll,stable?2000:250)
     }
     poll()
     return ()=>{stop=true;clearTimeout(timer)}
@@ -719,10 +731,25 @@ function App({settings,saveSettings,appInfo}){
     queueWindow(()=>buffer.load(start,size,direction,{warm:true,ahead}),true)),[buffer,queueWindow])
   const scrollPreview=loading&&scrollTarget?.start===start&&scrollTarget.scope===bufferScope&&scrollTarget.preview
   const frame=scrollPreview||rows
-  const displayedRows=React.useMemo(()=>json?frame:frame.map((row,index)=>{
+  const showLiveSource=liveFiles.length>1
+  const showFolders=showLiveSource&&new Set(liveFiles.map(file=>origins[file.id].directory)).size>1
+  const folderTimer=useRef(null)
+  useEffect(()=>()=>clearTimeout(folderTimer.current),[tabs?.active])
+  function originAction(event,id,menu){
+    event.stopPropagation()
+    clearTimeout(folderTimer.current)
+    const item=files.find(file=>file.id===id)
+    if(!item)return
+    if(menu)return sourceMenu(event,item)
+    const combine=event.ctrlKey||event.metaKey
+    if(event.detail>1)focusSource(id)
+    else folderTimer.current=setTimeout(()=>filterDirectory(origins[id].directory,combine),240)
+  }
+  const displayedRows=React.useMemo(()=>json&&!showLiveSource?frame:frame.map((row,index)=>{
     const base=baselineRow?.stamp??frame[index-1]?.stamp
-    return {...row,_origin:origins[row.id]?.name,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
-  }),[json,frame,baselineRow,origins])
+    const origin=origins[row.id]
+    return {...row,_origin:origin?.name,liveSource:showLiveSource&&origin?{...origin,showFolders,sourceStyle}:null,baseline:!!baselineRow&&keyOf(row)===keyOf(baselineRow),delta:row.stamp!=null&&base!=null?(row.stamp-base)/1000:null}
+  }),[json,frame,baselineRow,origins,showLiveSource,showFolders,sourceStyle])
   const visibleRows=keyboardRows&&mode===0&&!wrap&&!detailsOpen&&!loading&&count>2*PAGE&&pageLimit<rows.length
     &&!rows.some(row=>marks[keyOf(row)])&&rows.indexOf(current)<pageLimit
     ?displayedRows.slice(0,pageLimit):displayedRows
@@ -742,12 +769,40 @@ function App({settings,saveSettings,appInfo}){
       await refresh()
     }catch(reason){warn(String(reason))}
   }
+  function startMonitor(chosen,mode,discover=false){
+    if(!tabs){
+      setTool('')
+      return stream(chosen[0].id,mode)
+    }
+    return session('start_monitor',{ids:chosen.map(file=>file.id),mode,discover})
+  }
+  async function monitorAction(action,all=!source&&!activeGroup,targets=streams){
+    if(!tabs)return streams.forEach(item=>stream(item.id,action))
+    const restart=action==='restart'
+    if(restarting||transition.current)return
+    if(restart)setRestarting(true)
+    const generation=epoch.current
+    try{
+      await invoke('monitor_action',{ids:all?[]:targets.map(item=>item.id),action,all})
+      if(generation!==epoch.current||transition.current)return
+      await refresh()
+      if(generation!==epoch.current||transition.current)return
+      if(restart||action==='show'){
+        if(restart){
+          search.restore({...applied,sort:'',second:'',manual:false,locate:null,pins:null,after_lines:null,
+            range:applied.rolling?rollingRange(applied.rolling):null},false)
+          if(files.every(file=>file.live))focusSource(null)
+        }
+        clearPick();setRows([]);setAtTail(true);setStart(0);setRevision(value=>value+1)
+      }
+    }catch(error){warn(String(error))}finally{if(restart)setRestarting(false)}
+  }
   function hold(){
     setAtTail(false)
-    streams.filter(item=>!item.live.paused&&!item.live.ended).forEach(item=>stream(item.id,'pause'))
+    if(receiving.length)monitorAction('pause')
   }
   function latest(){
-    streams.filter(item=>item.live.paused).forEach(item=>stream(item.id,'resume'))
+    if(paused)monitorAction('resume')
     if(applied.sort||applied.locate)search.submit({...applied,manual:false,sort:'',second:'',locate:null})
     clearPick();setAtTail(true)
   }
@@ -880,12 +935,26 @@ function App({settings,saveSettings,appInfo}){
     try{await invoke(command);await refresh()}catch(e){warn(String(e))}
     finally{if(picker)setChoosing(false)}
   }
+  function filterDirectory(directory,combine=false){
+    const values=new Set(combine?directoryFilter:[])
+    if(values.has(directory))values.delete(directory)
+    else values.add(directory)
+    focusSource(null)
+    if(values.size)setGroup({key:'directory',value:[...values]})
+  }
   function sourceMenu(event,file){
     event.preventDefault()
     const copy=async value=>notify(t(await copyToClipboard(value)?'已复制':'复制失败'))
     setContext({x:event.clientX,y:event.clientY,actions:[
       [t('复制完整路径'),file.path&&(()=>copy(file.path))],
       [t('复制文件名'),()=>copy(file.name)],
+      ...(file.live?[
+        [t('仅查看此文件'),()=>focusSource(file.id)],
+        [t('排除此目录'),showFolders&&(()=>{
+          const remaining=[...new Set((directoryFilter.length?directoryFilter:liveFiles.map(item=>origins[item.id].directory)).filter(path=>path!==origins[file.id].directory))]
+          if(remaining.length){focusSource(null);setGroup({key:'directory',value:remaining})}
+        })]
+      ]:[]),
       ...(file.path&&(file.live?file.live.fileFollow:!file.temporary)?[
         [t('打开所在目录'),()=>invoke('open_source_directory',{id:file.id}).catch(reason=>warn(String(reason)))]
       ]:[]),
@@ -1053,6 +1122,11 @@ function App({settings,saveSettings,appInfo}){
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('.search input')?.focus()}
       if(files.length&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'){e.preventDefault();setTool('jump')}
       const editing=e.target.closest?.('textarea,input,select,[contenteditable]')
+      if(!editing&&tabs&&streams.length&&(e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='l'){
+        e.preventDefault()
+        if(!e.repeat)monitorAction('restart',true)
+        return
+      }
       if(!editing&&!e.target.closest?.('.details,.sources,.reading-menu')&&(e.ctrlKey||e.metaKey)&&count){
         if(e.key.toLowerCase()==='a'&&(list.current?.contains(e.target)||e.target===document.body)){
           e.preventDefault();if(follow)hold();batch.all();setDetailsOpen(false);return
@@ -1065,6 +1139,7 @@ function App({settings,saveSettings,appInfo}){
       if(files.length&&e.key==='F8'){e.preventDefault();findError(e.shiftKey?'previous':'next')}
       if(e.key==='Escape'){
         if(drawer)setDrawer(false)
+        else if(managerVisible)setManagerOpen(false)
         else if(expanded)setExpanded(false)
         else if(batch.total)clearPick()
         else if(selected)close()
@@ -1126,7 +1201,9 @@ function App({settings,saveSettings,appInfo}){
   const closeTool=()=>setTool('')
   const panel=name=>()=>{setDrawer(false);setTool(name)}
   const pinnedSidebar=!collapsed&&!focus&&size.viewportWidth>920
-  const followAction=<button title={t('实时跟随')} disabled={!subset.some(canFollow)} onClick={panel('live')}><IconActivityHeartbeat/>{t('实时跟随')}</button>
+  const followAction=tabs?<MonitorButton files={candidates} streams={liveFiles} busy={!!imports||choosing} start={startMonitor}
+    manage={()=>{setDrawer(false);setManagerOpen(!managerOpen)}} configure={panel('live')}/>:
+    <button title={t('实时跟随')} disabled={!streams.length&&!subset.some(canFollow)} onClick={panel('live')}><IconActivityHeartbeat/>{t('实时跟随')}</button>
   const columnTitle=mode===3?'摘要字段':json?'JSON 字段设置':'表格列'
   function columnMenu(event,field){
     event.preventDefault()
@@ -1163,7 +1240,7 @@ function App({settings,saveSettings,appInfo}){
 
   const ruleSource=file??subset[0]
   const sourceFile=!activeGroup&&subset.length===1?subset[0]:null
-  const sourceTitle=activeGroup?`${t(group.key==='host'?'主机':'环境')} · ${group.value} (${subset.length})`:sourceFile?.name??t('全部日志')
+  const sourceTitle=activeGroup?group.key==='directory'?[...new Set(grouped.map(file=>origins[file.id].folder))].join(' + '):`${t(group.key==='host'?'主机':'环境')} · ${group.value} (${subset.length})`:sourceFile?.name??t('全部日志')
   const appended=subset.find(file=>!file.live&&file.appended>0&&ignoredAppends[file.id]!==file.appended)
   const decodeIds=new Set(rows.filter(row=>row.issue?.includes('解码异常')).map(row=>row.id))
   const encodingFile=subset.length===1&&canReencode(subset[0])&&subset[0]
@@ -1254,16 +1331,16 @@ function App({settings,saveSettings,appInfo}){
           {toggle}
         </div>
       </aside>
-      <main className={wrap?'wrap':''} style={{'--detail-size':size.value+'px','--columns':grid}}>
+      <main className={(wrap?'wrap ':'')+(managerVisible?'has-monitor':'')} style={{'--monitor-width':managerWidth+'px','--detail-size':size.value+'px','--columns':grid}}>
         <WorkspaceHeader brand={pinnedSidebar?<h1>{t('日志浏览')}</h1>:<Brand/>} source={sourceTitle} sourceClear={activeGroup?()=>focusSource(null):null} dirty={dirty}
           sourceTag={sourceFile&&origins[sourceFile.id].tag} sourcePath={sourceFile?.path} onSourceMenu={sourceFile?event=>sourceMenu(event,sourceFile):undefined}
           drawer={drawer||pinnedSidebar} toggleSources={()=>{if(pinnedSidebar)collapseSidebar(true);else setDrawer(!drawer)}}
           actions={<div className="header-actions">
-            {!drawer&&followAction}
+            {!drawer&&(!streams.length||candidates.length>0)&&followAction}
             <button className="btn" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/>{t('导出')}</button>
             {choose}
           </div>}
-          tabbar={tabbar} focused={focus} exit={focusReading} chart={chart}
+          focused={focus} exit={focusReading} chart={chart}
           analysis={<>
             <button disabled={!!search.progress||unavailable} onClick={()=>setAnalysis('')}><IconChartBar/>{t('调用分析')}</button>
             <button disabled={!!search.progress||unavailable} onClick={panel('dedup')}><IconCopy/>{t('日志去重')}</button>
@@ -1287,6 +1364,7 @@ function App({settings,saveSettings,appInfo}){
             {tabs&&<button onClick={panel('palette')}><IconTerminal2/>{t('命令面板')}</button>}
             <button onClick={panel('shortcuts')}><IconKeyboard/>{t('快捷键说明')}</button>
           </>}/>
+        {tabbar}
         <SearchBar key={revision} {...{search,jump,findRef,saved}} sampleFields={availableJson} historyPanel={panel('queries')} zone={settings.timezone} openRules={subset.some(file=>!file.live)?()=>setRules(subset.find(file=>!file.live)):null}
           focused={focus} mode={mode} setMode={setMode} chart={chart} http={preset==='http'||rows.some(row=>row.fields?.method)}
           view={<><ViewMenu mode={mode} preset={preset} manual={reading.preset!=='auto'} choose={(index,key)=>{setMode(index);if(key)patchReading({preset:key})}}>
@@ -1305,23 +1383,32 @@ function App({settings,saveSettings,appInfo}){
           </button>}</>}/>
         <OutcomeSummary data={result}/>
         {streams.length>0&&<div className="live-bar" title="暂停显示仍在后台接收；停止读取会中断接收，可能遗漏日志。">
-          <span>{receiving.length?'正在接收'+(stopped.length?' · '+stopped.length+' 个已停止':''):stopped.length?'已停止读取':'输入已结束'}
-            {paused?' · 显示已暂停':receiving.length>0&&(follow?' · 自动跟随':' · 固定位置')}</span>
-          <small>新增 {fmt(unseen+search.behind)}{pending&&!search.behind&&' · '+(pending.partial?'缓存内':'')+'命中 '+fmt(pending.count)} · 已淘汰 {fmt(streams.reduce((total,item)=>total+item.live.evicted,0))}</small>
+          <span className="monitor-summary">{receiving.length?'正在接收':stopped.length?'已停止读取':'输入已结束'}{paused?' · 显示已暂停':receiving.length>0&&(follow?' · 自动跟随':' · 固定位置')}</span>
+          <small className="monitor-stats">监控 {receiving.length} · 活跃 <ActivityCount streams={streams}/> · 新增 {fmt(received)} · <span className={errors?'ERROR':''}>错误 {fmt(errors)}</span> · <ReceiveRate key={started+':'+streams.map(item=>item.id).join(',')} count={received}/>{pending&&!search.behind&&' · '+(pending.partial?'缓存内':'')+'命中 '+fmt(pending.count)}</small>
+          {tabs&&<button className="monitor-restart" disabled={restarting} aria-keyshortcuts="Control+l Meta+l" title={t('清屏并从所有监控文件的末尾重新开始（Ctrl/⌘ + L）')} onClick={()=>monitorAction('restart',true)}>{t('清屏')}</button>}
+          {!follow?<button className="monitor-latest" onClick={latest}>{unseen>0&&`↓ ${fmt(unseen)} · `}{t(paused?'恢复显示':'跳到最新')}</button>:receiving.length>0&&<button onClick={hold}>{t('暂停显示')}</button>}
+          {tabs&&<button onClick={()=>setManagerOpen(!managerOpen)} aria-expanded={managerOpen}>{t('监控管理')}</button>}
+          {search.behind>0&&applied.sort&&<button disabled={!!search.progress} onClick={()=>search.submit(applied,false)}>{t('刷新排序')}</button>}
+          <Menu name="monitor-more" title={t('更多跟随操作')} icon={<IconDots/>}>
+            <small>{since&&since+' 起 · '}已淘汰 {fmt(streams.reduce((total,item)=>total+(item.live.roundEvicted??item.live.evicted),0))}</small>
           <button onClick={panel('markers')}>{t('复现标记')} {markers.length||''}</button>
           <select aria-label={t('滚动时间')} value={applied.rolling||''} onChange={event=>{
             const rolling=Number(event.target.value)||null
             if(rolling){clearPick();setAtTail(true)}
             search.submit({...applied,rolling,range:rolling?rollingRange(rolling):null,locate:null,sort:'',manual:false})
           }}><option value="">{t('不滚动')}</option>{[5,15,30,60].map(minutes=><option key={minutes} value={minutes}>滚动最近 {minutes} 分钟</option>)}</select>
-          {stopped.length>0&&<button onClick={()=>stopped.forEach(item=>stream(item.id,'read'))}>{t('继续读取')}</button>}
-          {search.behind>0&&applied.sort&&<button disabled={!!search.progress} onClick={()=>search.submit(applied,false)}>{t('刷新排序')}</button>}
-          {!follow?<button onClick={latest}>{t('跳到最新')}</button>:receiving.length>0&&<button onClick={hold}>{t('暂停显示')}</button>}
+          {tabs&&liveFiles.some(item=>item.live.screenCleared)&&<button title={t('仅恢复缓存中的日志，不改变本轮统计')} onClick={()=>monitorAction('show',true)}>{t('恢复清屏')}</button>}
+            {showFolders&&<select aria-label={t('来源显示方式')} value={sourceStyle} onChange={event=>setSourceStyle(event.target.value)}>
+              <option value="both">{t('目录和文件名')}</option><option value="folder">{t('仅目录')}</option>
+            </select>}
+          {stopped.length>0&&<button onClick={()=>monitorAction('read')}>{t('继续读取')}</button>}
+          {tabs&&receiving.length>0&&streams.every(item=>item.live.fileFollow)&&<button onClick={()=>monitorAction('stop')}>{t('停止跟随')}</button>}
+          </Menu>
         </div>}
         {appended&&<div className="ops-alert source-alert" role="status">
           <span title={appended.path}>{origins[appended.id].name}</span> · {t('新增 {size}',{size:fmt(appended.appended)+' B'})}
           <button onClick={()=>change(appended,'reload').catch(warn)}>{t('重新载入')}</button>
-          {canFollow(appended)&&<button onClick={()=>stream(appended.id,'history')}>{t('转为实时跟随')}</button>}
+          {canFollow(appended)&&<button onClick={()=>startMonitor([appended],'history')}>{t('转为实时跟随')}</button>}
           <button onClick={()=>setIgnoredAppends({...ignoredAppends,[appended.id]:appended.appended})}>{t('忽略')}</button>
         </div>}
         {decodeTarget&&<div className="ops-alert source-alert" role="status">
@@ -1376,7 +1463,7 @@ function App({settings,saveSettings,appInfo}){
             scrolling.current=true;requestScroll(scrollRequest.current);setLoading(true);setJumping(0);setStart(next)
           }}
           className="list virtual-list" role="grid" aria-multiselectable="true" aria-label={t('日志记录')} ref={list} onWheel={event=>{if(follow&&event.deltaY<0)hold()}}>
-          {!unavailable&&visibleRows.map((r,i)=><Row marker={markers.filter(marker=>marker.lines[r.id]===r.line).map(marker=>clock(marker.stamp)+' '+marker.note).join(' · ')} r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
+          {!unavailable&&visibleRows.map((r,i)=><Row originAction={originAction} marker={markers.filter(marker=>marker.lines[r.id]===r.line).map(marker=>clock(marker.stamp)+' '+marker.note).join(' · ')} r={r} json={json} fields={fields} summaryLayout={summaryLayout} toggleBookmark={()=>toggleMark(r)} bookmarked={Object.hasOwn(marks,keyOf(r))} bookmarkNote={marks[keyOf(r)]} key={keyboardRows?'slot-'+i:keyOf(r)} selected={batch.total?batch.has(start+i):keyOf(r)===selected} mode={mode} showDate={acrossDays} wrap={wrap} tabIndex={keyOf(r)===selected||(!selected&&!i)?0:-1}
             onContextMenu={event=>{
               event.preventDefault()
               const range=window.getSelection()
@@ -1396,7 +1483,7 @@ function App({settings,saveSettings,appInfo}){
           {unavailable?<p className="empty">{search.progress?'正在应用筛选…':<>此来源的筛选尚未完成 <button onClick={()=>search.submit(applied)}>重新查询</button></>}</p>:
             !rows.length&&!readFailure&&<p className="empty">{scanning?'正在读取…':failed?'读取未完成，请检查日志来源':search.filtered?<>没有匹配记录 <button onClick={search.clear}>清空条件</button>
               {applied.range&&<button onClick={()=>search.submit({...applied,range:null})}>扩大至全时段</button>}
-              {subset.some(item=>!item.live)&&<button onClick={parseRules}>检查解析规则</button>}</>:streams.length?'等待新日志…':'来源中没有记录'}</p>}
+              {subset.some(item=>!item.live)&&<button onClick={parseRules}>检查解析规则</button>}</>:streams.length?(receiving.length?<>{t('正在等待新日志…')}{since&&<small className="monitor-since">{t('从 {time} 开始接收',{time:since})}</small>}</>:t(stopped.length?'已停止读取':'输入已结束')):'来源中没有记录'}</p>}
         </VirtualList>
         {!!batch.total&&<SelectionBar selection={batch} exportRows={prepareExport} clear={()=>clearPick()}/>}
         {canSplit&&split&&<FindSplit key={result?.token} {...{rows,marks,result,hits}} close={()=>toggleSplit(false)} onSelect={row=>{
@@ -1418,6 +1505,8 @@ function App({settings,saveSettings,appInfo}){
             value={encodingFile.rule?.encoding} onChange={event=>switchEncoding(encodingFile,event.target.value)}/>}
           total={fmt(sum(subset))} count={fmt(count)} jump={panel('jump')} cancel={()=>subset.filter(item=>!item.done&&!item.cancelled&&!item.issue).forEach(item=>change(item,'cancel').catch(warn))}
           preview={preview&&<button title={t('跳至末尾预览')} onClick={showTail}>{t('跳至末尾预览')}</button>}/>
+        {managerVisible&&<MonitorManager streams={liveFiles} origins={origins} run={stream} discovering={discovering} close={()=>setManagerOpen(false)}
+          resize={setManagerWidth} width={managerWidth} selected={directoryFilter} filterDirectory={filterDirectory} action={monitorAction}/>}
       </main>
     </>}
     {tool==='parallel'&&<Parallel files={files} origins={origins} close={closeTool}/>}
@@ -1508,7 +1597,7 @@ function App({settings,saveSettings,appInfo}){
         <button className="btn" key={kind} onClick={()=>{setTool('');findError(kind)}}>{label}</button>)}</div>
     </Panel>}
     {tool==='shortcuts'&&<Panel title={t('快捷键说明')} close={()=>setTool('')}>
-      <div className="shortcuts"><p><kbd>Ctrl/⌘ K</kbd> 聚焦搜索</p><p><kbd>Ctrl/⌘ F</kbd> 结果内查找</p><p><kbd>Ctrl/⌘ O</kbd> 打开日志</p><p><kbd>Ctrl/⌘ G</kbd> 跳转定位</p><p><kbd>↑ ↓</kbd> 浏览记录 · <kbd>Enter</kbd> 打开详情</p><p><kbd>PageUp / PageDown</kbd> 翻页</p><p><kbd>B</kbd> 添加或移除书签 · <kbd>F8 / Shift+F8</kbd> 定位错误</p></div>
+      <div className="shortcuts"><p><kbd>Ctrl/⌘ L</kbd> 实时清屏，从全部监控文件末尾重新开始</p><p><kbd>Ctrl/⌘ K</kbd> 聚焦搜索</p><p><kbd>Ctrl/⌘ F</kbd> 结果内查找</p><p><kbd>Ctrl/⌘ O</kbd> 打开日志</p><p><kbd>Ctrl/⌘ G</kbd> 跳转定位</p><p><kbd>↑ ↓</kbd> 浏览记录 · <kbd>Enter</kbd> 打开详情</p><p><kbd>PageUp / PageDown</kbd> 翻页</p><p><kbd>B</kbd> 添加或移除书签 · <kbd>F8 / Shift+F8</kbd> 定位错误</p></div>
     </Panel>}
     {tool==='columns'&&(mode===3?<ColumnPanel summary candidates={availableJson} layout={summaryLayout} resetOrder={summaryDefaults}
       setLayout={next=>{setSummaryLayout(next);localStorage.happylogSummaryFields=JSON.stringify(next)}} close={()=>setTool('')}/>
@@ -1553,7 +1642,8 @@ function App({settings,saveSettings,appInfo}){
       baseline={()=>{setBaselineRow(context.row);addColumn('delta')}}
       clear={baselineRow&&(()=>setBaselineRow(null))}
       bookmark={()=>toggleMark(context.row)}/>}
-    {tool==='live'&&<Panel title={t('实时跟随')} close={()=>setTool('')}>{subset.filter(canFollow).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>{setTool('');stream(item.id,'new')}}><IconArrowDown/></button><button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>{setTool('');stream(item.id,'history')}}><IconHistory/></button></div>}</article>)}</Panel>}
+    {tool==='live'&&tabs&&!!candidates.length&&<MonitorPicker files={candidates} origins={origins} subset={subset} start={startMonitor} close={closeTool} excluded={files.length-candidates.length} busy={!!imports||choosing}/>}
+    {tool==='live'&&!tabs&&<Panel title={t('实时跟随')} close={closeTool}>{subset.filter(item=>item.live||canFollow(item)).map(item=><article key={item.id}>{item.name}{item.live?<LiveControls file={item} run={stream}/>:<div className="lineup"><button className="icon" title={t('仅跟新增')} aria-label={t('仅跟新增')} onClick={()=>startMonitor([item],'new')}><IconArrowDown/></button><button className="icon" title={t('从头跟随')} aria-label={t('从头跟随')} onClick={()=>startMonitor([item],'history')}><IconHistory/></button></div>}</article>)}</Panel>}
     {tool!=='queries'&&<Toast toast={toast} close={dismiss} undo={undoBookmark}/>}
     {(choosing||imports>0)&&<div className="scanning" role="status">{t('正在扫描日志来源…')}</div>}
     <ConfirmPanel request={confirm} close={()=>setConfirm(null)}/>

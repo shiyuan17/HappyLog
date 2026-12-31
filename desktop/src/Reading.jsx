@@ -1,5 +1,5 @@
-import React,{useEffect,useRef,useState} from 'react'
-import {IconChartHistogram,IconChevronDown,IconBraces,IconDots,IconListDetails,IconTable,IconTerminal2,IconCalendar,IconX,IconCheck} from '@tabler/icons-react'
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {IconChartHistogram,IconChevronDown,IconChevronLeft,IconChevronRight,IconBraces,IconDots,IconListDetails,IconTable,IconTerminal2,IconCalendar,IconX,IconCheck} from '@tabler/icons-react'
 import {useT} from './i18n'
 import {invokeWindow} from './VirtualList'
 import {defaults} from './Tools'
@@ -91,7 +91,51 @@ export function Menu({name,label,title,icon,children,align='right'}){
     {open&&<div className={'reading-menu '+align} onClick={event=>{if(event.target.closest('button')){root.current.firstChild.focus({preventScroll:true});setOpen(false)}}}>{children}</div>}
   </div>
 }
-export function WorkspaceHeader({brand,source,sourceTag,sourcePath,onSourceMenu,dirty,drawer,toggleSources,tabbar,actions,analysis,more,focused,exit,sourceClear,chart}){
+export function SessionStrip({tabs,session,rename,add,count,live}){
+  const t=useT()
+  const track=useRef(null)
+  const [overflow,setOverflow]=useState(false)
+  useLayoutEffect(()=>{
+    const node=track.current
+    const resize=()=>{
+      const strip=node.parentElement
+      const style=getComputedStyle(strip)
+      const available=strip.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-strip.lastElementChild.offsetWidth-parseFloat(style.columnGap)
+      setOverflow(node.scrollWidth>available+1)
+      node.querySelector('[aria-pressed=true]')?.parentElement.scrollIntoView({block:'nearest',inline:'nearest'})
+    }
+    const observer=new ResizeObserver(resize)
+    observer.observe(node.parentElement)
+    resize()
+    return ()=>observer.disconnect()
+  },[tabs,overflow,count])
+  const move=direction=>track.current.scrollBy({left:direction*track.current.clientWidth*.8})
+  const title=tab=>tab.id===1&&tab.title==='标签页 1'?t('日志浏览'):tab.title.replace(/^标签页 /,t('标签页')+' ')
+  return <div className="session-strip" aria-label={t('切换标签页')}>
+    {overflow&&<button className="icon" aria-label={t('向左滚动')} onClick={()=>move(-1)}><IconChevronLeft/></button>}
+    <div className="session-track" ref={track}>
+      {tabs.sessions.map(tab=>{
+        const active=tab.id===tabs.active
+        const name=title(tab)
+        return <div className="session-tab" key={tab.id}>
+          <button aria-pressed={active} title={tab.title} onClick={()=>!active&&session('switch_session',{id:tab.id})} onDoubleClick={()=>rename(tab)}>
+            {(active?live:tab.liveCount>0)&&<i className="session-live" aria-label={t('实时日志')}/>}
+            <span>{name}</span><small>{active?count:tab.count}</small>
+          </button>
+          <button className="icon" aria-label={t('关闭标签页')+' '+name} onClick={()=>session('close_session',{id:tab.id})}><IconX/></button>
+        </div>
+      })}
+    </div>
+    {overflow&&<>
+      <button className="icon" aria-label={t('向右滚动')} onClick={()=>move(1)}><IconChevronRight/></button>
+      <Menu name="session-list" title={t('全部标签页')} icon={<IconChevronDown/>}>
+        {tabs.sessions.map(tab=><button key={tab.id} aria-pressed={tab.id===tabs.active} onClick={()=>session('switch_session',{id:tab.id})}>{title(tab)}</button>)}
+      </Menu>
+    </>}
+    {add}
+  </div>
+}
+export function WorkspaceHeader({brand,source,sourceTag,sourcePath,onSourceMenu,dirty,drawer,toggleSources,actions,analysis,more,focused,exit,sourceClear,chart}){
   const translate=useT()
   return <header className="workspace-header" data-tauri-drag-region="">
     {brand}<i className="divider"/>
@@ -99,7 +143,7 @@ export function WorkspaceHeader({brand,source,sourceTag,sourcePath,onSourceMenu,
       <IconBraces/><span>{source}</span>{sourceTag&&<b className="source-tag">{sourceTag}</b>}{dirty&&<small aria-label={translate('有未保存变更')}>●</small>}<IconChevronDown/>
     </button>
     {sourceClear&&<button className="icon" title={translate('清除分组')} aria-label={translate('清除分组')} onClick={sourceClear}><IconX/></button>}
-    {tabbar}<div className="drag-space" data-tauri-drag-region=""/>
+    <div className="drag-space" data-tauri-drag-region=""/>
     {focused?<button title={translate('退出专注')} onClick={exit}><IconX/>{translate('退出专注')}</button>:<>
       <button className="distribution-toggle" title={translate('图表')} aria-label={translate('图表')} aria-expanded={chart.showChart} onClick={chart.toggleChart}><IconChartHistogram/><span>{translate('图表')}</span></button>
       <Menu name="analysis-menu" label={translate('分析')} icon={<IconChartHistogram/>}>{analysis}</Menu>
