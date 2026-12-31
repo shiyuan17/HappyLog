@@ -631,16 +631,15 @@ export function useChart(search,focused,chart,setChart){
 function FilterStrip({search,knownFields,http}){
   const translate=useT()
   const {result,applied,progress,draft,choices}=search
-  const levels=[...new Set([...Object.keys(result?.levels??{}),...applied.include.level??[],...applied.exclude.level??[]])]
+  const levels=[...new Set([...commonLevels,...choices.level??[],...Object.keys(result?.levels??{}),...applied.include.level??[],...applied.exclude.level??[]])]
   const methods=http||knownFields.includes('method')||applied.include.method||applied.exclude.method
   const classes=draft.httpClasses??[]
   const status=methods||knownFields.includes('status')||knownFields.includes('StatusCode')||classes.length
-  if(!levels.length&&!methods&&!status&&!search.canGenerate)return null
   return <div className="filter-strip">
     <div className="legend" role="group" aria-label={translate('日志级别')}>
       <strong>{translate('日志级别')}</strong>
       <button disabled={!!progress} aria-pressed={!applied.include.level&&!applied.exclude.level} onClick={search.clearLevels}>{translate('全部')}</button>
-      {(levels.length?levels:commonLevels).map(level=><button disabled={!!progress} key={level} aria-pressed={!!applied.include.level?.includes(level)}
+      {levels.map(level=><button disabled={!!progress} key={level} aria-pressed={!!applied.include.level?.includes(level)}
         onClick={()=>search.toggle('include','level',level)}><i className={level}/>{level}{result?.levels[level]!=null&&<small>{fmt(result.levels[level])}</small>}</button>)}
     </div>
     {methods&&<div role="group" aria-label={translate('请求方法')}><strong>{translate('请求方法')}</strong>

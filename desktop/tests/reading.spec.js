@@ -212,6 +212,33 @@ async function start(page,mixed=false){
   await menu(page,'view','自动选择预设')
   await expect(page.locator('.event').first()).toBeVisible()
 }
+test('只有 INFO 的统计结果不收窄级别列表，全部和清空后仍可继续筛选',async({page})=>{
+  await page.addInitScript(()=>{
+    const rows=[{id:1,line:1,end:1,fields:{},level:'INFO',raw:'INFO ready',message:'ready'}]
+    window.__TAURI__={core:{invoke:async(command,args)=>{
+      if(command==='status')return {files:[{id:1,name:'app.log',count:1,size:3000000,done:true}],warnings:[]}
+      if(command==='view_window')return rows
+      if(command==='search')window.levels=args.query.include.level
+      if(command==='poll_query')return {summary:{count:1,levels:{INFO:1}}}
+      if(command==='query_window')return {rows,start:0}
+    }}}
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const strip=page.locator('.filter-strip .legend')
+  const allLevels=['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']
+  await strip.locator('.INFO').click()
+  await expect(strip.locator('small')).toHaveText('1')
+  await expect(strip.locator('i')).toHaveClass(allLevels)
+  await strip.getByText('全部',{exact:true}).click()
+  await expect(page.locator('.query-tags')).toHaveCount(0)
+  await expect(strip.locator('i')).toHaveClass(allLevels)
+  await strip.locator('.INFO').click()
+  await page.locator('.clear-query').click()
+  await expect(strip.locator('small')).toHaveCount(0)
+  await expect(strip.locator('i')).toHaveClass(allLevels)
+  await strip.locator('.WARN').click()
+  await expect.poll(()=>page.evaluate(()=>window.levels)).toEqual(['WARN'])
+})
 test('顶栏收图后快捷条件仍可组合，键值保留字段操作',async({page})=>{
   await start(page)
   await expect(page.locator('.workspace-header .distribution-toggle')).toBeVisible()
