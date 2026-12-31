@@ -37,7 +37,9 @@ test('阅读、复制和窄窗口保留定位',async({page,context})=>{
   },raw)
   await page.goto(server.resolvedUrls.local[0])
   await expect(page.getByText('拖入日志文件或文件夹')).toBeVisible()
-  await expect(page.getByText('打开文件夹')).toBeVisible()
+  await expect(page.getByRole('button',{name:'打开日志',exact:true})).toHaveCount(1)
+  await expect(page.getByRole('button',{name:/^打开文件/})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'粘贴日志'})).toBeVisible()
   await page.screenshot({path:'test-results/start.png'})
   await page.getByText('查看示例').click()
   await sources(page)
@@ -193,7 +195,7 @@ test('文件夹导入后切换来源并取消时不能按未生效的条件导�
     const rows=['ERROR','INFO'].map((level,index)=>({level,id:index+1,line:1,end:1,time:'',fields:{},message:'app',raw:level}))
     let query
     window.__TAURI__={core:{invoke:async(cmd,args)=>{
-      if(cmd==='choose_folder')files.push(...rows.map(row=>({id:row.id,name:row.id+'.log',encoding:'UTF-8',size:100,count:1,done:true})))
+      if(cmd==='choose')files.push(...rows.map(row=>({id:row.id,name:row.id+'.log',encoding:'UTF-8',size:100,count:1,done:true})))
       if(cmd==='status')return {files,warnings:[]}
       if(cmd==='search')query=args.query
       if(cmd==='view')return rows.filter(row=>args.ids.includes(row.id))
@@ -205,7 +207,7 @@ test('文件夹导入后切换来源并取消时不能按未生效的条件导�
     }}}
   })
   await page.goto(server.resolvedUrls.local[0])
-  await page.getByText('打开文件夹').click()
+  await page.getByText('打开日志',{exact:true}).click()
   const input=page.getByLabel('查询内容')
   await input.fill('A002')
   await page.getByLabel('筛选',{exact:true}).click()

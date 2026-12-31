@@ -74,10 +74,9 @@ async function launch(page,live=false,large=false,alerts={}){
         case 'list_rule_templates':return []
         case 'locate':return 0
         case 'prepare_pack':return {matched:3,context:0,total:3,samples:[{source:'api',line:1,text:'safe'}]}
-        case 'choose':
-        case 'choose_folder':{
+        case 'choose':{
           const id=files.length+1
-          const name=command==='choose'?'selected.log':'backend.log.2026-12-09.0.gz'
+          const name=id===3?'backend.log.2026-12-09.0.gz':'selected.log'
           files.push({...files[0],id,name,path:'/logs/'+name,count:1})
           rows.push({...rows[0],id,raw:name,message:name})
           return [id]
@@ -452,8 +451,8 @@ test('文件和文件夹直接显示新增日志，不需再次确认',async({pa
   await page.keyboard.press('Control+o')
   await expect(page.locator('.event').last()).toContainText('selected.log')
   await expect(page.locator('dialog[open]')).toHaveCount(0)
-  expect(await page.evaluate(()=>window.calls.filter(item=>['choose','choose_folder'].includes(item.command))))
-    .toEqual([{command:'choose_folder'},{command:'choose'}])
+  expect(await page.evaluate(()=>window.calls.filter(item=>item.command==='choose')))
+    .toEqual([{command:'choose'},{command:'choose'}])
 })
 test('复现标记按接收位置筛选，滚动窗口随时间前进',async({page})=>{
   await launch(page,true)

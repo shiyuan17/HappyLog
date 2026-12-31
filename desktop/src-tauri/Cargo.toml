@@ -8,7 +8,7 @@ publish = false
 default = ["desktop"]
 storage-lab = []
 verify = ["desktop", "custom-protocol"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:tauri-plugin-single-instance", "dep:windows", "dep:windows-core", "dep:dunce"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:tauri-plugin-single-instance", "dep:windows", "dep:windows-core", "dep:dunce", "dep:gtk", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
@@ -40,6 +40,14 @@ csv = "1"
 chrono = { version="0.4", default-features=false, features= ["std", "clock"] }
 tauri = { version="2", optional=true , features = [] }
 rfd = {version="0.16", optional=true, features= ["common-controls-v6"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["NSArray", "NSURL", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }

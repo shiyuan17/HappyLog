@@ -18,6 +18,8 @@ use std::{
 };
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
+#[cfg(not(windows))]
+mod native_picker;
 #[cfg(windows)]
 mod windows_picker;
 #[cfg(windows)]
@@ -679,36 +681,11 @@ fn import_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<u32> {
 }
 
 #[tauri::command]
-async fn choose_folder(window: tauri::WebviewWindow) -> Result<Vec<u32>, String> {
-    choose_logs(window, true).await
-}
-
-#[tauri::command]
 async fn choose(window: tauri::WebviewWindow) -> Result<Vec<u32>, String> {
-    choose_logs(window, false).await
-}
-
-async fn choose_logs(window: tauri::WebviewWindow, folder: bool) -> Result<Vec<u32>, String> {
     #[cfg(windows)]
-    let paths = windows_picker::pick(&window, folder).await?;
+    let paths = windows_picker::pick(&window).await?;
     #[cfg(not(windows))]
-    let paths = {
-        let picker = rfd::AsyncFileDialog::new().set_parent(&window);
-        let files = if folder {
-            picker
-                .set_title("打开日志文件夹（含子文件夹）")
-                .pick_folder()
-                .await
-                .map(|file| vec![file])
-        } else {
-            picker.set_title("打开日志").pick_files().await
-        };
-        files
-            .into_iter()
-            .flatten()
-            .map(|file| file.path().to_owned())
-            .collect::<Vec<_>>()
-    };
+    let paths = native_picker::pick(&window).await?;
     if paths.is_empty() {
         return Ok(vec![]);
     }
@@ -1043,7 +1020,6 @@ fn main() {
             save_rule_template,
             delete_rule_template,
             choose,
-            choose_folder,
             sample,
             status,
             open_source_directory,
@@ -1122,7 +1098,6 @@ fn main() {
         save_rule_template,
         delete_rule_template,
         choose,
-        choose_folder,
         sample,
         status,
         open_source_directory,

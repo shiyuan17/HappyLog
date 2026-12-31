@@ -1,4 +1,4 @@
-import {IconSettings,IconPlug,IconSparkles,IconLayoutGrid,IconFolder,IconInfoCircle,IconBroadcast} from '@tabler/icons-react'
+import {IconSettings,IconPlug,IconSparkles,IconLayoutGrid,IconInfoCircle,IconBroadcast} from '@tabler/icons-react'
 import RecentList from './RecentList'
 import Settings,{defaults as preferences,fontStyle,normalized} from './Settings'
 import CommandPalette from './CommandPalette'
@@ -865,7 +865,7 @@ function App({settings,saveSettings}){
     clearPick()
   }
   async function open(command){
-    const picker=command==='choose_folder'||command==='choose'
+    const picker=command==='choose'
     if(picker)setChoosing(true)
     try{await invoke(command);await refresh()}catch(e){warn(String(e))}
     finally{if(picker)setChoosing(false)}
@@ -1111,7 +1111,7 @@ function App({settings,saveSettings}){
   }
   const toggle=<button className="icon" title={t(light?'切换深色':'切换浅色')} onClick={toggleTheme}>{light?<IconMoon/>:<IconSun/>}</button>
   const showPaste=()=>{setDrawer(false);setTool('paste')}
-  const choose=<button className="btn primary" title={t('打开文件 (Ctrl/⌘ + O)')} onClick={()=>open('choose')}><IconFolderOpen/>{t('打开文件')}</button>
+  const choose=<button className="btn primary" title={t('打开文件或文件夹 (Ctrl/⌘ + O)')} onClick={()=>open('choose')}><IconFolderOpen/>{t('打开日志')}</button>
   const subscribe=platform==='windows'&&<button className="btn" title={t('Windows 本机事件')} onClick={()=>{setDrawer(false);setChannels(true)}}><IconBroadcast/>{t('事件订阅')}</button>
   const closeTool=()=>setTool('')
   const panel=name=>()=>{setDrawer(false);setTool(name)}
@@ -1141,7 +1141,7 @@ function App({settings,saveSettings}){
   </>
   const commands=[
     ['故障时间线',panel('timeline'),'','incident timeline'],
-    ['打开文件',()=>open('choose'),'Ctrl/⌘+O','Ctrl+O'],['打开文件夹',()=>open('choose_folder')],['打开工作区',()=>workspace('open')],['保存工作区',()=>workspace('save')],
+    ['打开日志',()=>open('choose'),'Ctrl/⌘+O','Ctrl+O 打开文件夹 Open File Open Folder'],['打开工作区',()=>workspace('open')],['保存工作区',()=>workspace('save')],
     ['粘贴日志',showPaste,'Ctrl/⌘+V','Ctrl+V'],['新建标签页',newTab],['切换主题',toggleTheme],
     ['切换中英文',()=>saveSettings({language:settings.language==='zh-CN'?'en-US':'zh-CN'}).catch(reason=>warn(String(reason))),'','语言 简体中文'],
     ['扩展日志源',panel('providers'),'','docker kubernetes k8s ssh 系统日志'],['AI 排障助手',panel('ai'),'','ollama openai'],
@@ -1192,7 +1192,6 @@ function App({settings,saveSettings}){
         <p title={t('自动读取子文件夹中的 TXT、LOG、JSON、JSONL、NDJSON、XML、EVTX、CSV、TSV 和压缩日志')}>{t('支持多种日志格式和压缩包，自动读取子目录')} <IconInfoCircle/></p>
         <div className="actions">
           {choose}
-          <button className="btn" onClick={()=>open('choose_folder')}><IconFolder/>{t('打开文件夹')}</button>
           <button className="btn" onClick={showPaste}><IconClipboard/>{t('粘贴日志')}</button>
         </div>
         <div className="welcome-links">
@@ -1232,8 +1231,7 @@ function App({settings,saveSettings}){
         <QuickLinks search={search} close={()=>setDrawer(false)} history={panel('queries')}/>
         <div className="navitems source-tools">
           {drawer&&followAction}
-          <button onClick={()=>{setDrawer(false);open('choose')}}><IconFolderOpen/>{t('打开文件')}</button>
-          <button onClick={()=>{setDrawer(false);open('choose_folder')}}><IconFiles/>{t('打开文件夹')}</button>
+          <button onClick={()=>{setDrawer(false);open('choose')}}><IconFolderOpen/>{t('打开日志')}</button>
           <button onClick={showPaste}><IconClipboard/>{t('粘贴日志')}</button>
           {tabs&&<button onClick={panel('providers')}><IconPlug/>{t('扩展日志源')}</button>}
           {subscribe}
@@ -1251,7 +1249,7 @@ function App({settings,saveSettings}){
           actions={<div className="header-actions">
             {!drawer&&followAction}
             <button className="btn" disabled={!!search.progress||unavailable} onClick={prepareExport}><IconDownload/>{t('导出')}</button>
-            <button className="btn primary" onClick={()=>open('choose')}><IconFolderOpen/>{t('打开日志')}</button>
+            {choose}
           </div>}
           tabbar={tabbar} focused={focus} exit={focusReading} chart={chart}
           analysis={<>

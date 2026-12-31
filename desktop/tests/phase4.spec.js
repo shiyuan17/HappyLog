@@ -67,7 +67,7 @@ test.beforeEach(async({page})=>{
 })
 
 test('标签页保持独立来源、查询与换行，可重命名和关闭',async({page})=>{
-  await button(page,'打开文件').click()
+  await button(page,'打开日志').click()
   await menu(page,'view','自动选择预设')
   await page.locator('.search input').first().fill('ERROR')
   await page.locator('.search input').first().press('Enter')
@@ -156,7 +156,7 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await page.getByLabel('时区').selectOption('UTC+8')
   await page.getByLabel('实时最大行数').fill('90000')
   await button(page,'保存设置').click()
-  await button(page,'Open File').click()
+  await button(page,'Open Logs').click()
   await menu(page,'view','Auto detect')
   const row=page.locator('.event').first()
   await expect(row).toHaveCSS('font-size','17px')
@@ -168,7 +168,7 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await page.getByLabel('Language').selectOption('zh-CN')
   await button(page,'Save Settings').click()
   await sources(page)
-  await expect(button(page,'打开文件')).toBeVisible()
+  await expect(button(page.locator('aside'),'打开日志')).toBeVisible()
 })
 test('字体下拉列表保留旧配置和非默认字号',async({page})=>{
   const legacy={font_family:'"My Mono", monospace',font_size:16}
@@ -183,7 +183,7 @@ test('字体下拉列表保留旧配置和非默认字号',async({page})=>{
   await expect(page.locator('.font-preview div')).toHaveCSS('font-family',/^Jet,/)
   await family.selectOption(legacy.font_family)
   await button(page,'保存设置').click()
-  await button(page,'打开文件').click()
+  await button(page,'打开日志').click()
   await expect(page.locator('.event').first()).toHaveCSS('font-family',/^"My Mono", monospace/)
 })
 test('Windows 兼容字体预览、保存与详情同步',async({page})=>{
@@ -195,7 +195,7 @@ test('Windows 兼容字体预览、保存与详情同步',async({page})=>{
   await expect(page.locator('.font-preview div')).toHaveCSS('font-family',/^Consolas,/)
   await expect(page.locator('.app')).toHaveCSS('font-family',/^Inter,/)
   await button(page,'保存设置').click()
-  await button(page,'打开文件').click()
+  await button(page,'打开日志').click()
   await expect(page.locator('.app')).toHaveCSS('font-family',/^"Segoe UI",/)
   const row=page.locator('.event').first()
   await row.click()
@@ -209,14 +209,16 @@ test('Windows 兼容字体预览、保存与详情同步',async({page})=>{
   await expect(page.locator('.font-preview div')).toHaveCSS('font-family',/^Jet,/)
 })
 test('命令面板键盘筛选和焦点恢复',async({page})=>{
-  await button(page,'打开文件夹').focus()
+  await button(page,'打开日志').focus()
   await page.keyboard.press('Control+Shift+P')
   const input=page.getByLabel('搜索命令')
   await input.fill('Open')
   await input.press('ArrowDown')
-  await expect(button(page,'打开文件夹').last()).toHaveAttribute('aria-pressed','true')
+  await expect(page.locator('.phase-list button').first()).toContainText('打开日志')
+  await expect(page.locator('.phase-list button').nth(1)).toHaveAttribute('aria-pressed','true')
+  await expect(page.locator('.phase-list button').nth(1)).toContainText('打开工作区')
   await input.press('Escape')
-  await expect(button(page,'打开文件夹')).toBeFocused()
+  await expect(button(page,'打开日志')).toBeFocused()
   await palette(page,'Ctrl+O')
   await expect(page.locator('.event').first()).toBeVisible()
 })
@@ -233,7 +235,7 @@ test('四类提供方按需发现，接入选中容器',async({page})=>{
   expect(await page.evaluate(()=>window.calls.find(call=>call.command==='attach_provider').args.target.container)).toBe('api-1')
 })
 test('AI 关闭、启用、预览确认、应用查询和规则',async({page})=>{
-  await button(page,'打开文件').click()
+  await button(page,'打开日志').click()
   await palette(page,'AI 排障助手')
   await expect(page.getByText('默认关闭 · 零强制联网')).toBeVisible()
   await button(page.locator('dialog'),'全局设置').click()
@@ -275,7 +277,7 @@ test('440px 深浅主题下标签栏与新增弹窗不溢出',async({page})=>{
     }
     expect(await page.locator('.session-strip').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy()
   }
-  await button(page,'打开文件').click()
+  await button(page,'打开日志').click()
   await expect(page.locator('main>header')).toBeVisible()
   for(const width of [440,980,1240,1440]){
     await page.setViewportSize({width,height:700})
