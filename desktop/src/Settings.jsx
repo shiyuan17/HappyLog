@@ -94,6 +94,6 @@ export default function Settings({settings,save,refresh,close}){
     <small>{t('脱敏设置单独应用，无需再点「保存设置」。')}</small>
     <Privacy refresh={refresh}/>
     <div role="alert">{error}</div>
-    <div className="phase-actions"><small>v1.0.0</small><button className="btn push" onClick={()=>submit(null)}>{t('恢复默认')}</button><button form="preferences" className="btn primary">{t('保存设置')}</button></div>
+    <div className="phase-actions"><button className="btn push" onClick={()=>submit(null)}>{t('恢复默认')}</button><button form="preferences" className="btn primary">{t('保存设置')}</button></div>
   </Panel>
 }

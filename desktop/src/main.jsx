@@ -9,7 +9,7 @@ import './tokens.css'
 import logo from './happylog.svg'
 import {IconBookmark,IconBookmarkFilled,IconHistory,IconDots,IconColumns,IconArrowUp,IconArrowDown,IconFocus2,IconMaximize,IconMinimize,IconChartBar,IconDownload,IconActivityHeartbeat,IconLayoutSidebar,IconFolderOpen,IconSun,IconMoon,IconBraces,IconFileText,
  IconClipboard,IconChevronLeft,IconChevronRight,IconAdjustmentsHorizontal,IconTable,IconTerminal2,IconListDetails,IconList,
- IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconShieldCheck,IconPlus,IconFiles,IconSquare,IconCopy,IconMinus,IconKeyboard} from '@tabler/icons-react'
+ IconX,IconRefresh,IconPlayerStop,IconLineHeight,IconPlus,IconFiles,IconSquare,IconCopy,IconMinus,IconKeyboard} from '@tabler/icons-react'
 import Analysis from './Analysis'
 import Export from './Export'
 import {LiveControls,Channels} from './Streams'
@@ -32,8 +32,11 @@ import {copyToClipboard} from './Tools'
 import './ops.css'
 import Parallel from './Parallel'
 import Markers,{useRolling,rollingRange} from './Markers'
+import AboutDialog from './AboutDialog'
+import {initialAppInfo,readAppInfo} from './appMeta'
 
 import './phase4.css'
+import './about.css'
 
 const Providers=lazy(()=>import('./Providers'))
 const AiAssistant=lazy(()=>import('./AiAssistant'))
@@ -139,6 +142,7 @@ function DesktopWindow(){
 }
 function Desktop(){
   const [settings,setSettings]=useState(preferences)
+  const [appInfo,setAppInfo]=useState(initialAppInfo)
   function apply(value){
     const config=normalized(value)
     document.documentElement.lang=config.language
@@ -146,11 +150,16 @@ function Desktop(){
     setSettings(config)
   }
   useEffect(()=>{optional('get_settings').then(value=>{if(value?.language)apply(value)}).catch(()=>{})},[])
+  useEffect(()=>{
+    let current=true
+    readAppInfo().then(value=>{if(current)setAppInfo(value)})
+    return ()=>{current=false}
+  },[])
   async function saveSettings(patch){
     const result=patch?await optional('save_settings',{patch}):await optional('reset_settings')
     if(result?.language)apply(result)
   }
-  return <I18nContext.Provider value={settings.language}><App settings={settings} saveSettings={saveSettings}/></I18nContext.Provider>
+  return <I18nContext.Provider value={settings.language}><App settings={settings} saveSettings={saveSettings} appInfo={appInfo}/></I18nContext.Provider>
 }
 const SourceList=React.memo(function SourceList({files,sourceFilter,source,origins,sourceActions,setSourceActions,setDrawer,setRules,actions}){
   const t=useT()
@@ -188,8 +197,9 @@ const SourceList=React.memo(function SourceList({files,sourceFilter,source,origi
   </div>
 })
 
-function App({settings,saveSettings}){
+function App({settings,saveSettings,appInfo}){
   const t=useT()
+  const [about,setAbout]=useState(false)
   const sourceHandlers=useRef(null)
   useLayoutEffect(()=>{sourceHandlers.current={focusSource,stream,change,warn,sourceMenu}})
   const [marks,setMarks]=useState({})
@@ -1201,7 +1211,9 @@ function App({settings,saveSettings}){
         </div>
         {recent.length>0&&<RecentList {...recentProps} showAll={panel('recent')}/>}
       </section></div>
-      <footer><IconShieldCheck/>{t('仅在本机读取 · 离线可用')}</footer>
+      <footer className="welcome-footer">
+        <button className="version-link" title={t('查看关于 HappyLog')} aria-label={t('关于 HappyLog，版本 {version}',{version:appInfo.version})} onClick={()=>setAbout(true)}>v{appInfo.version}</button>
+      </footer>
     </div>:<>
       {drawer&&<button className="drawer-backdrop" aria-label={t('关闭侧栏')} onClick={()=>setDrawer(false)}/>}
       <aside className={drawer?'drawer':''} onClickCapture={event=>{
@@ -1547,6 +1559,7 @@ function App({settings,saveSettings}){
     <ConfirmPanel request={confirm} close={()=>setConfirm(null)}/>
     {dragging&&<div className="drop-overlay" role="status">{t('释放以导入日志文件或文件夹')}</div>}
     {channels&&<Channels run={(...args)=>{setTool('');setDrawer(false);stream(...args)}} close={()=>setChannels(false)}/>}
+    {about&&<AboutDialog info={appInfo} close={()=>setAbout(false)}/>}
     {bundle&&<Evidence entry={bundle} ops={ops} marks={marks} fault={baselineRow?.stamp} close={()=>setBundle(null)}/>}
     {range&&<Export pack={()=>setBundle({...range,ranges:range.ranges??[],scope:range.selected||range.selectionCount?'selection':range.hits?'hits':'list'})} range={range} refresh={privacyChanged} close={()=>setRange(null)} clear={()=>setConfirm({message:'清除查询结果及条件？这不会删除日志文件。',onConfirm:()=>{search.release();setRange(null)}})}/>}
     {rules&&<Rules files={files.filter(item=>!item.live)} initial={rules} previous={previous.current} affectsLineBoundaries={affectsLineBoundaries}

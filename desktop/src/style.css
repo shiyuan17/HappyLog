@@ -58,7 +58,7 @@ strong{color:var(--text)}
 .welcome h1{font-size:clamp(22px,3.4vh,28px);letter-spacing:.02em}
 .welcome p{color:var(--secondary);margin:8px auto clamp(16px,3vh,26px);text-wrap:balance}
 .welcome p svg.tabler-icon{width:15px;height:15px;vertical-align:-2px;color:var(--muted)}
-.welcome footer,.actions,.welcome-links{justify-content:center;gap:12px}
+.actions,.welcome-links{justify-content:center;gap:12px}
 .welcome .actions,.welcome-links{flex-wrap:wrap}
 .actions .btn{height:42px;padding:0 20px;font-size:14px;box-shadow:var(--hl-shadow-1);border-radius:9px}
 .actions .primary{box-shadow:0 3px 9px color-mix(in srgb,var(--hl-color-action) 22%,transparent)}
@@ -66,8 +66,9 @@ strong{color:var(--text)}
 .welcome-links button{background:none;border:0;color:var(--secondary);font-size:13px;border-radius:6px;padding:0 10px;height:32px;gap:6px}
 .welcome-links button:hover:not(:disabled){background:var(--hover);color:var(--hl-color-action-text)}
 .welcome-links svg.tabler-icon{width:16px;height:16px}
-.welcome footer{background:none;border:0;height:48px;gap:6px}
-.welcome footer svg.tabler-icon{width:16px;height:16px}
+.welcome-footer{justify-content:flex-end;background:none;border:0;height:48px;gap:0}
+.welcome .version-link{min-width:44px;height:32px;padding:0 8px;border-radius:7px;color:var(--hl-color-text-muted);font-size:var(--hl-font-size-sm);font-variant-numeric:tabular-nums}
+.welcome .version-link:hover:not(:disabled){color:var(--hl-color-action-text);background:var(--hl-color-hover)}
 .art{font-size:clamp(10px,2.1cqh,16px);width:13.5em;margin:0 auto;position:relative;display:grid;gap:.45em;padding:3.4em 0 2.1em;isolation:isolate}
 .art:before,.art:after{content:"";position:absolute;inset:0 -5.5em;z-index:-1;pointer-events:none}
 .art:before{background:radial-gradient(color-mix(in srgb,var(--hl-color-action-text) 26%,transparent) 1px,transparent 1.2px) center/1em 1em;mask-image:radial-gradient(ellipse,var(--hl-mask-opaque),transparent 71%)}
@@ -266,7 +267,7 @@ dialog .toast{position:static;transform:none;max-width:100%;margin:8px auto}
 }
 @media(max-height:600px){
  .app main>header,.welcome header,.window-controls{height:50px}
- .welcome footer{height:38px}
+ .welcome-footer{height:38px}
  main>.tabs{height:36px}
  .head{height:30px}
  .details{height:34%;min-height:130px}

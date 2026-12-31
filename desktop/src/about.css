@@ -1,0 +1,84 @@
+dialog.about-dialog[open]{
+  width:min(400px,calc(100vw - 32px));
+  height:fit-content;
+  max-height:calc(100dvh - 32px);
+  margin:auto;
+  overflow:hidden;
+  border-radius:var(--hl-radius-xl);
+  background:var(--hl-surface-dialog);
+  box-shadow:var(--hl-shadow-3);
+}
+.about-dialog .about-header{
+  height:52px;
+  padding:0 12px 0 20px;
+  justify-content:space-between;
+  border-bottom:1px solid var(--hl-color-hairline);
+}
+.about-dialog .about-header h2{
+  font-size:var(--hl-font-size-md);
+  font-weight:500;
+  color:var(--hl-color-text-secondary);
+}
+.about-dialog .about-body{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  min-height:0;
+  padding:32px 28px 26px;
+  overflow:auto;
+  text-align:center;
+}
+.about-logo{
+  width:64px;
+  height:64px;
+  filter:drop-shadow(0 6px 14px color-mix(in srgb,var(--hl-color-action) 22%,transparent));
+}
+.about-name{
+  margin-top:14px;
+  color:var(--hl-color-text);
+  font-size:22px;
+  font-weight:650;
+  letter-spacing:-.025em;
+}
+.about-version{
+  margin-top:15px;
+  color:var(--hl-color-text-primary);
+  font-size:var(--hl-font-size-md);
+  font-variant-numeric:tabular-nums;
+}
+.about-release{
+  margin-top:5px;
+  color:var(--hl-color-text-muted);
+  font-size:var(--hl-font-size-sm);
+  font-variant-numeric:tabular-nums;
+}
+.about-description{
+  margin-top:18px;
+  color:var(--hl-color-text-secondary);
+  font-size:var(--hl-font-size-md);
+  text-wrap:balance;
+}
+.about-copyright{
+  margin-top:16px;
+  color:var(--hl-color-text-faint);
+  font-size:var(--hl-font-size-xs);
+}
+.about-dialog footer{
+  height:68px;
+  padding:0 20px;
+  justify-content:flex-end;
+  border-top:1px solid var(--hl-color-hairline);
+  background:color-mix(in srgb,var(--hl-color-side) 42%,var(--hl-surface-dialog));
+}
+.about-dialog footer .btn{
+  min-width:76px;
+  justify-content:center;
+}
+@media(max-height:430px){
+  .about-dialog .about-body{padding-block:22px 18px}
+  .about-logo{width:52px;height:52px}
+  .about-name{margin-top:10px;font-size:20px}
+  .about-version{margin-top:11px}
+  .about-description{margin-top:12px}
+  .about-copyright{margin-top:10px}
+}
