@@ -320,7 +320,7 @@ test('可选列、拖拽宽度与排序、固定、换行、时钟偏移',async(
   await expect(cell(page,'time')).toHaveCSS('width','188px')
   await page.locator('.head .service').dragTo(page.locator('.head .level'))
   await expect(page.locator('.head button').nth(1)).toHaveClass('service')
-  await sources(page);await page.locator('.source').first().hover();await page.getByTitle('解析规则').first().click()
+  await sources(page);await page.locator('.library-source').first().hover();await page.getByTitle('解析规则').first().click()
   await page.getByLabel('时钟偏移 (ms)').fill('-500')
   await expect.poll(()=>page.evaluate(()=>window.calls.filter(item=>item.command==='preview').at(-1)?.args.rule.time_shift_ms)).toBe(-500)
 })

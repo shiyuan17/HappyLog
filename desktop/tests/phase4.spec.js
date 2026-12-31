@@ -168,7 +168,7 @@ test('设置实时应用到字号、字体、时区、缓冲与双语 UI',async(
   await page.getByLabel('Language').selectOption('zh-CN')
   await button(page,'Save Settings').click()
   await sources(page)
-  await expect(button(page.locator('aside'),'打开日志')).toBeVisible()
+  await expect(button(page.locator('main.library-view'),'打开日志')).toBeVisible()
 })
 test('字体下拉列表保留旧配置和非默认字号',async({page})=>{
   const legacy={font_family:'"My Mono", monospace',font_size:16}
@@ -231,7 +231,8 @@ test('四类提供方按需发现，接入选中容器',async({page})=>{
   }
   await button(page,'api-1').click()
   await button(page,'接入实时流').click()
-  await expect(page.locator('.source.selected')).toContainText('docker')
+  await sources(page)
+  await expect(page.locator('.library-source.current')).toContainText('docker')
   expect(await page.evaluate(()=>window.calls.find(call=>call.command==='attach_provider').args.target.container)).toBe('api-1')
 })
 test('AI 关闭、启用、预览确认、应用查询和规则',async({page})=>{

@@ -498,17 +498,18 @@ function quickExpression(key,filters=readQuickFilters()){
 function applyQuick(search,expression){
   search.submit(combined(search.draft,undefined,search.applied.quick===expression?'':expression))
 }
-export function QuickLinks({search,close,history}){
+export function QuickLinks({search,close,history,variant}){
   const t=useT()
   const icons={errors:IconAlertCircle,sql:IconDatabase,http:IconBolt}
-  return <div className="navitems quick-links">
-    <small>{t('快捷筛选')}</small>
+  const inline=variant==='inline'
+  return <div className={(inline?'reader-quick-links ':'navitems ')+'quick-links'} role="group" aria-label={t('快捷筛选')}>
+    {!inline&&<small>{t('快捷筛选')}</small>}
     {Object.entries(quickTitles).map(([key,title])=>{
       const Icon=icons[key]
       return <button key={key} className={key} aria-pressed={!!search.applied.quick&&search.applied.quick===quickExpression(key)}
-        onClick={()=>{close();applyQuick(search,quickExpression(key))}}><Icon/>{t(title)}</button>
+        onClick={()=>{close?.();applyQuick(search,quickExpression(key))}}><Icon/><span>{t(title)}</span></button>
     })}
-    <button onClick={history}><IconHistory/>{t('已存查询')}</button>
+    {history&&<button onClick={history}><IconHistory/>{t('已存查询')}</button>}
   </div>
 }
 function QuickFilters({active,apply,pin}){
@@ -769,6 +770,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
             <button key={index} type="button" onClick={()=>{setPanel('');submit(query)}}>{name}</button>)}
         </div>}
         </form>
+        <QuickLinks variant="inline" search={search}/>
         {pinned.length>0&&<div className="quick-pins" role="group" aria-label={t('快捷筛选')}>
           {pinned.map(key=>{
             const expression=quickExpression(key,pinnedFilters)

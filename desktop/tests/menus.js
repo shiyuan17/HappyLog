@@ -5,8 +5,14 @@ export async function menu(page,group,label){
   if(label)await root.locator('.reading-menu').getByText(label,{exact:!['查找','跳转定位'].includes(label)}).click()
 }
 export async function sources(page,pin=false){
-  if(!await page.locator('aside').isVisible())await page.locator('.source-picker').click()
-  if(pin&&await page.locator('.drawer').isVisible())await page.getByTitle('切换侧栏').click()
+  if(await page.locator('main.library-view').count())return
+  if(await page.locator('aside').isVisible())await page.locator('aside').getByRole('button',{name:/^全部日志/}).click()
+  else await page.locator('.source-picker').click()
+  await page.locator('main.library-view').waitFor()
+  if(pin){
+    if(!await page.locator('aside').isVisible())await page.locator('.library-nav-toggle').click()
+    if(await page.locator('aside.drawer').isVisible())await page.locator('aside').getByTitle('切换侧栏').click()
+  }
 }
 export async function chart(page){
   await page.locator('.distribution-toggle').waitFor()

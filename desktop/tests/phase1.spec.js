@@ -64,22 +64,29 @@ test('粘贴入口和快捷粘贴，输入框不会触发导入',async({page})=>
     }
   })
   await expect.poll(()=>last(page,'paste_log')).toEqual({title:null,content:'INFO from clipboard'})
-  await expect(page.locator('.source')).toHaveCount(2)
+  await sources(page)
+  await expect(page.locator('.library-source')).toHaveCount(2)
+  await expect(page.locator('.library-title small')).toContainText('2')
 })
 
-test('实时跟随排除临时来源，混合选择时只列出普通文件',async({page})=>{
+test('实时跟随排除临时来源，混合工作区只列出可跟随文件',async({page})=>{
   await start(page)
+  await page.getByTitle('实时跟随').click()
+  await expect(page.locator('dialog article')).toHaveText(['demo.log'])
+  await page.keyboard.press('Escape')
   await sources(page)
-  await page.getByRole('button',{name:'粘贴日志'}).click()
+  await page.locator('.library-add .menu-trigger').click()
+  await page.locator('.library-add').getByText('粘贴日志',{exact:true}).click()
   await page.getByLabel('日志内容').fill('INFO demo')
   await page.getByText('打开粘贴内容').click()
+  await expect(page.getByTitle('实时跟随')).toBeDisabled()
   await sources(page)
-  const follow=page.getByTitle('实时跟随')
-  await expect(follow).toBeDisabled()
-  await page.locator('button.all').click()
-  await sources(page)
-  await follow.click()
-  await expect(page.locator('dialog article')).toHaveText(['demo.log'])
+  const pasted=page.locator('.library-source').filter({hasText:'粘贴日志'})
+  await expect(pasted.getByLabel('仅跟新增')).toHaveCount(0)
+  await expect(pasted.getByLabel('从头跟随')).toHaveCount(0)
+  const regular=page.locator('.library-source:not(.current)')
+  await regular.hover()
+  await expect(regular.getByLabel('仅跟新增')).toBeVisible()
 })
 
 test('ANSI 安全渲染，单条揭盲随选择和关闭复位',async({page})=>{
@@ -110,7 +117,7 @@ test('ANSI 安全渲染，单条揭盲随选择和关闭复位',async({page})=>{
 
 test('预设、规则模板 JSON 和全局脱敏设置',async({page})=>{
   await start(page)
-  await sources(page);await page.locator('.source').first().hover();await page.getByTitle('解析规则').first().click()
+  await sources(page);await page.locator('.library-source').first().hover();await page.getByTitle('解析规则').first().click()
   await page.getByLabel('内置格式预设').selectOption('nginx_access')
   await page.locator('dialog').getByLabel('编码').selectOption('big5')
   await page.getByText('全局规则模板',{exact:true}).click()
@@ -126,6 +133,7 @@ test('预设、规则模板 JSON 和全局脱敏设置',async({page})=>{
   await page.getByText('套用模板').click()
   await narrow(page)
   await page.keyboard.press('Escape')
+  await page.locator('.library-source .library-open').first().click()
   await menu(page,'more','导出与存储')
   await page.getByText('脱敏设置',{exact:true}).click()
   await page.getByLabel('邮箱').check()

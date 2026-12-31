@@ -453,8 +453,11 @@ test('来源、时段、Trace 对比及模式差异、滚动、原文',async({pa
 test('实时缓冲预设',async({page})=>{
   await page.goto(server.resolvedUrls.local[0]+'?live')
   await sources(page)
-  await page.getByTitle('实时跟随',{exact:true}).click()
-  await page.getByRole('dialog').getByLabel('缓冲上限').selectOption('100000')
+  await page.locator('.library-nav-toggle').click()
+  await page.locator('.sidebar-monitor').click()
+  const manager=page.locator('.monitor-manager')
+  await manager.locator('details summary').first().click()
+  await manager.getByLabel('缓冲上限').selectOption('100000')
   expect(await last(page,'live_config')).toEqual({maxRows:100000,maxBytes:64*1048576})
 })
 test('日志、排障报告及分析与聚类导出',async({page})=>{
