@@ -278,7 +278,12 @@
         $('main>footer button').click()
         await until(async()=>!(await state()).running)
         const stopped=performance.now()-t
-        await until(()=>$('.source small').innerText.includes('已取消'))
+        if(!$('main.library-view')){
+          const library=all('aside button').find(button=>button.textContent.trim().startsWith('全部日志')&&button.offsetParent)
+          if(library)library.click()
+          else $('.source-picker')?.click()
+        }
+        await until(()=>$('.library-source')?.innerText.includes('已取消'))
         results.push({mode:i,bytes:progress.read,events:progress.count,frames:frames.length,elapsed,hidden,
           p50:frames[Math.ceil(frames.length*.5)-1],p95:frames[Math.ceil(frames.length*.95)-1],
           max:frames.at(-1),restarted:progress.done,cancelAt:active.read,stopped,feedback:performance.now()-t})
