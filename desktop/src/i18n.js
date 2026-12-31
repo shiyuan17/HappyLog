@@ -36,6 +36,7 @@ const english={
   "通用": "General",
   "搜索选项": "Search options",
   "固定快捷条件": "Pin quick filter",
+  "取消固定快捷条件": "Unpin quick filter",
   "请求": "Request",
   "客户端 IP": "Client IP",
   "大小": "Size",

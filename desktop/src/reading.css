@@ -38,7 +38,8 @@
 .search-box kbd{font:var(--hl-font-size-xs) var(--hl-font-sans);color:var(--secondary);white-space:nowrap}
 .reading-menu.options{left:0;right:auto;width:min(380px,90vw)}
 .workspace .options>div button{width:auto}
-.workspace .search>button,.workspace .search .menu-trigger{height:var(--hl-search-control-height);flex:none;color:var(--main);font-size:var(--hl-font-size-md);padding-inline:var(--hl-space-2)}
+.workspace .search>button,.workspace .search .menu-trigger,.workspace .search .quick-pin{height:var(--hl-search-control-height);flex:none;color:var(--main);font-size:var(--hl-font-size-md);padding-inline:var(--hl-space-2)}
+.quick-pins{display:flex;gap:2px;white-space:nowrap;flex:none}
 .workspace .search :is(button[aria-expanded=true],button[aria-pressed=true],.filter-toggle:has(b)){color:var(--hl-color-action-text);background:var(--active)}
 .workspace .advanced strong{color:var(--main)}
 .workspace .advanced,.workspace .time-panel{position:relative;inset:auto;width:min(480px,100vw - 20px);max-height:var(--radix-popover-content-available-height);align-content:start;grid-auto-rows:max-content;overflow:auto;border-radius:10px;outline:none}
@@ -239,7 +240,10 @@
 @media(max-width:920px){.workspace aside:not(.drawer){display:none}.workspace.mac main>.workspace-header{padding-left:84px}}
 @media(min-width:921px){.workspace:not(.collapsed) aside:not(.drawer){display:flex}}
 @container(max-width:1040px){
- .workspace .search-box kbd,.workspace .search .quick-pin,.workspace .time-toggle[aria-pressed=true] span{display:none}
+ .workspace .search-box kbd,.workspace .time-toggle[aria-pressed=true] span{display:none}
+ .workspace .search:has(.quick-pins){flex-wrap:wrap;height:auto;padding-block:6px;row-gap:4px}
+ .workspace .quick-pins{order:1;flex-basis:100%;flex-wrap:wrap}
+ .workspace .search .quick-pin{height:26px}
 }
 @container(max-width:800px){
  .workspace .search{gap:5px;padding-inline:8px}

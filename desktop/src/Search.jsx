@@ -473,6 +473,11 @@ function ConditionEditor({search,knownFields}){
 }
 
 const quickTitles={errors:'错误与异常',sql:'慢 SQL',http:'慢接口'}
+const quickOptions={...quickTitles,server:'HTTP 5xx'}
+function readQuickPins(){
+  const keys=(localStorage.quickPin||'').split(',')
+  return [...new Set(keys.filter(key=>Object.hasOwn(quickOptions,key)))]
+}
 const quickDefaults={
   errors:{levels:['ERROR','FATAL']},
   sql:{operator:'>=',value:500,unit:'ms'},
@@ -512,16 +517,18 @@ function QuickFilters({active,apply,pin}){
   const [draft,setDraft]=useState(null)
   if(!editing)return <div className="quick-options">
     <small>{t('快捷条件 · 点击立即生效')}</small>
-    {Object.entries({...quickTitles,server:"HTTP 5xx"}).map(([key,title])=>{
+    {Object.entries(quickOptions).map(([key,title])=>{
       const {levels,operator,value,unit}=filters[key]||{}
       const expression=quickExpression(key,filters)
+      const pinned=pin.keys.includes(key)
+      const action=t(pinned?'取消固定快捷条件':'固定快捷条件')
       const hint=key==='server'?'500–599':levels?levels.join(' / '):(operator==='>='?'≥':'>')+' '+value+' '+unit
       return <div key={key} className="quick-row">
         <button type="button" aria-pressed={active===expression} onClick={()=>apply(expression)}>
           <span>{t(title)}</span><small className="push" title={hint}>{hint}</small>
         </button>
         {key!=='server'&&<button type="button" title={'编辑'+title} aria-label={'编辑'+title} onClick={()=>{setEditing(key);setDraft(filters[key])}}><IconPencil/></button>}
-        <button type="button" className="pin-filter" title={t('固定快捷条件')} aria-pressed={pin.key===key} onClick={()=>pin.change(key)}><IconPin/></button>
+        <button type="button" className="pin-filter" title={action} aria-label={action+' · '+t(title)} aria-pressed={pinned} onClick={()=>pin.change(key)}><IconPin/></button>
       </div>
     })}
   </div>
@@ -661,9 +668,13 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
   const {edits,setEdits,draft,update,composition}=search
   const knownFields=[...new Set([...sampleFields,...result?.knownFields??[],...Object.keys(search.choices).filter(key=>search.choices[key].length),...draft.facet_fields??[]])]
   if(result?.columns?.trace&&!knownFields.includes('trace'))knownFields.push('trace')
-  const [pinned,setPinned]=useState(()=>localStorage.quickPin||'')
+  const [pinned,setPinned]=useState(readQuickPins)
   const [,refresh]=React.useReducer(value=>value+1,0)
-  const pin={key:pinned,refresh,change:key=>{localStorage.quickPin=key===pinned?'':key;setPinned(localStorage.quickPin)}}
+  const pin={keys:pinned,refresh,change:key=>{
+    const next=pinned.includes(key)?pinned.filter(item=>item!==key):[...pinned,key]
+    localStorage.quickPin=next.join(',')
+    setPinned(next)
+  }}
   React.useImperativeHandle(findRef,()=>openFind)
   const [panel,setPanel]=useState('')
   const [find,setFind]=useState(null)
@@ -728,7 +739,7 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
     setPanel('')
     applyQuick(search,expression)
   }
-  const pinnedExpression=(Object.hasOwn(quickTitles,pinned)||pinned==='server')&&quickExpression(pinned)
+  const pinnedFilters=pinned.length?readQuickFilters():null
   const {showChart,hasBins,generate,setChart}=chart
   const trends=metrics&&hasBins
   const analysis=useMetrics(result,showChart&&trends)
@@ -752,7 +763,12 @@ export function SearchBar({search,jump,findRef,saved,historyPanel,focused,mode,s
             <button key={index} type="button" onClick={()=>{setPanel('');submit(query)}}>{name}</button>)}
         </div>}
         </form>
-        {pinnedExpression&&<button className="quick-pin" type="button" aria-pressed={applied.quick===pinnedExpression} onClick={()=>toggleQuick(pinnedExpression)}>{t(quickTitles[pinned]||'HTTP 5xx')}</button>}
+        {pinned.length>0&&<div className="quick-pins" role="group" aria-label={t('快捷筛选')}>
+          {pinned.map(key=>{
+            const expression=quickExpression(key,pinnedFilters)
+            return <button key={key} className="quick-pin" type="button" aria-pressed={applied.quick===expression} onClick={()=>toggleQuick(expression)}>{t(quickOptions[key])}</button>
+          })}
+        </div>}
         <Popover.Root open={advanced} onOpenChange={changePanel('advanced')}>
           <Popover.Trigger className="filter-toggle" title={t('筛选')} aria-label={t('筛选')}><IconFilter/><span>{t('筛选')}</span>{chips.length>0&&<b>{chips.length}</b>}</Popover.Trigger>
           <Popover.Portal container={wrap.current}><Advanced {...{pin,toggleQuick,knownFields}} search={search} close={()=>setPanel('')}/></Popover.Portal>
